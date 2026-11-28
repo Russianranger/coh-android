@@ -623,6 +623,118 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 0.13.91 (106): a mission map's window title no longer ends the session
+
+Thor test of 0.13.90, 2026-11-28 12:30 CST (owner): "Was able to open Ralakar,
+Prima and create a 3rd character. When using Ralakar for a mission map, it
+crashed to app launcher main menu". Exports `20261128-174252` (setup),
+`-174317`, `-175133`, `-181131`, `-182802`.
+
+What the exports show:
+
+- 174317: Ralakar (map 71) chosen with Prima expected (early zone 1):
+  `zone_choice` `another_saved_hero`, `left_loaded_zone_map_id` 1, passed.
+  Character list 241.5 s after Play, in the world 468.0 s. The launch that
+  Android ended on 0.13.89.
+- 175133: Prima (map 1) chosen with Ralakar expected (early zone 71), passed;
+  list 123.1 s, world 279.2 s.
+- 181131: third hero made in the list (Iledrion, `class_dominator`, id 3),
+  saved and verified; then `cleanup_failed`: "Wine descendant cleanup: Cannot
+  inspect same-UID Wine ownership". `wine_process_cleanup.permission_observations`:
+  group 32019, state R, started during the cleanup, `group_inspection`
+  errno 13, `unresolved_group_permission_denied`. Its `status` was readable
+  (same UID, not hidden), its environment was not. The owner force-stopped as
+  told (exit record 18:12:53, reason 10).
+- **The close on 0.13.89**, from `android_process_exit_history` (16 records):
+  2026-11-27 19:07:44 UTC, `reason` 3 (`LOW_MEMORY`), `importance` 100,
+  `pss_kib` 229,611, `description` null. The guest saw the login at
+  19:07:40.39. Its last samples (19:07:34): MemAvailable 8,180 MiB, SwapFree
+  3,342 of 4,095 MiB, PSI full avg10 0.06. The 0.13.85 close (2026-11-26
+  01:09:46) has the same record. Not a crash, and not the other-zone path.
+- `trim_memory level=15` (Android's memory factor "critical") twice today
+  with 7,760 and 6,786 MiB available: in 182802 7.5 s after the login, about
+  0.5 s after "Preparing private map data directories" began (the session's
+  zones tree: 36,834 files, 4,434 directories, about 95 s on the main thread
+  when the chosen hero's zone is not the prepared one; no memory tick ran in
+  it); in 181131 one second before `session_hero` of the created hero. PSI
+  full stall over that stretch: 282 ms in 182802 (warning), 12 ms in 174317
+  (none). Working theory, not shown: a stall burst there, on a bad day long
+  enough for lmkd. Each launch makes these links again (25.7 s for the Atlas
+  tree at start); keeping them between launches would remove the stretch.
+- 182802 (mission maps on): Ralakar went 71 to 915
+  (`MAPS/MISSIONS/UNIQUE/I21_UNIQUE_MAPS/MERCY_ISLAND/OPERATIVE_KUZMIN/HIDDEN_LONGBOW_BASE.TXT`)
+  in 8,268 ms on the warm spare; the server printed `ARMPORT_CLIENT_READY_V1`
+  and the client the briefing. 0.6 s later the guest failed with "Actual CoH
+  window or startup evidence disappeared during observation":
+  `current_client_title` wanted `.txt` in small letters and the title was
+  `City of Heroes : MISSIONS/.../HIDDEN_LONGBOW_BASE.TXT  PID: 832`
+  (`editShowTitle` prints `world_name` as sent). CI's probe mission
+  (`L1_P_Clockwork_Mission1`) has a lower-case name. The first mission ever
+  entered on the phone.
+- The mission server: "Beacon file not loaded for map" (no navigation graph
+  for mission maps, as designed in 0.13.84), and three "PowerRedirector but
+  links to no valid powers" messages for the Primalist's Upheaval powers.
+
+Changes:
+
+- `client_startup_diagnostic.MAP_TITLE_PART`, `current_client_title`: a map
+  path as the server spells it; `.txt` in any case; a name part begins with a
+  letter, digit or underscore and may hold space `. , ' & ( ) + -`; no `..`,
+  drive, leading slash, backslash or control character.
+- `character_zoning.tick_memory_trace(now, busy=)`: with `busy` every
+  `MEMORY_TRACE_BUSY_INTERVAL_SECONDS` (2), as output lines only; lines go on
+  after the report's 360 samples. `character_zoning_scheduler.memory_detail`
+  adds MemFree, Dirty, Writeback, Shmem, ActiveFile, InactiveFile,
+  SReclaimable, SUnreclaim and `io_pressure` to the line (not to the report).
+  The map data directory loop in `local_character_server` asks for a sample
+  every 2 s (`busy` `map_data_directories`); a failure there is ignored.
+- `game_device_diagnostic.recheck_unreadable_group`, `unreadable_identity`:
+  an unreadable same-UID group is looked at again every 0.1 s for 2 s (within
+  the scan's deadline): ended or replaced (`ended_before_recheck`) is nothing
+  to clean; readable (`readable_on_recheck`) gets the whole inspection;
+  still unreadable fails as before. The observation carries `name`,
+  `parent`, `parent_name`, `parent_is_this_session`. No ownership is inferred.
+- App: version only.
+
+Tests: `tools/android/client/test_guest.py` (28; the Thor's title, 19
+refused variants), `test_several_heroes` (17), `test_game_device_diagnostic`
+(the five outcomes of the recheck). Local: armport/tests 734 OK,
+tools/android 203 OK, app Java compiles (167 classes).
+
+Not shown anywhere: the Thor's mission title in a real session (CI has no
+zone pack, so that mission cannot load there; unit test with the title from
+the export); the recheck against the real process (its nature is not known;
+the report will name it); the 2 s memory lines on the phone.
+
+CI at `0862c9669` (build 46178065718):
+
+| Run | Form | Zone server new / reopened | Mission |
+| --- | --- | --- | --- |
+| 46185679720 | trusted (APK source) | 388.5 s / 24.0 s | |
+| 46188837614 | zc, mission probe | 212.1 s / 91.4 s | map 915 ready 74.3 s |
+
+Mission run: `mission_maps` started 1, refused 0, arrivals 1, returns 1,
+ended with exit code 0; map `maps/missions/office/office_30/office_30_layout_03_01.txt`
+(lower case), request to arrival 146.5 s. So the new title rule still accepts
+a CI mission's title; it says nothing about a capital-letter name, which only
+the unit test covers. The job log prints selected marks, not the guest's
+event lines, so the `busy` memory lines are not visible there.
+
+APK 46191999638 at `0862c9669`: 93,958,658 bytes (the same byte count as
+0.13.90; 16 of 105 entries differ, none of them a dex), sha256
+`2fb7ca9c72301ea37e2ff22ad0b54b8d21ba6970c8facd6fcd6a0d1def990ffd`, signer
+unchanged, downloaded and hashed; 53 guest files equal the commit;
+`client_startup_diagnostic.py` holds `MAP_TITLE_PART`, `character_zoning.py`
+`MEMORY_TRACE_BUSY_INTERVAL_SECONDS`, `character_zoning_scheduler.py`
+`memory_detail`, `game_device_diagnostic.py` `recheck_unreadable_group`.
+Sheet: `THOR-TEST-0.13.91.md`.
+
+Next: (1) navigation graphs for mission maps (5,105 maps; none today);
+(2) keep the per-session map data links between launches (25.7 s at every
+start, about 95 s more for a second tree, and the stretch where Android's
+memory warnings fell); (3) the cause of the LOW_MEMORY closes, from the 2 s
+lines if it happens again.
+
 ## 0.13.90 (105): evidence for an app that Android ends (no fix for the close)
 
 Thor test of 0.13.89, 2026-11-27 13:10 CST (owner): "Prima opened without
