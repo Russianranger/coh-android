@@ -793,6 +793,10 @@ def startup_evidence(output, registry_output, windows, launch):
         'startup_observed': bool(main_loop and actual), 'menu_visual_validated': False}
 
 
+# One folder or file name of a map path in the window title; the last one ends before ".txt".
+MAP_TITLE_PART = r"[A-Za-z0-9_](?:[A-Za-z0-9_ .,'&()+-]*[A-Za-z0-9_)-])?"
+
+
 def current_client_title(title, launch):
     """Match the owned client's menu or canonical map title without losing its PID."""
     if (not isinstance(title, str) or len(title) > 1000 or not isinstance(launch, dict)
@@ -804,8 +808,15 @@ def current_client_title(title, launch):
     # Entering a map changes the title while the same mapped X window and
     # launched Windows PID remain alive. Accept only a relative game map path,
     # then the observed two-space separator and exact current PID suffix.
-    return re.fullmatch(r'City of Heroes : (?:[A-Za-z0-9_-]+/)+[A-Za-z0-9_-]+\.txt  PID: '
-                        + pid, title) is not None
+    # The client prints the map's name as the server sent it ("maps/" removed), and a
+    # mission's name is spelled as its task wrote it. Thor 0.13.90, the first mission
+    # entered on the phone: "MISSIONS/UNIQUE/I21_UNIQUE_MAPS/MERCY_ISLAND/OPERATIVE_KUZMIN/
+    # HIDDEN_LONGBOW_BASE.TXT". The rule asked for ".txt" in small letters, took the live
+    # window for gone and ended the session two seconds after the hero arrived. A name
+    # part still begins with a letter, digit or underscore (no "..", no drive, no leading
+    # slash) and holds no backslash or control character.
+    return re.fullmatch(r"City of Heroes : (?:" + MAP_TITLE_PART + r"/)+" + MAP_TITLE_PART
+                        + r"\.[Tt][Xx][Tt]  PID: " + pid, title) is not None
 
 
 def console_identity(output, launch):

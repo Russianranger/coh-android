@@ -3567,6 +3567,7 @@ class LocalCharacterServer(login.LocalLoginServer):
             self.creation_report['server_input_projection'] = dict(projection)
         pending = [(source, target)]
         next_message = time.monotonic() + 5
+        next_memory = time.monotonic() + 2
         while pending:
             self.ctx.check()
             current, destination = pending.pop()
@@ -3649,6 +3650,16 @@ class LocalCharacterServer(login.LocalLoginServer):
                 else:
                     destination.symlink_to(resolved)
                     result['linked_immutable_files'] += 1
+            if time.monotonic() >= next_memory:
+                # 0.13.91: this loop runs for up to two minutes on the Thor when the chosen hero's
+                # zone is not the prepared one, and nothing else of the guest runs meanwhile.
+                next_memory = time.monotonic() + 2
+                sample = getattr(self, 'tick_memory_trace', None)
+                if callable(sample):
+                    try:
+                        sample(time.monotonic(), busy='map_data_directories')
+                    except (AttributeError, KeyError, TypeError, OSError, ValueError):
+                        pass                                    # evidence only; the layout goes on
             if time.monotonic() >= next_message:
                 self.ctx.event('stage', status='running', message='Preparing private map data directories', files=result['files'])
                 next_message = time.monotonic() + 5

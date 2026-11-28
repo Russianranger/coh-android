@@ -63,6 +63,10 @@ LOADING_PRIORITY_SAMPLES = 8
 LOADING_PRIORITY_INTERVAL_SECONDS = 45
 MEMORY_TRACE_SAMPLES = 360
 MEMORY_TRACE_INTERVAL_SECONDS = 10
+# 0.13.91: while the guest lays out a zone's files (it does nothing else then), every 2 s, as output
+# lines only. Both times Android ended the app, and both of its memory warnings on 0.13.90, fell
+# into such a stretch, where no figure was taken at all.
+MEMORY_TRACE_BUSY_INTERVAL_SECONDS = 2
 # The game's own travel: a third zone asks the DbServer where the hero is (one
 # -getstatus process); keep the rest of the 160-query budget for the save proof.
 STOCK_PROBE_QUERY_LIMIT = 140
@@ -953,7 +957,7 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         self.zoning_report['tick_probe']['thread_joined'] = not alive
         return not alive
 
-    def tick_memory_trace(self, now):
+    def tick_memory_trace(self, now, busy=None):
         """Read-only: free memory, swap and memory pressure every 10 s through the session.
 
         Thor 0.13.57: Android's low-memory killer closed the app while a zone start
@@ -961,20 +965,26 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         spare zone server needs these numbers before it may load beside the client.
         """
         report = (getattr(self, 'zoning_report', None) or {}).get('memory_trace')
-        if report is None or len(report['samples']) >= MEMORY_TRACE_SAMPLES or now < self.memory_trace_next:
+        if report is None or now < getattr(self, 'memory_trace_next', 0):
             return
-        self.memory_trace_next = now + MEMORY_TRACE_INTERVAL_SECONDS
+        self.memory_trace_next = now + (MEMORY_TRACE_BUSY_INTERVAL_SECONDS if busy else MEMORY_TRACE_INTERVAL_SECONDS)
         sample = scheduler.memory_snapshot()
         sample.update(utc_ms=int(time.time() * 1000), zone_servers=sorted(self.maps),
                       client_connected=bool(self.creation_report.get('connected_on_atlas')))
-        report['samples'].append(sample)
+        # The report keeps the ten-second samples up to its bound; the busy ones and the
+        # samples after the bound are output lines only.
+        if not busy and len(report['samples']) < MEMORY_TRACE_SAMPLES:
+            report['samples'].append(sample)
         # 0.13.90: the same sample as an output line. The report is only written at the end and when a
         # zone becomes ready; the app writes every line to its log as it arrives, so a launch that
         # Android ends leaves its memory figures behind (Thor 0.13.89: the app was ended twenty
         # seconds after the last figure the recovered report held).
         try:
+            line = dict(sample, **scheduler.memory_detail())
+            if busy:
+                line['busy'] = str(busy)[:48]
             self.ctx.event('guest_memory_sample', format=1, session_id=self.owner.args.session_id,
-                           is_success_proof=False, **sample)
+                           is_success_proof=False, **line)
         except (AttributeError, OSError, ValueError):
             pass
 

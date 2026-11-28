@@ -765,6 +765,68 @@ class DeviceWineProcessOwner(base.WineProcessOwner):
             self.receipt['permission_observations_omitted'] += 1
         return observation
 
+    UNREADABLE_RECHECK_SECONDS = 2.0
+    UNREADABLE_RECHECK_INTERVAL = 0.1
+
+    def unreadable_identity(self, proc_pid):
+        """What an unreadable same-UID process is called and who started it (names only).
+
+        Thor 0.13.90 (export 181131) and four launches before it: a live process of the
+        app's own UID, started after the session began, whose environment could not be
+        read, stopped the cleanup, and the report held only its number.
+        """
+        def name(pid):
+            try:
+                text = base.read_proc_text(self.proc_root / str(pid) / 'stat')
+                return text.split(' (', 1)[1].rsplit(') ', 1)[0][:32]
+            except (OSError, ValueError, IndexError):
+                return None
+        result = {'name': name(proc_pid), 'parent': None, 'parent_name': None, 'parent_is_this_session': None}
+        try:
+            parent = self.process_stat(self.proc_root / str(proc_pid))['parent']
+        except (OSError, ValueError, KeyError, IndexError):
+            return result
+        result.update(parent=parent, parent_name=name(parent), parent_is_this_session=parent in self.excluded)
+        return result
+
+    def recheck_unreadable_group(self, proc_pid, first, deadline, observation):
+        """A process that could not be read is looked at again for two seconds.
+
+        Nothing is inferred about it. If it has ended, there is nothing left to clean (the
+        scanner already treats a vanished process that way). If it has become readable, it
+        gets the whole ownership inspection. If it is still alive and unreadable, the
+        cleanup fails as before. Returns (settled, inspection result).
+        """
+        path = self.proc_root / str(proc_pid)
+        limit = time.monotonic() + self.UNREADABLE_RECHECK_SECONDS
+        if deadline is not None:
+            limit = min(limit, deadline)
+        attempts = 0
+        while time.monotonic() + self.UNREADABLE_RECHECK_INTERVAL < limit:
+            time.sleep(self.UNREADABLE_RECHECK_INTERVAL)
+            attempts += 1
+            observation['recheck_attempts'] = attempts
+            try:
+                current = self.process_stat(path)
+            except FileNotFoundError:
+                observation['resolution'] = 'ended_before_recheck'
+                return True, None
+            except (OSError, ValueError, KeyError, IndexError):
+                return False, None
+            if first.get('starttime') is None or current['starttime'] != first['starttime']:
+                # Another process has this number now; the scan's next pass meets it.
+                observation['resolution'] = 'ended_before_recheck'
+                return True, None
+            try:
+                result = self.inspect_group(proc_pid, deadline)
+            except PermissionError:
+                continue
+            except (OSError, ValueError, KeyError, IndexError, base.DiagnosticError):
+                return False, None
+            observation['resolution'] = 'readable_on_recheck'
+            return True, result
+        return False, None
+
     def inspect(self, proc_pid, deadline=None):
         before = len(self.receipt['permission_observations']) + self.receipt['permission_observations_omitted']
         try:
@@ -785,6 +847,10 @@ class DeviceWineProcessOwner(base.WineProcessOwner):
                 except (OSError, ValueError, KeyError, IndexError):
                     current = {'pid': proc_pid, 'starttime': None, 'state': 'unavailable'}
                 observation = self.observe_permission(current, current, 'group_inspection', exc, 1)
+                observation.update(self.unreadable_identity(proc_pid))
+                settled, result = self.recheck_unreadable_group(proc_pid, current, deadline, observation)
+                if settled:
+                    return result
                 observation['resolution'] = 'unresolved_group_permission_denied'
                 self.terminal_failure(exc, observation)
             elif known_same_uid:

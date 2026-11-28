@@ -365,6 +365,49 @@ class MemorySampleLineTests(unittest.TestCase):
                          ([1, 71], False, 's' * 32, False))
         self.assertEqual(sent['utc_ms'], samples[0]['utc_ms'])
 
+    def test_busy_samples_are_lines_only_and_lines_go_on_after_the_report_is_full(self):
+        """0.13.91: every 2 s while the guest lays out a zone's files; the report keeps its bound."""
+        subject, events = self.subject()
+        detail = {'MemFree': 310, 'Dirty': 164, 'io_pressure': 'some avg10=3.10'}
+        with patch.object(zoning.scheduler, 'memory_snapshot', return_value={'MemAvailable': 7760}), \
+                patch.object(zoning.scheduler, 'memory_detail', return_value=dict(detail)):
+            run = zoning.LocalCharacterZoningServer.tick_memory_trace
+            run(subject, 100.0, busy='map_data_directories')
+            run(subject, 101.0, busy='map_data_directories')                # inside the busy interval
+            run(subject, 100.0 + zoning.MEMORY_TRACE_BUSY_INTERVAL_SECONDS, busy='map_data_directories')
+            self.assertEqual(subject.zoning_report['memory_trace']['samples'], [])
+            self.assertEqual([fields['busy'] for _, fields in events], ['map_data_directories'] * 2)
+            self.assertEqual({key: events[0][1][key] for key in detail}, detail)
+            run(subject, 200.0)
+            self.assertEqual(len(subject.zoning_report['memory_trace']['samples']), 1)
+            self.assertNotIn('MemFree', subject.zoning_report['memory_trace']['samples'][0])   # the report stays small
+            self.assertNotIn('busy', events[-1][1])
+            subject.zoning_report['memory_trace']['samples'] = [{}] * zoning.MEMORY_TRACE_SAMPLES
+            run(subject, 300.0)
+            self.assertEqual(len(subject.zoning_report['memory_trace']['samples']), zoning.MEMORY_TRACE_SAMPLES)
+            self.assertEqual(len(events), 4)                                 # the line was still sent
+
+    def test_the_detail_reads_the_kernels_own_figures(self):
+        import tempfile
+        from pathlib import Path as P
+        with tempfile.TemporaryDirectory() as temp:
+            root = P(temp); (root / 'pressure').mkdir()
+            (root / 'meminfo').write_text('MemTotal:       15620000 kB\nMemFree:          317440 kB\nDirty:            167936 kB\n'
+                                          'Writeback:          2048 kB\nShmem:            512000 kB\nActive(file):    3072000 kB\n'
+                                          'Inactive(file):  4096000 kB\nSReclaimable:     204800 kB\nSUnreclaim:       307200 kB\n')
+            (root / 'pressure/io').write_text('some avg10=3.10 avg60=1.00 avg300=0.20 total=5\nfull avg10=2.00 avg60=0.50 avg300=0.10 total=4\n')
+            self.assertEqual(zoning.scheduler.memory_detail(root), {
+                'MemFree': 310, 'Dirty': 164, 'Writeback': 2, 'Shmem': 500, 'ActiveFile': 3000, 'InactiveFile': 4000,
+                'SReclaimable': 200, 'SUnreclaim': 300,
+                'io_pressure': 'some avg10=3.10 avg60=1.00 avg300=0.20 total=5 | full avg10=2.00 avg60=0.50 avg300=0.10 total=4'})
+            self.assertEqual(zoning.scheduler.memory_detail(root / 'absent'), {'io_pressure': None})
+
+    def test_the_file_layout_loop_asks_for_a_sample_and_never_fails_on_it(self):
+        source = (ROOT / 'android/guest/local_character_server.py').read_text()
+        loop = source[source.index("next_memory = time.monotonic() + 2"):source.index("message='Preparing private map data directories'")]
+        self.assertIn("sample(time.monotonic(), busy='map_data_directories')", loop)
+        self.assertIn('except (AttributeError, KeyError, TypeError, OSError, ValueError):', loop)
+
     def test_a_missing_output_channel_does_not_stop_the_sample(self):
         subject, _ = self.subject()
         subject.ctx = SimpleNamespace()

@@ -373,6 +373,35 @@ def memory_snapshot(proc_root=Path('/proc')):
     return result
 
 
+MEMORY_DETAIL_FIELDS = {'MemFree': 'MemFree', 'Dirty': 'Dirty', 'Writeback': 'Writeback', 'Shmem': 'Shmem',
+                        'Active(file)': 'ActiveFile', 'Inactive(file)': 'InactiveFile',
+                        'SReclaimable': 'SReclaimable', 'SUnreclaim': 'SUnreclaim'}
+
+
+def memory_detail(proc_root=Path('/proc')):
+    """Read-only: what the short snapshot leaves out, for the output line only (MiB).
+
+    Thor 0.13.90: Android ended the foreground app as "low memory" with 8 GB available and
+    most of the swap free. Free pages, pages waiting to be written and the pressure on
+    storage are the figures that can still tell a short stall from a real shortage.
+    """
+    result = {}
+    try:
+        with open(Path(proc_root) / 'meminfo') as handle:
+            for line in handle.read(8192).splitlines():
+                name, _, value = line.partition(':')
+                if name in MEMORY_DETAIL_FIELDS:
+                    result[MEMORY_DETAIL_FIELDS[name]] = int(value.split()[0]) // 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        with open(Path(proc_root) / 'pressure/io') as handle:
+            result['io_pressure'] = handle.read(512).strip().replace('\n', ' | ')[:240]
+    except OSError:
+        result['io_pressure'] = None
+    return result
+
+
 def cpu_max_khz(root=Path('/sys/devices/system/cpu')):
     """Per-CPU maximum frequency, to tell the clusters apart; None when hidden."""
     result = {}
