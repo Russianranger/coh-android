@@ -623,6 +623,159 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 0.13.92 (107): a hero whose mission map is gone returns to the mission door
+
+Thor test of 0.13.91, 2026-11-28 20:27 CST (owner): "i logged back into
+ralakar and i was in an indoor map, but it was not the mission map. I exited
+and it guided me to the building i exited, re-entering only brought me to the
+same empty indoor lobby". Exports `20261129-022429` (setup) and `-022450`
+(reopen, passed, saved).
+
+What the export shows:
+
+- No mission was requested: `stock_travel.mission_maps` started 0, refused 0,
+  `decisions` empty, the client stayed on `City_Zones/V_City_01_01`. So the
+  0.13.91 title fix has still not run on a device.
+- Before the session Ralakar's row was `mapid` 915, `staticmapid` 71, position
+  (-2705.0, 239.0, 151.0) (`saved_inside_instance_map_id` 915): left by the
+  session 0.13.90 ended 0.6 s after he arrived in the mission. That position
+  is `last_static_pos`, where he stood when he entered the door
+  (`DoorAnimEnter`): `MI_Kuzmin_MissionDoor` is at (-2707.5, 239.0, 152.0),
+  beside the contact Fire Wire (`v_city_01_01_layer_missiondoors.txt`).
+- 15 s after the login the entity log has him at (-1425.0, 170.0, 279.5):
+  1,290 feet away, inside `Lobby_Arach_01` (an Arachnos office lobby below
+  the bunkers; entrance at (-1455, 239, 318)). Cause: the row still carried
+  `DBFLAG_MISSION_ENTER` (set in `dooranim.c` for the transfer, cleared by the
+  arriving map in `setInitialPosition`, which the mission map never saved).
+  The DbServer logs every hero in on the static map (`clientcomm.c`
+  `findBestMapByBaseId(static_map_id)`) and passes the flags as saved.
+  `setInitialPosition` on the zone then ran `dbFindSpawnLocation("MissionStart")`,
+  which picks at random among the map's spawn points of that name. Mercy
+  Island's text map holds 12 `Omni/MissionBeacons/PlayerSpawn` groups (the
+  piece a mission map uses once, for its start); three are within 7 feet of
+  where he was. Atlas Park has none (there the player gets "Can't find
+  MissionStart spawn location" and stays at the saved place).
+- The lobby's doors are `LairType MI_Lobby_Arachnos` mission doors (other
+  missions). Client log: "You cannot enter." three times (`DoorLocked` from
+  `attachTeamupToMission`: no task of his has that door); `Team:Create` at the
+  first click (`lockTeamupForDoor`). Stock behaviour.
+- The lobby's exit put him outside at (-1455, 239, 318); he went in and out
+  once more and logged out at (-1468.1, 239.0, 316.2), map 71, save verified.
+  His mission door is 1,250 feet from there. The task's location is the door's
+  own position (`storySend.c`: `task->doorPos`); what the compass shows is a
+  different thing, see the correction below.
+- The stale `MissionMapId` 915 in his task is harmless: `enterMissionDoor`
+  asks the DbServer (`CheckMissionMap`) and starts a new map when it is gone.
+
+Changes:
+
+- `patches/mapserver-single-player/0003-mission-enter-flag-on-a-zone.patch`
+  (x86 MapServer, `setInitialPosition`): `DBFLAG_MISSION_ENTER` on a static
+  map uses the saved static position turned 180 degrees (as a mission exit
+  does) and prints `ARMPORT_MISSION_GONE_V1 map_id= name= pos=`. A mission
+  map looks for `MissionStart` as before. Always on. Nothing is written to
+  the database by the patch; the flag is cleared at the end of the function
+  as it always was.
+- `prepare_server_metrics_source.py`: `MISSION_RETURN_PATCH`, applied after
+  the single player patch (same file), receipt key `mission_return_patch`,
+  contract entry `mission_return`. Guest contract
+  `armport_server_metrics_contract.mission_return_changed` (called when the
+  server is admitted).
+- `server_metrics_native.py` `mission_fixture`: the shipping function body
+  compiled with stand-ins. `mission_gone` (zone with a MissionStart point:
+  not used, saved place, turned, no error, flag cleared, one line),
+  `mission_gone_no_spawn`, `mission_enter` (mission map: at its MissionStart;
+  without one the old error), `mission_other_arrivals` (plain login not
+  turned; mission exit turned). The unpatched control fails `mission_gone`
+  on `spawn_lookups == 0 && at(saved)`. Evidence file regenerated (43 cases).
+- `character_zoning.MISSION_GONE`, `MapLaunchHistory.collect`: each zone
+  server's row gets `mission_gone` (`count`, up to 4 `returns` with `map_id`
+  and `pos`), searched over the whole capture.
+- `test_several_heroes.test_a_sample_is_recorded_and_sent`: the patched
+  reader returned one shared dictionary, so two samples were one record and
+  the test failed when a millisecond passed between them. Test only.
+- App: version only.
+
+Tests: `armport/tests/test_single_player_mission_return.py` (4),
+`test_map_generations` (1 more), `server_metrics_native.py` locally on a
+staged tree (all 43 cases and every unpatched control). Local: armport/tests
+739 OK, tools/android 203 OK, `test_several_heroes` 17 OK, app Java compiles
+(167 classes).
+
+Not shown anywhere: the patched MapServer with a real stale row. CI's
+sessions end by logout, and its mission probe leaves the mission before the
+save, so no CI run has a hero flagged this way; the function was run on a
+Linux host with stand-ins, not inside the server.
+
+Correction from the owner's second export (`20261129-052531`, 0.13.91, one
+session 05:22:35 to 05:24:10 UTC, login count 33 to 34; "abandoning and
+reaccepting the mission, but same result"): the owner was right that the
+marker leads into the lobby building. In that session the client log has
+four `Exiting door` lines (lobby in, out, in, out), the abandon dialog,
+`ContactInteract:CellCall` to contact 865 and `Task:Add Compound3` at
+05:23:25; no `Team:Create`, no mission door.
+
+- The compass star was measured on `android-connected/capture-2.png` of both
+  exports (letters 24 px per 45 degrees, strip centre x=400): from inside the
+  lobby at (-1425.0, 170.0, 279.5) it reads 149 degrees, from outside at
+  (-1453.0, 239.0, 318.0) it reads 223. With north = -z, east = -x (Fort
+  Darwin then lies north-east, as in the game) the lobby door marker
+  `GotoSpawn Exit_Lobby_Arach_01` at (-1450.5, 239.0, 320.5) predicts 148 and
+  225; the mission door predicts 84 and 82. The red and teal "!" in the
+  pictures are HUD icons (same screen place in both), not markers.
+- Mechanism: the client asks the server for each waypoint
+  (`CLIENTINP_REQUEST_WAYPOINT`, `parseClientInput.c`). The server takes
+  `entGetNearestBeacon(e)` (nearest combat beacon by plain distance, cached in
+  `e->nearestBeacon` until `entUpdatePosInstantaneous`) and
+  `beaconGetNearestBeacon(destination)`; when their clusters differ,
+  `beaconGetNextClusterWaypoint` returns the source position of the first door
+  connection on a cluster path.
+- The graph in the pack (`coh-navigation-maps-v1.0.0`,
+  `v_city_01_01.txt.v8.bcn`, 93,645,609 bytes, read with a parser written
+  from `beaconFile.c`; blocks rebuilt as `beaconRebuildBlocks` does, 38,852
+  sub-blocks, the file's own count): 407,059 combat beacons, 125 with no
+  connection in either direction, 184 clusters (357,169 beacons in the
+  largest, 45,375 in the second, 125 of one beacon). The beacon nearest the
+  hero's login place is (-1454.0, 240.0, 320.0), 2.4 feet away, one of eight
+  single-beacon clusters within 15 feet of the lobby's four exit spawn points;
+  the lobby itself is a cluster of 162; the mission door, Fire Wire and
+  Kuzmin are in the largest cluster. So the path is single beacon, lobby
+  door, lobby, exit, main cluster, and the waypoint is the lobby door. The
+  unconnected beacons sit at encounter and spawn positions.
+- The build report of the pack has `combat_beacons` and `connected_beacons`
+  per zone: 31 of 64 zones have unconnected beacons, 857 in all (71: 125,
+  81: 109, 19: 94, 43 and 14: 55).
+
+CI at `7836280d3` (build 46217676673; `server-metrics-source` log lines
+`mission_gone: ARMPORT_MISSION_GONE_V1 map_id=71 name="Hero" pos=-2705.0,239.0,151.0`
+and `unpatched negative control: expected missing-mission_gone assertion`):
+
+| Run | Form | Zone server new / reopened | Mission |
+| --- | --- | --- | --- |
+| 46224426610 | trusted (APK source) | 368.9 s / 23.6 s | |
+| 46227043455 | zc, mission probe | 206.9 s / 87.3 s | map 915 ready 71.4 s |
+
+Mission run: `mission_maps` started 1, refused 0, arrivals 1, returns 1,
+ended with exit code 0 (`office_30_layout_03_01.txt`, request to arrival
+145.0 s): the patched `setInitialPosition` still starts a mission hero at
+`MissionStart`. No `ARMPORT_MISSION_GONE_V1` line in either job log, as
+expected (no flagged hero).
+
+APK 46229719925 at `7836280d3`: 93,962,754 bytes, sha256
+`f880055790f367f07282a840e257f9b170bdded3ea8d053bc9cd1f39280f53ad`, signer
+unchanged, downloaded and hashed; 53 guest files equal the commit; 13 of 105
+entries differ from 0.13.91; `game-package-trusted.tar.gz` holds the rebuilt
+`MapServer.exe` (7,489,024 bytes, with the record prefix; `game-package.json`
+names `mission_return_patch`); the 0.13.36 server in `game-package.tar.gz` is
+unchanged and does not have the patch. Sheet: `THOR-TEST-0.13.92.md`.
+
+Next: (0) 0.13.93: `beaconGetNearestBeacon` leaves out beacons without
+connections, and the server records each waypoint answer; (1) the owner's
+mission test at the real door (the title fix);
+(2) navigation graphs for mission maps; (3) a CI session that ends inside a
+mission, then a reopen (needs a way to end a CI session without a save);
+(4) keep the per-session map data links between launches.
+
 ## 0.13.91 (106): a mission map's window title no longer ends the session
 
 Thor test of 0.13.90, 2026-11-28 12:30 CST (owner): "Was able to open Ralakar,
