@@ -481,6 +481,32 @@ CONSOLE_READY_ROUTE = 'owned_zone_server_console'
 MISSION_GONE = re.compile(rb'^ARMPORT_MISSION_GONE_V1 map_id=([1-9][0-9]{0,4}) name="[^"\r\n]{1,63}" '
                           rb'pos=(-?[0-9]{1,7}\.[0-9]),(-?[0-9]{1,7}\.[0-9]),(-?[0-9]{1,7}\.[0-9])\r?$', re.M)
 MISSION_GONE_ROWS = 4
+# 0.13.93 (patches/mapserver-single-player/0004): the zone server's line for each of its first 64
+# answers to a client's waypoint request (the mission marker, the contact marker). "same_cluster=0
+# path=1" is an answer that is a door on the way, not the place asked for: on the Thor's 0.13.91
+# that was the lobby door beside the hero instead of his mission door. Evidence only.
+WAYPOINT = re.compile(rb'^ARMPORT_WAYPOINT_V1 map_id=([1-9][0-9]{0,4})'
+                      rb' from=(-?[0-9]{1,7}\.[0-9]),(-?[0-9]{1,7}\.[0-9]),(-?[0-9]{1,7}\.[0-9])'
+                      rb' to=(-?[0-9]{1,7}\.[0-9]),(-?[0-9]{1,7}\.[0-9]),(-?[0-9]{1,7}\.[0-9])'
+                      rb' same_cluster=([01]) path=([01])'
+                      rb' answer=(-?[0-9]{1,7}\.[0-9]),(-?[0-9]{1,7}\.[0-9]),(-?[0-9]{1,7}\.[0-9])\r?$', re.M)
+WAYPOINT_ROWS = 8
+
+
+def waypoint_answers(output):
+    """Count a zone server's waypoint answers and keep the last few, and the last few sent to a door."""
+    found = [match.groups() for match in WAYPOINT.finditer(output)]
+
+    def row(groups):
+        return {'map_id': int(groups[0]), 'from': [float(v) for v in groups[1:4]],
+                'to': [float(v) for v in groups[4:7]], 'same_cluster': groups[7] == b'1',
+                'path': groups[8] == b'1', 'answer': [float(v) for v in groups[9:12]]}
+    doors = [groups for groups in found if groups[7] == b'0' and groups[8] == b'1']
+    return {'count': len(found), 'is_success_proof': False, 'lines_per_map_process': 64,
+            'to_a_door_on_the_way': len(doors),
+            'no_path': sum(1 for groups in found if groups[7] == b'0' and groups[8] == b'0'),
+            'last': [row(groups) for groups in found[-WAYPOINT_ROWS:]],
+            'last_to_a_door': [row(groups) for groups in doors[-WAYPOINT_ROWS:]]}
 CONSOLE_READY_PREFIX = b'ARMPORT_CLIENT_READY_V1 utc_ms='
 # Extra inspections one session may run for new resume lines (a trip prints one; 256 trips).
 READY_PEEK_LIMIT = 256
@@ -751,6 +777,10 @@ class MapLaunchHistory:
                                                    for found in gone[:MISSION_GONE_ROWS]]}
             except Exception as error:
                 row['mission_gone'] = {'count': None, 'reason': type(error).__name__}
+            try:
+                row['waypoints'] = waypoint_answers(process.output)
+            except Exception as error:
+                row['waypoints'] = {'count': None, 'reason': type(error).__name__}
             try:
                 output = process.output
                 require(getattr(process, 'process', None) is child and output is capture,

@@ -3,7 +3,7 @@
   "role": "armport_server_metrics_source_checks",
   "status": "passed",
   "variant": "retained_progress",
-  "build_input_sha256": "2c0997023b8c3ce7cdd8f632b7c3471ccab7bf2cc16b2339c33ff0de63eb32ab",
+  "build_input_sha256": "bfa88a319c989aeea1f2e91022a52aae01092db2ef5275a7d8ebf0207bda3904",
   "source_sha256": {
     "MapServer/src/svr/svr_init.c": "c995b18cbf5d9c1a9c2c86fe13c43d6fa6898210b76aef3df21768b9cadeeaed",
     "libs/UtilitiesLib/src/utils/file.c": "c8c4172c7fd7054041ce976f3fc46667adc9794c4864aa850ccba7d3d9529b71",
@@ -24,8 +24,9 @@
     "MapServer/src/beacon/beaconFile.c": "02b6b8f4ce477e073690291d6b1fa5ecc2d5a4d6ed6a5c99e8bc17863791f55d",
     "MapServer/src/group/groupnetsend.c": "0a69491e1f2d9c6447553e0b4d137f4144d5f5d464c0c7a14f73f256e69bb0ca",
     "MapServer/src/gameComm/NpcNames.c": "231e148f52cd6f49555e83c16b4257602361c544d7bb04cdda9a9aeed81729a9",
-    "MapServer/src/player/parseClientInput.c": "3b149fa6fc8e1871c88af80bb7ec854a73dc6c762f61b024a92b85959ab3982e",
-    "Common/account/AccountData.c": "7fea3b365fd101ca32fac451ffbafd6f2abea4d49e54b8e3014de64496a07074"
+    "MapServer/src/player/parseClientInput.c": "56b187cd6d5074a7079a49304c82efd489dfbac46f4688278641a046e8352efd",
+    "Common/account/AccountData.c": "7fea3b365fd101ca32fac451ffbafd6f2abea4d49e54b8e3014de64496a07074",
+    "MapServer/src/beacon/beacon.c": "1488570791d10746645106e4a66d9a40a1803f4f132a06c4023bcde2d3ef50f5"
   },
   "original_sha256": {
     "MapServer/src/svr/svr_init.c": "2048c22f8380931514cefb429790552295e52dd72e03617973820936e116639d",
@@ -42,13 +43,14 @@
     "MapServer/src/group/groupnetsend.c": "cd739e2a1b424bf089017be73d3c42adef0f23aca7563e8577cfc98ecdfebff9",
     "MapServer/src/gameComm/NpcNames.c": "7601b15354605e06033d2a7024f8edce8bb036f7730a60919427a35fd17928f7",
     "MapServer/src/player/parseClientInput.c": "6faf4a9d063c52b7463cf2c6a5cda198dd7a540dfac001ef1a22164d9ce1f313",
-    "Common/account/AccountData.c": "038259178820f9a78040d39b4d8810933e31a67a798676fb37a0ca658682c391"
+    "Common/account/AccountData.c": "038259178820f9a78040d39b4d8810933e31a67a798676fb37a0ca658682c391",
+    "MapServer/src/beacon/beacon.c": "344e764aafe480a26996cf6cda117dec20af7d3cfe582fe599899d9b717cfc5c"
   },
   "fixture_sha256": {
-    "positive": "b1d4096bf90f458fd69d5354a24945661cdeb51ba9646b77797b0437ed041f90",
-    "negative": "0da5769cbb8cff39a8d56b03268ae6188db1b4dce9a497215c3381d3355b0523"
+    "positive": "20c7b1cab9c261349f79a8d1bb351e3e981461afc0be86872928e99b4b6e626d",
+    "negative": "8241943db5a2ee39f81c94ff770eca07ea78dfa20099abc4ce9056c4ad64bc19"
   },
-  "test_script_sha256": "e12e47a803f407fad706a085218943bdbcc9350d2844b29b331be8f3afdbb2a2",
+  "test_script_sha256": "a83ebee790d28f3b0675d7db492126696ae66a8fb54d13b6135b0a070e9fe8c5",
   "compiler": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
   "execution_environment": "posix_host_with_windows_clock_and_file_io_shims",
   "positive_cases": [
@@ -94,9 +96,16 @@
     "mission_gone",
     "mission_gone_no_spawn",
     "mission_enter",
-    "mission_other_arrivals"
+    "mission_other_arrivals",
+    "nearest_beacon_unconnected",
+    "nearest_beacon_connected",
+    "waypoint_same_cluster",
+    "waypoint_other_cluster",
+    "waypoint_no_path",
+    "waypoint_line_limit",
+    "waypoint_no_beacon"
   ],
   "unpatched_control_failed": true,
-  "unpatched_control_failure": "runtime_missing_metrics_startup_trusted_bin_spare_object_library_physx_cache_start_tree_map_load_bounds_file_deferred_load_name_list_and_mission_return_assertions",
+  "unpatched_control_failure": "runtime_missing_metrics_startup_trusted_bin_spare_object_library_physx_cache_start_tree_map_load_bounds_file_deferred_load_name_list_mission_return_and_waypoint_assertions",
   "shipping_binary_executed": false
 }

@@ -58,6 +58,19 @@ NAMES_CASES = ['npc_names', 'npc_names_crlf']
 MISSION_NEGATIVE_ASSERTION = 'spawn_lookups == 0 && at(saved)'
 MISSION_CASES = ['mission_gone', 'mission_gone_no_spawn', 'mission_enter', 'mission_other_arrivals']
 MISSION_LINE = 'ARMPORT_MISSION_GONE_V1 map_id=71 name="Hero" pos=-2705.0,239.0,151.0'
+BEACON = 'MapServer/src/beacon/beacon.c'
+WAYPOINT_NEGATIVE_ASSERTION = 'nearest == &terrace'
+WAYPOINT_CASES = ['nearest_beacon_unconnected', 'nearest_beacon_connected',
+                  'waypoint_same_cluster', 'waypoint_other_cluster', 'waypoint_no_path',
+                  'waypoint_line_limit', 'waypoint_no_beacon']
+# The Thor's place: Ralakar in front of the lobby on Mercy Island, asking for his mission door.
+WAYPOINT_LINE = ('ARMPORT_WAYPOINT_V1 map_id=71 from=-1453.0,239.0,318.0 to=-2707.5,239.0,152.0 '
+                 'same_cluster=1 path=1 answer=-2707.5,239.0,152.0')
+WAYPOINT_DOOR_LINE = ('ARMPORT_WAYPOINT_V1 map_id=71 from=-1425.0,170.0,279.5 to=-2707.5,239.0,152.0 '
+                      'same_cluster=0 path=1 answer=-1450.5,170.0,320.5')
+WAYPOINT_NO_PATH_LINE = ('ARMPORT_WAYPOINT_V1 map_id=71 from=-1425.0,170.0,279.5 to=-2707.5,239.0,152.0 '
+                         'same_cluster=0 path=0 answer=-2707.5,239.0,152.0')
+WAYPOINT_LINE_LIMIT = 64
 READY_LINE = ('printf("ARMPORT_CLIENT_READY_V1 utc_ms=%I64u map_id=%d port=%d name=\\"%s\\" auth=\\"%s\\"\\n",')
 
 
@@ -76,7 +89,8 @@ def test_cases(source):
             + (BOUNDS_CASES if 'static int armportTrustedBounds(' in (source / GROUPFILELIB).read_text() else [])
             + (DEFERRED_CASES if (source / DEFERRED_HEADER).is_file() else [])
             + (NAMES_CASES if 'strcspn(s, "\\r\\n")' in (source / NPCNAMES).read_text() else [])
-            + (MISSION_CASES if 'ARMPORT_MISSION_GONE_V1' in (source / PARSECLIENTINPUT).read_text() else []))
+            + (MISSION_CASES if 'ARMPORT_MISSION_GONE_V1' in (source / PARSECLIENTINPUT).read_text() else [])
+            + (WAYPOINT_CASES if 'ARMPORT_WAYPOINT_V1' in (source / PARSECLIENTINPUT).read_text() else []))
 
 
 def names_fixture(source):
@@ -246,6 +260,198 @@ int main(int argc, char **argv) {
         arrive(DBFLAG_MISSION_EXIT, 1, &lobby);             /* a mission left through its door: turned around */
         CHECK(spawn_lookups == 0 && at(saved) && near(hero.pyr[1], addAngle(1.0f, RAD(180))));
         CHECK(hero.db_flags == (1 << 9) && player_errors == 0);
+        return 0;
+    }
+    return 2;
+}
+'''
+
+
+def waypoint_fixture(source):
+    '''Run the shipping nearest-beacon lookup and the shipping answer to a waypoint request.
+
+    Thor 0.13.91 (export 20261129-052531): the graph made for Mercy Island holds beacons without
+    any connection, eight of them at the spawn points of a lobby's exit. Ralakar stood 2.4 feet
+    from one; it was his nearest beacon and a cluster of its own, so the server answered his
+    request for the mission door with the lobby's door.'''
+    beacon = (source / BEACON).read_text()
+    text = (source / PARSECLIENTINPUT).read_text()
+    start = text.index('            case CLIENTINP_REQUEST_WAYPOINT:\n')
+    block = text[start:text.index('            case CLIENTINP_DOORANIM_DONE:\n', start)]
+    return r'''
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+typedef float F32;
+typedef int S32;
+typedef float Vec3[3];
+typedef Vec3 Mat4[4];
+typedef struct Array { int size; int maxSize; void **storage; } Array;
+typedef struct BeaconBlock BeaconBlock;
+struct BeaconBlock { BeaconBlock *galaxy; BeaconBlock *cluster; };
+typedef struct Beacon { Mat4 mat; BeaconBlock *block; Array gbConns; Array rbConns; } Beacon;
+typedef struct Entity { Vec3 pos; Beacon *nearestBeacon; } Entity;
+typedef struct Packet { int values; int uid; Vec3 pos; } Packet;
+typedef void BeaconForEachBlockCallback(Array *beaconArray, void *userData);
+enum { CLIENTINP_REQUEST_WAYPOINT = 1, CLIENTINP_DOORANIM_DONE, SERVER_UPDATE_WAYPOINT };
+static struct { int map_id; } db_state = { 71 };
+#define SQR(x) ((x) * (x))
+#define FINITE(x) isfinite(x)
+#define posPoint(b) ((b)->mat[3])
+#define copyVec3(src, dst) memcpy((dst), (src), sizeof(Vec3))
+#define ENTPOS(e) ((e)->pos)
+#define ENTPOSX(e) ENTPOS(e)[0]
+#define ENTPOSY(e) ENTPOS(e)[1]
+#define ENTPOSZ(e) ENTPOS(e)[2]
+#define PERFINFO_AUTO_START(name, count)
+#define PERFINFO_AUTO_STOP()
+static FILE *fileGetStdout(void) { return stdout; }
+static F32 distance3Squared(const Vec3 a, const Vec3 b) {
+    return SQR(a[0] - b[0]) + SQR(a[1] - b[1]) + SQR(a[2] - b[2]); }
+static Array every;                       /* all the map's combat beacons, as one block */
+static int passes;                        /* how many times the lookup widened its search */
+static F32 radii[3];
+static void beaconCheckBlocksNeedRebuild(void) {}
+static void beaconForEachBlock(const Vec3 pos, float rx, float ry, float rz, BeaconForEachBlockCallback func, void *userData) {
+    (void)pos; (void)ry; (void)rz; if (passes < 3) radii[passes] = rx; ++passes; func(&every, userData); }
+static struct {
+    Vec3        pos;
+    Beacon*        closestBeacon;
+    F32            minDistSQR;
+} collectClusterBeacons;
+''' + function(beacon, 'static void beaconGetNearestBeaconHelper(Array* beaconArray, void* userData){') + '''
+''' + function(beacon, 'Beacon* beaconGetNearestBeacon(const Vec3 pos){') + r'''
+/* entserver.c entGetNearestBeacon: looked up once and kept until the entity is moved instantly. */
+static Beacon *entGetNearestBeacon(Entity *e) {
+    if (!e) return NULL;
+    if (!e->nearestBeacon) e->nearestBeacon = beaconGetNearestBeacon(ENTPOS(e));
+    return e->nearestBeacon; }
+static int path_exists;
+static Vec3 door = { -1450.5f, 170.0f, 320.5f };            /* the lobby's way out */
+static int beaconGetNextClusterWaypoint(BeaconBlock *sourceCluster, BeaconBlock *targetCluster, Vec3 outPos) {
+    if (!sourceCluster || !targetCluster) return 0;
+    if (sourceCluster == targetCluster) return 1;
+    if (!path_exists) return 0;
+    copyVec3(door, outPos); return 1; }
+static Packet sent; static int packets;
+static const F32 *incoming; static int incoming_uid;
+static F32 pktGetF32(Packet *pak) { (void)pak; return *incoming++; }
+static int pktGetBitsPack(Packet *pak, int bits) { (void)pak; (void)bits; return incoming_uid; }
+static Packet *begin_packet(Entity *e, int command) { (void)e; if (command != SERVER_UPDATE_WAYPOINT) abort(); ++packets; sent.values = 0; return &sent; }
+static void pktSendBitsPack(Packet *pak, int bits, int value) { (void)bits; pak->uid = value; }
+static void pktSendF32(Packet *pak, F32 value) { if (pak->values < 3) pak->pos[pak->values] = value; ++pak->values; }
+#define START_PACKET(pak, e, command) { Packet *pak = begin_packet(e, command);
+#define END_PACKET }
+static void request(Entity *e, Packet *pak) {
+    switch (CLIENTINP_REQUEST_WAYPOINT) {
+''' + block + r'''
+    }
+}
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (0)
+static BeaconBlock main_cluster, lobby_cluster, single_cluster;
+static BeaconBlock main_galaxy = { NULL, &main_cluster }, lobby_galaxy = { NULL, &lobby_cluster }, single_galaxy = { NULL, &single_cluster };
+static BeaconBlock main_block = { &main_galaxy, NULL }, lobby_block = { &lobby_galaxy, NULL }, single_block = { &single_galaxy, NULL };
+/* Positions from the Mercy Island graph of the map pack. */
+static Beacon lone = { .mat = { [3] = { -1454.0f, 240.0f, 320.0f } }, .block = &single_block };                 /* no connection */
+static Beacon terrace = { .mat = { [3] = { -1459.5f, 241.0f, 318.5f } }, .block = &main_block, .gbConns = { .size = 4 } };
+static Beacon above = { .mat = { [3] = { -1453.0f, 248.0f, 318.0f } }, .block = &main_block, .rbConns = { .size = 2 } };
+static Beacon far_off = { .mat = { [3] = { -1573.0f, 241.0f, 318.0f } }, .block = &main_block, .gbConns = { .size = 1 } };
+static Beacon at_door = { .mat = { [3] = { -2709.4f, 241.0f, 148.5f } }, .block = &main_block, .gbConns = { .size = 3 } };
+static Beacon in_lobby = { .mat = { [3] = { -1425.0f, 172.0f, 280.5f } }, .block = &lobby_block, .gbConns = { .size = 2 } };
+static void *storage[8];
+static void beacons(int count, ...) {
+    va_list list; int i; va_start(list, count);
+    for (i = 0; i < count; i++) storage[i] = va_arg(list, Beacon *);
+    va_end(list); every.size = count; every.storage = storage; }
+static Vec3 outside = { -1453.0f, 239.0f, 318.0f }, inside = { -1425.0f, 170.0f, 279.5f }, mission = { -2707.5f, 239.0f, 152.0f };
+static Beacon *look(Vec3 pos) { passes = 0; return beaconGetNearestBeacon(pos); }
+static Entity hero;
+static void ask(Vec3 from, const F32 *to, int uid) {
+    copyVec3(from, hero.pos); hero.nearestBeacon = NULL;      /* a login or a door has just placed the hero */
+    incoming = to; incoming_uid = uid; request(&hero, NULL); }
+static int same(const Vec3 a, const Vec3 b) { return !memcmp(a, b, sizeof(Vec3)); }
+int main(int argc, char **argv) {
+    const char *mode = argc > 1 ? argv[1] : "";
+    Beacon *nearest;
+    (void)db_state;                                         /* the unpatched request does not name the map */
+    if (!strcmp(mode, "nearest_beacon_unconnected")) {
+        /* 2.4 feet from the hero there is a beacon that leads nowhere. It is not his nearest beacon. */
+        beacons(4, &lone, &terrace, &above, &at_door);
+        nearest = look(outside);
+        CHECK(nearest == &terrace);
+        CHECK(passes == 1 && radii[0] == 50.0f);
+        terrace.gbConns.size = 0;                           /* a beacon with raised connections only counts */
+        CHECK(look(outside) == &above && passes == 1);
+        above.rbConns.size = 0;                             /* nothing connected within 50 feet: the search widens */
+        beacons(5, &lone, &terrace, &above, &far_off, &at_door);
+        CHECK(look(outside) == &far_off && passes == 2 && radii[1] == 350.0f);
+        far_off.gbConns.size = 0; at_door.gbConns.size = 0; /* a graph with no connection at all has no nearest beacon */
+        CHECK(look(outside) == NULL && passes == 3 && radii[2] == 5000.0f);
+        return 0;
+    }
+    if (!strcmp(mode, "nearest_beacon_connected")) {
+        /* With connected beacons only, the nearest one by plain distance, as before. */
+        beacons(3, &terrace, &above, &at_door);
+        CHECK(look(outside) == &terrace && passes == 1);
+        CHECK(look(mission) == &at_door && passes == 1);
+        CHECK(look(inside) == NULL || passes > 1);          /* 70 feet under the terrace: beyond the first 50 */
+        beacons(4, &terrace, &above, &at_door, &in_lobby);
+        CHECK(look(inside) == &in_lobby && passes == 1);
+        beacons(0);
+        CHECK(look(outside) == NULL && passes == 3);
+        return 0;
+    }
+    if (!strcmp(mode, "waypoint_same_cluster")) {
+        /* The Thor's request: the answer is the mission door itself. */
+        beacons(5, &lone, &terrace, &above, &at_door, &in_lobby);
+        path_exists = 1;
+        ask(outside, mission, 7);
+        CHECK(packets == 1 && sent.values == 3 && sent.uid == 7 && same(sent.pos, mission));
+        CHECK(hero.nearestBeacon == &terrace);
+        return 0;
+    }
+    if (!strcmp(mode, "waypoint_other_cluster")) {
+        /* Inside the lobby the answer is still the way out, as the game means it. */
+        beacons(5, &lone, &terrace, &above, &at_door, &in_lobby);
+        path_exists = 1;
+        ask(inside, mission, 8);
+        CHECK(packets == 1 && sent.values == 3 && sent.uid == 8 && same(sent.pos, door));
+        return 0;
+    }
+    if (!strcmp(mode, "waypoint_no_path")) {
+        beacons(5, &lone, &terrace, &above, &at_door, &in_lobby);
+        path_exists = 0;
+        ask(inside, mission, 9);
+        CHECK(packets == 1 && sent.uid == 9 && same(sent.pos, mission));
+        return 0;
+    }
+    if (!strcmp(mode, "waypoint_line_limit")) {
+        int i;
+        beacons(5, &lone, &terrace, &above, &at_door, &in_lobby);
+        for (i = 0; i < 70; i++) ask(outside, mission, 100 + i);
+        CHECK(packets == 70 && sent.uid == 169 && same(sent.pos, mission));   /* every request is answered */
+        return 0;
+    }
+    if (!strcmp(mode, "waypoint_no_beacon")) {
+        static const F32 bad[3] = { -2707.5f, NAN, 152.0f };
+        beacons(0);
+        ask(outside, mission, 1);                           /* a map without a graph: no answer, as before */
+        CHECK(packets == 0);
+        beacons(2, &terrace, &at_door);
+        main_galaxy.cluster = NULL;                         /* blocks not built yet */
+        ask(outside, mission, 2);
+        CHECK(packets == 0);
+        main_galaxy.cluster = &main_cluster;
+        at_door.block = NULL;                               /* the destination's beacon is in no block */
+        ask(outside, mission, 3);
+        CHECK(packets == 0);
+        at_door.block = &main_block;
+        ask(outside, bad, 4);                               /* not a position */
+        CHECK(packets == 0);
+        ask(outside, mission, 5);                           /* and the same hero is answered when all is in place */
+        CHECK(packets == 1 && sent.uid == 5);
         return 0;
     }
     return 2;
@@ -1578,6 +1784,13 @@ def run(source, original=None, expect_control_failure=False):
                         '-fsanitize=address,undefined',
                         str(work / 'mission.c'), '-o', str(mission), '-lm'], check=True)
         control += mission_fixture(trusted_root)
+        waypoint = work / 'waypoint'
+        (work / 'waypoint.c').write_text(waypoint_fixture(trusted_root))
+        subprocess.run(['cc', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
+                        '-Wno-unused-parameter',             # upstream helper's userData
+                        '-fsanitize=address,undefined',
+                        str(work / 'waypoint.c'), '-o', str(waypoint), '-lm'], check=True)
+        control += waypoint_fixture(trusted_root)
         if not (original and expect_control_failure):
             # The console line is a printf in a function too entangled to run here: its text is checked.
             ready_text = (source / PARSECLIENTINPUT).read_text()
@@ -1589,7 +1802,7 @@ def run(source, original=None, expect_control_failure=False):
         environment = {**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0'}
         for mode in (['window', 'startup', 'trusted_bins', 'spare_server', 'object_library', 'physx_cache',
                       'start_trees', 'map_load_profile', 'bounds_files', 'deferred_load', 'npc_names',
-                      'mission_gone']
+                      'mission_gone', 'nearest_beacon_unconnected']
                      if original and expect_control_failure else
                      (['window'] if original else test_cases(source))):
             if mode == 'spare_server_invalid':
@@ -1619,12 +1832,15 @@ def run(source, original=None, expect_control_failure=False):
                        else bounds if mode in BOUNDS_CASES
                        else deferred if mode in DEFERRED_CASES
                        else names if mode in NAMES_CASES
-                       else mission if mode in MISSION_CASES else exe)
+                       else mission if mode in MISSION_CASES
+                       else waypoint if mode in WAYPOINT_CASES else exe)
             arguments = [str(work / (mode + '-cooked.bin'))] if mode in PHYSX_CASES else []
             for stale in arguments:
                 Path(stale).unlink(missing_ok=True)       # the unpatched control runs the same mode again
             result = subprocess.run([str(program), mode, *arguments], capture_output=True, text=True, env=environment)
-            print(mode + ': ' + ' | '.join(result.stdout.splitlines()))
+            rows = result.stdout.splitlines()
+            print(mode + ': ' + (' | '.join(rows) if mode != 'waypoint_line_limit'
+                                 else '%d lines, each: %s' % (len(rows), ' | '.join(sorted(set(rows))))))
             if expect_control_failure:
                 assertion = {'window': NEGATIVE_ASSERTION, 'trusted_bins': TRUSTED_NEGATIVE_ASSERTION,
                              'spare_server': SPARE_NEGATIVE_ASSERTION,
@@ -1635,7 +1851,8 @@ def run(source, original=None, expect_control_failure=False):
                              'bounds_files': BOUNDS_NEGATIVE_ASSERTION,
                              'deferred_load': DEFERRED_NEGATIVE_ASSERTION,
                              'npc_names': NAMES_NEGATIVE_ASSERTION,
-                             'mission_gone': MISSION_NEGATIVE_ASSERTION}.get(mode, STARTUP_NEGATIVE_ASSERTION)
+                             'mission_gone': MISSION_NEGATIVE_ASSERTION,
+                             'nearest_beacon_unconnected': WAYPOINT_NEGATIVE_ASSERTION}.get(mode, STARTUP_NEGATIVE_ASSERTION)
                 assert result.returncode != 0 and 'FAIL line ' in result.stderr and assertion in result.stderr, result.stderr
                 print('unpatched negative control: expected missing-' + mode + ' assertion')
                 continue
@@ -1741,6 +1958,12 @@ def run(source, original=None, expect_control_failure=False):
                 # One evidence line, only for a player whose mission map is gone.
                 assert result.stdout.splitlines() == (
                     [MISSION_LINE] if mode in ('mission_gone', 'mission_gone_no_spawn') else []), result.stdout
+            if mode in WAYPOINT_CASES:
+                # One line per answer, at most 64 from one map process; none where nothing is answered.
+                assert result.stdout.splitlines() == {
+                    'waypoint_same_cluster': [WAYPOINT_LINE], 'waypoint_other_cluster': [WAYPOINT_DOOR_LINE],
+                    'waypoint_no_path': [WAYPOINT_NO_PATH_LINE], 'waypoint_no_beacon': [WAYPOINT_LINE],
+                    'waypoint_line_limit': [WAYPOINT_LINE] * WAYPOINT_LINE_LIMIT}.get(mode, []), result.stdout
             if mode == 'map_load_profile_disabled':
                 assert 'ARMPORT_MAP_LOAD_V1' not in result.stdout
             if mode in ('start_trees_disabled', 'message_bins_disabled', 'message_bins_fallback'):
@@ -1792,13 +2015,14 @@ def main():
                                                      staging.GROUPFILELIB, staging.NWWRAPPER,
                                                      staging.INITCOMMON, staging.MESSAGESTORE)
                                         + staging.LOAD_PROFILE_SOURCES + staging.DEFERRED_SOURCES
-                                        + staging.SINGLE_PLAYER_SOURCES + staging.UNLOCK_SOURCES},
+                                        + staging.SINGLE_PLAYER_SOURCES + staging.UNLOCK_SOURCES
+                                        + staging.WAYPOINT_SOURCES},
                     'fixture_sha256': {'positive': positive, 'negative': negative},
                     'test_script_sha256': staging.digest(Path(__file__).read_bytes()),
                     'compiler': subprocess.check_output(['cc', '--version'], text=True).splitlines()[0],
                     'execution_environment': 'posix_host_with_windows_clock_and_file_io_shims',
                     'positive_cases': test_cases(source), 'unpatched_control_failed': True,
-                    'unpatched_control_failure': 'runtime_missing_metrics_startup_trusted_bin_spare_object_library_physx_cache_start_tree_map_load_bounds_file_deferred_load_name_list_and_mission_return_assertions',
+                    'unpatched_control_failure': 'runtime_missing_metrics_startup_trusted_bin_spare_object_library_physx_cache_start_tree_map_load_bounds_file_deferred_load_name_list_mission_return_and_waypoint_assertions',
                     'shipping_binary_executed': False}
         staging.validate_test_report(document, receipt, args.upstream_root)
         args.report.write_text(json.dumps(document, indent=2) + '\n')

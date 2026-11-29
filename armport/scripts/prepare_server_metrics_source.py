@@ -80,8 +80,16 @@ UNLOCK_SOURCES = (ACCOUNTDATA,)
 # door, not to a spawn point of the zone named MissionStart. One branch in setInitialPosition
 # (PARSECLIENTINPUT, after the single player patch's change to the same file).
 MISSION_RETURN_PATCH = 'patches/mapserver-single-player/0003-mission-enter-flag-on-a-zone.patch'
+# Always on, no switch (0.13.93): the nearest navigation beacon is never one without a connection
+# of its own (the generated zone graphs hold some; a player beside one counted as cut off from the
+# zone and the mission marker was sent to a door), and the server prints one line for each of the
+# first 64 waypoint answers of a map process. BEACON, and PARSECLIENTINPUT after the two patches
+# above.
+WAYPOINT_PATCH = 'patches/mapserver-single-player/0004-nearest-beacon-has-connections.patch'
+BEACON = 'MapServer/src/beacon/beacon.c'
+WAYPOINT_SOURCES = (BEACON,)
 FILES = METRIC_FILES + (TEXTPARSER, SPARE_HEADER, GROUPFILELIB, NWWRAPPER, PHYSX_HEADER, INITCOMMON, MESSAGESTORE,
-                        LOAD_PROFILE_HEADER) + LOAD_PROFILE_SOURCES + (DEFERRED_HEADER,) + DEFERRED_SOURCES + SINGLE_PLAYER_SOURCES + UNLOCK_SOURCES
+                        LOAD_PROFILE_HEADER) + LOAD_PROFILE_SOURCES + (DEFERRED_HEADER,) + DEFERRED_SOURCES + SINGLE_PLAYER_SOURCES + UNLOCK_SOURCES + WAYPOINT_SOURCES
 ADDED_FILES = (HEADER, IMPL, SPARE_HEADER, PHYSX_HEADER, LOAD_PROFILE_HEADER, DEFERRED_HEADER)
 VARIANTS = {'retained_progress': 'mapserver-progress-build-input.json',
             'thor_certified_startup': 'map-startup-build-input.json'}
@@ -189,6 +197,17 @@ CONTRACT = {
         'mission_start_lookup_on_a_static_map': False,
         'mission_maps_changed': False,
         'record_prefix': 'ARMPORT_MISSION_GONE_V1', 'fields': ['map_id', 'name', 'pos'],
+        'database_rows_written_by_the_patch': False,
+    },
+    'waypoint': {
+        'environment_variable': None, 'disabled_by_default': False,
+        'nearest_beacon': {'function': 'beaconGetNearestBeaconHelper',
+                           'left_out': 'combat_beacons_with_no_ground_and_no_raised_connection_of_their_own',
+                           'search_radii_changed': False, 'beacon_data_changed': False},
+        'record': {'function': 'parseClientInput', 'input': 'CLIENTINP_REQUEST_WAYPOINT',
+                   'record_prefix': 'ARMPORT_WAYPOINT_V1',
+                   'fields': ['map_id', 'from', 'to', 'same_cluster', 'path', 'answer'],
+                   'lines_per_map_process': 64, 'answer_sent_to_the_client_changed': False},
         'database_rows_written_by_the_patch': False,
     },
     'trusted_bounds_files': {
@@ -325,6 +344,13 @@ def mission_return_patch_bytes():
     data = (ROOT / MISSION_RETURN_PATCH).read_bytes().replace(b'\r\n', b'\n')
     names = [line[6:] for line in data.decode().splitlines() if line.startswith('+++ b/')]
     require(names == [PARSECLIENTINPUT], 'Mission return patch file set differs')
+    return data
+
+
+def waypoint_patch_bytes():
+    data = (ROOT / WAYPOINT_PATCH).read_bytes().replace(b'\r\n', b'\n')
+    names = [line[6:] for line in data.decode().splitlines() if line.startswith('+++ b/')]
+    require(names == [BEACON, PARSECLIENTINPUT], 'Waypoint patch file set differs')
     return data
 
 
@@ -538,6 +564,11 @@ def native_images(variant, baseline_receipt, root):
             target.write_bytes((root / 'upstream/ouroboros' / name).read_bytes())
         apply_patch(stage, unlock_patch_bytes())
         apply_patch(stage, mission_return_patch_bytes())      # parseClientInput.c, after the single player patch
+        for name in WAYPOINT_SOURCES:
+            target = stage / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes((root / 'upstream/ouroboros' / name).read_bytes())
+        apply_patch(stage, waypoint_patch_bytes())            # beacon.c; parseClientInput.c after both
         images = {name: (stage / name).read_bytes() for name in FILES}
         require(images[SVR] == patch_deferred(patch_spare(patch_loop(original_loop))),
                 'Loop rebase differs from exported native patches')
@@ -562,7 +593,8 @@ def native_images(variant, baseline_receipt, root):
                   INITCOMMON: (root / 'upstream/ouroboros' / INITCOMMON).read_bytes(),
                   MESSAGESTORE: (root / 'upstream/ouroboros' / MESSAGESTORE).read_bytes(),
                   **{name: (root / 'upstream/ouroboros' / name).read_bytes()
-                     for name in LOAD_PROFILE_SOURCES + DEFERRED_SOURCES + SINGLE_PLAYER_SOURCES + UNLOCK_SOURCES}}
+                     for name in LOAD_PROFILE_SOURCES + DEFERRED_SOURCES + SINGLE_PLAYER_SOURCES + UNLOCK_SOURCES
+                     + WAYPOINT_SOURCES}}
     images[SVR] = patch_deferred(patch_spare(patch_loop(inputs[SVR])))
     closure, _ = baseline_closure(baseline_receipt, VARIANTS[variant])
     require(closure[SVR] == digest(inputs[SVR]), 'Baseline loop preimage differs')
@@ -588,6 +620,9 @@ def native_images(variant, baseline_receipt, root):
     for name in UNLOCK_SOURCES:
         require(name not in closure or closure[name] == digest(inputs[name]),
                 'Baseline account unlock preimage differs: ' + name)
+    for name in WAYPOINT_SOURCES:
+        require(name not in closure or closure[name] == digest(inputs[name]),
+                'Baseline waypoint preimage differs: ' + name)
     return inputs, images
 
 
@@ -612,6 +647,7 @@ def expected_receipt(variant, baseline_receipt, upstream_root=ROOT):
             'single_player_patch': {'path': SINGLE_PLAYER_PATCH, 'sha256': digest(single_player_patch_bytes())},
             'account_unlock_patch': {'path': UNLOCK_PATCH, 'sha256': digest(unlock_patch_bytes())},
             'mission_return_patch': {'path': MISSION_RETURN_PATCH, 'sha256': digest(mission_return_patch_bytes())},
+            'waypoint_patch': {'path': WAYPOINT_PATCH, 'sha256': digest(waypoint_patch_bytes())},
             'source_sha256': {name: digest(data) for name, data in inputs.items()},
             'patched_sha256': {name: digest(data) for name, data in images.items()},
             'retained_sha256': {name: value for name, value in closure.items() if name not in FILES},
@@ -640,7 +676,8 @@ def validate_test_report(document, source_receipt, upstream_root=ROOT):
                 'original_sha256': {name: digest((Path(upstream_root) / 'upstream/ouroboros' / name).read_bytes())
                                     for name in (SVR, FILE, TEXTPARSER, GROUPFILELIB, NWWRAPPER,
                                                  INITCOMMON, MESSAGESTORE) + LOAD_PROFILE_SOURCES
-                                    + DEFERRED_SOURCES + SINGLE_PLAYER_SOURCES + UNLOCK_SOURCES},
+                                    + DEFERRED_SOURCES + SINGLE_PLAYER_SOURCES + UNLOCK_SOURCES
+                                    + WAYPOINT_SOURCES},
                 'test_script_sha256': digest((ROOT / 'armport/tests/server_metrics_native.py').read_bytes()),
                 'execution_environment': 'posix_host_with_windows_clock_and_file_io_shims',
                 'positive_cases': ['window', 'disabled', 'files', 'thread', 'slow', 'clock', 'saturation',
@@ -656,9 +693,12 @@ def validate_test_report(document, source_receipt, upstream_root=ROOT):
                                    'deferred_load', 'deferred_load_idle', 'deferred_load_later_map',
                                    'deferred_load_clock', 'deferred_load_not_first', 'deferred_load_disabled',
                                    'npc_names', 'npc_names_crlf',
-                                   'mission_gone', 'mission_gone_no_spawn', 'mission_enter', 'mission_other_arrivals'],
+                                   'mission_gone', 'mission_gone_no_spawn', 'mission_enter', 'mission_other_arrivals',
+                                   'nearest_beacon_unconnected', 'nearest_beacon_connected',
+                                   'waypoint_same_cluster', 'waypoint_other_cluster', 'waypoint_no_path',
+                                   'waypoint_line_limit', 'waypoint_no_beacon'],
                 'unpatched_control_failed': True,
-                'unpatched_control_failure': 'runtime_missing_metrics_startup_trusted_bin_spare_object_library_physx_cache_start_tree_map_load_bounds_file_deferred_load_name_list_and_mission_return_assertions',
+                'unpatched_control_failure': 'runtime_missing_metrics_startup_trusted_bin_spare_object_library_physx_cache_start_tree_map_load_bounds_file_deferred_load_name_list_mission_return_and_waypoint_assertions',
                 'shipping_binary_executed': False}
     require(set(document) == set(expected).union(('compiler', 'fixture_sha256')),
             'Server metrics test report keys differ')

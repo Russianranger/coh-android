@@ -68,6 +68,9 @@ UNLOCK_ALL_ENV, PRIMALIST_ENV = 'ARMPORT_UNLOCK_ALL', 'ARMPORT_PRIMALIST'
 MISSION_RETURN_PATCH = 'ec4c5613f40f8537fed78376a8ba13021a443db37343bcadd67304694cee3817'
 MISSION_RETURN_SOURCE = 'MapServer/src/player/parseClientInput.c'
 MISSION_GONE_PREFIX = 'ARMPORT_MISSION_GONE_V1'
+WAYPOINT_PATCH = 'c314b36b4909f7166ecb408c396e74cace05a657ab12cbf159a54602b79a7000'
+WAYPOINT_SOURCES = ('MapServer/src/beacon/beacon.c',)
+WAYPOINT_PREFIX = 'ARMPORT_WAYPOINT_V1'
 CLIENT_READY_PREFIX = 'ARMPORT_CLIENT_READY_V1'
 # Opt-in ARMPORT_SPARE_FILE early zone server (patches/mapserver-zone-travel), off unless
 # the guest sets the variable: shared loading first, then a wait for the map id and cookie.
@@ -274,6 +277,7 @@ def _authenticate(path, package):
     single_player_changed(build)
     account_unlock_changed(build)
     mission_return_changed(build)
+    waypoint_changed(build)
     return previous, _proof(value, build, previous)
 
 
@@ -457,6 +461,35 @@ def mission_return_changed(build):
             and entry.get('database_rows_written_by_the_patch') is False
             and single_player_changed(build)),          # parseClientInput.c carries both changes
             'Metrics build changed a player\'s arrival outside the reviewed mission return patch')
+    return changed
+
+
+def waypoint_changed(build):
+    """True only for the reviewed nearest-beacon rule and waypoint record (always on)."""
+    source = build.get('build_input', {})
+    patched = source.get('patched_sha256', {})
+    entry = source.get('contract', {}).get('waypoint')
+    changed = (any(name in patched for name in WAYPOINT_SOURCES) or 'waypoint_patch' in source
+               or entry is not None)
+    nearest = entry.get('nearest_beacon') if isinstance(entry, dict) else None
+    record = entry.get('record') if isinstance(entry, dict) else None
+    require(not changed or (all(name in patched for name in WAYPOINT_SOURCES)
+            and source.get('waypoint_patch') == {
+                'path': 'patches/mapserver-single-player/0004-nearest-beacon-has-connections.patch',
+                'sha256': WAYPOINT_PATCH}
+            and isinstance(nearest, dict) and isinstance(record, dict)
+            and (entry.get('environment_variable'), entry.get('disabled_by_default')) == (None, False)
+            and nearest.get('function') == 'beaconGetNearestBeaconHelper'
+            and nearest.get('left_out') == 'combat_beacons_with_no_ground_and_no_raised_connection_of_their_own'
+            and nearest.get('search_radii_changed') is False and nearest.get('beacon_data_changed') is False
+            and record.get('function') == 'parseClientInput' and record.get('input') == 'CLIENTINP_REQUEST_WAYPOINT'
+            and record.get('record_prefix') == WAYPOINT_PREFIX
+            and record.get('fields') == ['map_id', 'from', 'to', 'same_cluster', 'path', 'answer']
+            and record.get('lines_per_map_process') == 64
+            and record.get('answer_sent_to_the_client_changed') is False
+            and entry.get('database_rows_written_by_the_patch') is False
+            and mission_return_changed(build)),         # parseClientInput.c carries all three changes
+            'Metrics build changed the nearest beacon or the waypoint answer outside the reviewed waypoint patch')
     return changed
 
 

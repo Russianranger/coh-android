@@ -121,6 +121,33 @@ class GenerationHistoryTests(unittest.TestCase):
         row = history.collect(target, {5: many}, many['process'], [])['generations'][0]['mission_gone']
         self.assertEqual((row['count'], len(row['returns'])), (9, zoning.MISSION_GONE_ROWS))
 
+    def test_waypoint_answers_are_reported_per_zone_server(self):
+        # 0.13.93: the zone server prints its first 64 answers to waypoint requests.
+        limit = self.history.CONSOLE_BYTES
+        direct = (b'ARMPORT_WAYPOINT_V1 map_id=5 from=-1453.0,239.0,318.0 to=-2707.5,239.0,152.0 '
+                  b'same_cluster=1 path=1 answer=-2707.5,239.0,152.0\r\n')
+        door = (b'ARMPORT_WAYPOINT_V1 map_id=5 from=-1425.0,170.0,279.5 to=-2707.5,239.0,152.0 '
+                b'same_cluster=0 path=1 answer=-1450.5,170.0,320.5\n')
+        asked = owned(self.root, 5, 111, output=b'Server ready.\n' + door + direct * 2 + b'x' * (limit * 2) + b'\nlast\n')
+        quiet = owned(self.root, 1, 112, output=b'ARMPORT_WAYPOINT_V1 map_id=1 from=1,2,3 to=4,5,6 same_cluster=1 path=1 answer=4,5,6\n')
+        broken = owned(self.root, 101, 113)
+        for map_id, row in ((5, asked), (1, quiet), (101, broken)):
+            self.history.observe(map_id, row, 0)
+        broken['process'].output = None                       # a capture that cannot be read
+        report = self.history.collect(self.target, {5: asked, 1: quiet}, asked['process'], [])
+        first, second, third = (row['waypoints'] for row in report['generations'])
+        # Found although the exported tail no longer holds them.
+        self.assertEqual((first['count'], first['to_a_door_on_the_way'], first['no_path']), (3, 1, 0))
+        self.assertIs(first['is_success_proof'], False)
+        self.assertEqual(first['last_to_a_door'], [{'map_id': 5, 'from': [-1425.0, 170.0, 279.5],
+                                                    'to': [-2707.5, 239.0, 152.0], 'same_cluster': False, 'path': True,
+                                                    'answer': [-1450.5, 170.0, 320.5]}])
+        self.assertEqual([row['same_cluster'] for row in first['last']], [False, True, True])
+        self.assertNotIn('ARMPORT_WAYPOINT', (self.target / report['generations'][0]['launch']['console_member']).read_text())
+        self.assertEqual((second['count'], second['last']), (0, []))            # malformed lines are not it
+        self.assertEqual(third, {'count': None, 'reason': 'TypeError'})
+        self.assertIn('mission_gone', report['generations'][0])                  # the earlier field stays
+
     def test_console_export_is_a_small_redacted_complete_line_tail(self):
         limit = self.history.CONSOLE_BYTES
         raw = b'x' * (limit * 2) + b'\npassword=hidden\nkeep me\ntrailing password=hidden'

@@ -1,7 +1,7 @@
 name: ArmPort Thor APK (M5 candidate)
 
 # User-authorized M5 development: build and sign COH Atlas
-# Gameplay 0.13.92, the 0.13.36 app plus the ARM64 client option, for the M5
+# Gameplay 0.13.93, the 0.13.36 app plus the ARM64 client option, for the M5
 # Thor play test. Uploads a workflow artifact; publish_release=true (only for a
 # user-approved candidate) also publishes it as a GitHub pre-release.
 on:
@@ -238,7 +238,7 @@ jobs:
               'target', 'status', 'source_commit', 'ndk_version', 'compiler', 'files', 'patches',
               'ioctl_command_filter_patch', 'corresponding_sources')}))
           EOF
-      - name: Build and sign COH Atlas Gameplay 0.13.92
+      - name: Build and sign COH Atlas Gameplay 0.13.93
         env: {COH_INTERACTIVE_KEYSTORE_PASSWORD: android}
         run: |
           mkdir -p out/thor
@@ -265,7 +265,7 @@ jobs:
             --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
             --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --keystore "$RUNNER_TEMP/coh-retained-signing/coh-client-interactive.jks" \
-            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-0.13.92.apk "${server_args[@]}"
+            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-0.13.93.apk "${server_args[@]}"
       - name: Remove retained signing material
         if: always()
         run: rm -rf "$RUNNER_TEMP/coh-retained-signing"
@@ -293,7 +293,7 @@ jobs:
           EOF
       - uses: actions/upload-artifact@v4
         with:
-          name: coh-atlas-gameplay-0.13.92-apk
+          name: coh-atlas-gameplay-0.13.93-apk
           path: out/thor/
           retention-days: 30
           if-no-files-found: error
@@ -308,24 +308,35 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: coh-atlas-gameplay-0.13.92-apk
+          name: coh-atlas-gameplay-0.13.93-apk
           path: apk
-      - name: Publish the 0.13.92 pre-release
+      - name: Publish the 0.13.93 pre-release
         env: {GH_TOKEN: '${{ github.token }}'}
         run: |
           set -euo pipefail
           cd apk
-          test -f COH-Atlas-Gameplay-0.13.92.apk
-          sha256sum COH-Atlas-Gameplay-0.13.92.apk > COH-Atlas-Gameplay-0.13.92.apk.sha256
+          test -f COH-Atlas-Gameplay-0.13.93.apk
+          sha256sum COH-Atlas-Gameplay-0.13.93.apk > COH-Atlas-Gameplay-0.13.93.apk.sha256
           # The pack this APK pins (its build report's record names the pack's release).
           pack=$(python3 -c "import json, sys; r = json.load(open('thor-apk-build-report.json')).get('navigation_map_pack'); print('https://github.com/' + sys.argv[1] + '/releases/tag/' + r['release_tag'] if r else 'its release (see the test sheet)')" "$GITHUB_REPOSITORY")
           cat > notes.md <<EOF
-          COH Atlas Gameplay 0.13.92 (x86 track performance candidate) for the Thor play test.
+          COH Atlas Gameplay 0.13.93 (x86 track performance candidate) for the Thor play test.
 
           Source ${GITHUB_SHA} on ${GITHUB_REF_NAME}; APK run ${GITHUB_RUN_ID}; qualified app runtime ${M4_RUN_ID}.
           In-place update over the installed app; it keeps app data, the saved hero and imported assets.
 
-          New in 0.13.92 (from the Thor test of 0.13.91, 2026-11-28):
+          New in 0.13.93 (from the second Thor test of 0.13.91, 2026-11-28):
+          - The mission marker no longer leads into a lobby. On the Thor, in front of an
+            Arachnos office lobby on Mercy Island, the compass star for Ralakar's mission
+            pointed at the lobby's own door: inside at the way out, outside at the way back in.
+            The mission door was 420 yards away. The server routes a marker with the zone's
+            navigation data, and the generated data holds points with no links to anything
+            (125 on Mercy Island, eight where that lobby's exit puts a hero; 857 across 31 of
+            the 64 zones in the map pack). A hero standing on one counted as cut off from the
+            zone. The zone server now leaves such points out when it looks for a hero's place.
+          - The zone server records each answer it gives for a marker, so a report shows where
+            a marker was sent.
+          From 0.13.92 (from the first Thor test of 0.13.91, 2026-11-28):
           - A hero whose session ended inside a mission comes back at the mission door. On the
             Thor, Ralakar's record still said "entering a mission" from the session 0.13.90 cut
             short. The mission no longer existed, and the zone server put him at one of Mercy
@@ -508,7 +519,7 @@ jobs:
           Unchanged: any character name the game accepts, one hero per saved game; every zone can
           start; at most two zone servers (three with the optional one); supergroup bases are not served; the full-window view, gear button
           and controller.
-          Test sheet: THOR-TEST-0.13.92.md.
+          Test sheet: THOR-TEST-0.13.93.md.
           EOF
           if [ "$SERVER_OPTION" = true ]; then
             echo "Servers: the CI-built MapServer with trusted prepared data by default (device-run in 0.13.69); unticking Fast server runs the 0.13.36 MapServer." >> notes.md
@@ -517,7 +528,7 @@ jobs:
           else
             echo "Servers: shipping MapServer, so the prepared server caches still load. The Fast server option has no effect in this build." >> notes.md
           fi
-          gh release create "coh-atlas-gameplay-v0.13.92" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --prerelease --title "COH Atlas Gameplay 0.13.92 (performance candidate)" --notes-file notes.md \
-            COH-Atlas-Gameplay-0.13.92.apk COH-Atlas-Gameplay-0.13.92.apk.sha256
-          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v0.13.92"
+          gh release create "coh-atlas-gameplay-v0.13.93" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --title "COH Atlas Gameplay 0.13.93 (performance candidate)" --notes-file notes.md \
+            COH-Atlas-Gameplay-0.13.93.apk COH-Atlas-Gameplay-0.13.93.apk.sha256
+          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v0.13.93"
