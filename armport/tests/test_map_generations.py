@@ -94,6 +94,33 @@ class GenerationHistoryTests(unittest.TestCase):
         self.assertTrue(report['observation_errors'])
         self.assertFalse(report['complete'])
 
+    def test_a_return_from_a_mission_that_is_gone_is_reported_per_zone_server(self):
+        # 0.13.92: the zone server prints one line when it returns a player whose mission map is gone.
+        limit = self.history.CONSOLE_BYTES
+        line = b'ARMPORT_MISSION_GONE_V1 map_id=71 name="Ralakar" pos=-2705.0,239.0,151.0\r\n'
+        gone = owned(self.root, 5, 101, output=b'Server ready.\n' + line + b'x' * (limit * 2) + b'\nlast\n')
+        plain = owned(self.root, 1, 102, output=b'ARMPORT_MISSION_GONE_V1 map_id=71 name="Ralakar" pos=1,2,3\n'
+                      b' ARMPORT_MISSION_GONE_V1 map_id=71 name="A" pos=1.0,2.0,3.0\n')
+        broken = owned(self.root, 101, 103)
+        for map_id, row in ((5, gone), (1, plain), (101, broken)):
+            self.history.observe(map_id, row, 0)
+        broken['process'].output = None                       # a capture that cannot be read
+        report = self.history.collect(self.target, {5: gone, 1: plain}, gone['process'], [])
+        first, second, third = (row['mission_gone'] for row in report['generations'])
+        # Found although the exported tail no longer holds it.
+        self.assertEqual(first, {'count': 1, 'is_success_proof': False,
+                                 'returns': [{'map_id': 71, 'pos': [-2705.0, 239.0, 151.0]}]})
+        self.assertNotIn('MISSION_GONE', (self.target / report['generations'][0]['launch']['console_member']).read_text())
+        self.assertEqual(second, {'count': 0, 'is_success_proof': False, 'returns': []})   # malformed lines are not it
+        self.assertEqual(third, {'count': None, 'reason': 'TypeError'})
+        self.assertFalse(report['generations'][2]['console']['available'])
+        many = owned(self.root, 5, 104, output=line * 9)
+        history = zoning.MapLaunchHistory(SESSION)
+        history.observe(5, many, 0)
+        target = self.root / 'more'; target.mkdir()
+        row = history.collect(target, {5: many}, many['process'], [])['generations'][0]['mission_gone']
+        self.assertEqual((row['count'], len(row['returns'])), (9, zoning.MISSION_GONE_ROWS))
+
     def test_console_export_is_a_small_redacted_complete_line_tail(self):
         limit = self.history.CONSOLE_BYTES
         raw = b'x' * (limit * 2) + b'\npassword=hidden\nkeep me\ntrailing password=hidden'

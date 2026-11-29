@@ -475,6 +475,12 @@ def stock_ready(logs, map_id, minimum_ms, now_ms):
 CONSOLE_READY = re.compile(rb'^ARMPORT_CLIENT_READY_V1 utc_ms=([1-9][0-9]{12}) map_id=([1-9][0-9]{0,4}) '
                            rb'port=([1-9][0-9]{0,4}) name="([^"\r\n]{1,63})" auth="([^"\r\n]{1,31})"\r?$', re.M)
 CONSOLE_READY_ROUTE = 'owned_zone_server_console'
+# 0.13.92 (patches/mapserver-single-player/0003): the zone server's line for a player who logged
+# in still flagged "entering a mission" (the mission map is gone) and was returned to where they
+# stood at the mission door. Evidence only; the launch history reports it per zone server.
+MISSION_GONE = re.compile(rb'^ARMPORT_MISSION_GONE_V1 map_id=([1-9][0-9]{0,4}) name="[^"\r\n]{1,63}" '
+                          rb'pos=(-?[0-9]{1,7}\.[0-9]),(-?[0-9]{1,7}\.[0-9]),(-?[0-9]{1,7}\.[0-9])\r?$', re.M)
+MISSION_GONE_ROWS = 4
 CONSOLE_READY_PREFIX = b'ARMPORT_CLIENT_READY_V1 utc_ms='
 # Extra inspections one session may run for new resume lines (a trip prints one; 256 trips).
 READY_PEEK_LIMIT = 256
@@ -736,6 +742,15 @@ class MapLaunchHistory:
             row = {'launch': dict(record), 'current_resident': resident.get('process') is process,
                 'active_process_reference': active_process is process, 'console': {'available': False}}
             report['generations'].append(row)
+            try:
+                # The whole capture is searched in place (no copy): the line is printed at a
+                # login, which a long session's tail no longer holds.
+                gone = [match.groups() for match in MISSION_GONE.finditer(process.output)]
+                row['mission_gone'] = {'count': len(gone), 'is_success_proof': False,
+                                       'returns': [{'map_id': int(found[0]), 'pos': [float(v) for v in found[1:]]}
+                                                   for found in gone[:MISSION_GONE_ROWS]]}
+            except Exception as error:
+                row['mission_gone'] = {'count': None, 'reason': type(error).__name__}
             try:
                 output = process.output
                 require(getattr(process, 'process', None) is child and output is capture,

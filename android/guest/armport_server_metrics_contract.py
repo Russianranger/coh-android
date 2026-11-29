@@ -62,6 +62,12 @@ SINGLE_PLAYER_SOURCES = ('MapServer/src/gameComm/NpcNames.c', 'MapServer/src/pla
 UNLOCK_PATCH = 'de2df03549621968b875c43d6ac90030ef534473d0cf875a4c65c3b847cdcbb2'
 UNLOCK_SOURCES = ('Common/account/AccountData.c',)
 UNLOCK_ALL_ENV, PRIMALIST_ENV = 'ARMPORT_UNLOCK_ALL', 'ARMPORT_PRIMALIST'
+# 0.13.92 (patches/mapserver-single-player/0003): always on. A player still flagged "entering a
+# mission" who logs in on a zone returns to where they stood at the mission door (setInitialPosition
+# in parseClientInput.c); a zone's own spawn points named MissionStart are not used for it.
+MISSION_RETURN_PATCH = 'ec4c5613f40f8537fed78376a8ba13021a443db37343bcadd67304694cee3817'
+MISSION_RETURN_SOURCE = 'MapServer/src/player/parseClientInput.c'
+MISSION_GONE_PREFIX = 'ARMPORT_MISSION_GONE_V1'
 CLIENT_READY_PREFIX = 'ARMPORT_CLIENT_READY_V1'
 # Opt-in ARMPORT_SPARE_FILE early zone server (patches/mapserver-zone-travel), off unless
 # the guest sets the variable: shared loading first, then a wait for the map id and cookie.
@@ -267,6 +273,7 @@ def _authenticate(path, package):
     deferred_load_changed(build)
     single_player_changed(build)
     account_unlock_changed(build)
+    mission_return_changed(build)
     return previous, _proof(value, build, previous)
 
 
@@ -426,6 +433,30 @@ def account_unlock_changed(build):
             and primalist.get('owned_only_with') == PRIMALIST_ENV and primalist.get('part_of_unlock_all') is False
             and entry.get('gameplay_decisions_changed_when_unset') is False),
             'Metrics build changed account ownership outside the reviewed unlock patch')
+    return changed
+
+
+def mission_return_changed(build):
+    """True only for the reviewed return of a player whose mission map is gone (always on)."""
+    source = build.get('build_input', {})
+    patched = source.get('patched_sha256', {})
+    entry = source.get('contract', {}).get('mission_return')
+    changed = 'mission_return_patch' in source or entry is not None
+    require(not changed or (MISSION_RETURN_SOURCE in patched
+            and source.get('mission_return_patch') == {
+                'path': 'patches/mapserver-single-player/0003-mission-enter-flag-on-a-zone.patch',
+                'sha256': MISSION_RETURN_PATCH}
+            and isinstance(entry, dict)
+            and (entry.get('environment_variable'), entry.get('disabled_by_default')) == (None, False)
+            and entry.get('function') == 'setInitialPosition' and entry.get('flag') == 'DBFLAG_MISSION_ENTER'
+            and entry.get('applies_when') == 'the_flag_is_set_and_the_map_is_static'
+            and entry.get('mission_start_lookup_on_a_static_map') is False
+            and entry.get('mission_maps_changed') is False
+            and entry.get('record_prefix') == MISSION_GONE_PREFIX
+            and entry.get('fields') == ['map_id', 'name', 'pos']
+            and entry.get('database_rows_written_by_the_patch') is False
+            and single_player_changed(build)),          # parseClientInput.c carries both changes
+            'Metrics build changed a player\'s arrival outside the reviewed mission return patch')
     return changed
 
 

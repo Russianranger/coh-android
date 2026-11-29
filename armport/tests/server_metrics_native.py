@@ -55,6 +55,9 @@ NPCNAMES = 'MapServer/src/gameComm/NpcNames.c'
 PARSECLIENTINPUT = 'MapServer/src/player/parseClientInput.c'
 NAMES_NEGATIVE_ASSERTION = 'count == 4'
 NAMES_CASES = ['npc_names', 'npc_names_crlf']
+MISSION_NEGATIVE_ASSERTION = 'spawn_lookups == 0 && at(saved)'
+MISSION_CASES = ['mission_gone', 'mission_gone_no_spawn', 'mission_enter', 'mission_other_arrivals']
+MISSION_LINE = 'ARMPORT_MISSION_GONE_V1 map_id=71 name="Hero" pos=-2705.0,239.0,151.0'
 READY_LINE = ('printf("ARMPORT_CLIENT_READY_V1 utc_ms=%I64u map_id=%d port=%d name=\\"%s\\" auth=\\"%s\\"\\n",')
 
 
@@ -72,7 +75,8 @@ def test_cases(source):
             + (LOAD_PROFILE_CASES if (source / LOAD_PROFILE_HEADER).is_file() else [])
             + (BOUNDS_CASES if 'static int armportTrustedBounds(' in (source / GROUPFILELIB).read_text() else [])
             + (DEFERRED_CASES if (source / DEFERRED_HEADER).is_file() else [])
-            + (NAMES_CASES if 'strcspn(s, "\\r\\n")' in (source / NPCNAMES).read_text() else []))
+            + (NAMES_CASES if 'strcspn(s, "\\r\\n")' in (source / NPCNAMES).read_text() else [])
+            + (MISSION_CASES if 'ARMPORT_MISSION_GONE_V1' in (source / PARSECLIENTINPUT).read_text() else []))
 
 
 def names_fixture(source):
@@ -125,6 +129,123 @@ int main(int argc, char **argv) {
         ReadNameFile(name, &list);
         CHECK(same("James", "John", "Robert", "Michael"));
         printf("names=4\n");
+        return 0;
+    }
+    return 2;
+}
+'''
+
+
+def mission_fixture(source):
+    '''Run the shipping setInitialPosition body: a player still flagged "entering a mission".
+
+    Thor 0.13.91: the session before had ended 0.6 s after the hero arrived in a mission map, so
+    the database row kept DBFLAG_MISSION_ENTER; the next login was on Mercy Island, whose map
+    has its own spawn points named MissionStart, and the hero woke in one of its office lobbies.'''
+    text = (source / PARSECLIENTINPUT).read_text()
+    return r'''
+#define _GNU_SOURCE
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+typedef float Vec3[3];
+typedef Vec3 Mat4[4];
+typedef struct DoorEntry { Mat4 mat; int detail_id; } DoorEntry;
+typedef struct MapHistory { int mapType; int mapID; Vec3 last_pos; Vec3 last_pyr; } MapHistory;
+typedef struct EntPlayer { Vec3 last_static_pos; Vec3 last_static_pyr; } EntPlayer;
+typedef struct Entity { EntPlayer *pl; unsigned db_flags; char spawn_target[300]; char name[32];
+                        int initialPositionSet; Mat4 mat; Vec3 pyr; } Entity;
+enum { DBFLAG_TELEPORT_XFER = 1 << 0, DBFLAG_DOOR_XFER = 1 << 3, DBFLAG_MISSION_ENTER = 1 << 4,
+       DBFLAG_MISSION_EXIT = 1 << 5, DBFLAG_INTRO_TELEPORT = 1 << 7, DBFLAG_MAPMOVE = 1 << 8,
+       DBFLAG_BASE_ENTER = 1 << 11, DBFLAG_BASE_EXIT = 1 << 13 };    /* Common/entity/gametypes.h */
+enum { MAPTYPE_STATIC = 1, MAPTYPE_MISSION = 2 };
+static struct { int is_static_map, local_server, map_id; } db_state;
+static int g_isBaseRaid, map_type = MAPTYPE_STATIC;
+static MapHistory *history;
+static DoorEntry *mission_start;          /* what this map answers for "MissionStart" */
+static int spawn_lookups, player_errors, other_calls;
+#define PI_F 3.14159265358979f
+#define RAD(a) ((a) * PI_F / 180.0f)
+#define copyVec3(src, dst) memcpy((dst), (src), sizeof(Vec3))
+#define strnicmp strncasecmp
+#define stricmp strcasecmp
+#define strstri strcasestr
+#define ENT_IS_HERO(e) 1
+#define devassert(x) ((void)(x))
+static float addAngle(float a, float b) { float r = a + b; while (r > PI_F) r -= 2 * PI_F; while (r <= -PI_F) r += 2 * PI_F; return r; }
+static FILE *fileGetStdout(void) { return stdout; }
+static MapHistory *mapHistoryLast(EntPlayer *pl) { (void)pl; return history; }
+static DoorEntry *dbFindSpawnLocation(char *name) {
+    ++spawn_lookups; return !strcasecmp(name, "MissionStart") ? mission_start : NULL; }
+static DoorEntry *dbFindSpawnLocationForBaseRaid(char *name, Entity *e) { (void)name; (void)e; ++other_calls; return NULL; }
+static DoorEntry *debugGetRandomExitDoor(void) { ++other_calls; return NULL; }
+static void completeGurneyXferWork(Entity *e) { (void)e; ++other_calls; }
+static void completeBaseGurneyXferWork(Entity *e, int detail) { (void)e; (void)detail; ++other_calls; }
+static void StoryArcInfoReset(Entity *e) { (void)e; ++other_calls; }
+static void SendNewPlayerWelcome(Entity *e) { (void)e; ++other_calls; }
+static void setInitialTeleportPosition(Entity *e, Vec3 pos, int exact) { (void)e; (void)pos; (void)exact; ++other_calls; }
+static void ArenaMapSetPosition(Entity *e) { (void)e; }
+static void svrSendPlayerError(Entity *e, const char *format, ...) { (void)e; (void)format; ++player_errors; }
+static void Errorf(const char *format, ...) { (void)format; ++player_errors; }
+static int getMapType(void) { return map_type; }
+static int getMapID(void) { return db_state.map_id; }
+static void createMat3YPR(Mat4 mat, Vec3 pyr) { memset(mat, 0, sizeof(Mat4)); copyVec3(pyr, mat[0]); }
+static void entUpdateMat4Instantaneous(Entity *e, Mat4 mat) { memcpy(e->mat, mat, sizeof(Mat4)); copyVec3(mat[0], e->pyr); }
+static void entUpdatePosInstantaneous(Entity *e, Vec3 pos) { copyVec3(pos, e->mat[3]); }
+''' + function(text, 'void setInitialPosition(Entity *e, int new_character)') + r'''
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (0)
+static Entity hero;
+static EntPlayer player;
+static Vec3 saved = { -2705.0f, 239.0f, 151.0f };           /* the mission door on Mercy Island */
+static DoorEntry lobby;                                     /* one of the zone's own MissionStart points */
+static int at(Vec3 pos) { return !memcmp(hero.mat[3], pos, sizeof(Vec3)); }
+static int near(float a, float b) { return fabsf(a - b) < 0.0001f; }
+static void arrive(unsigned flags, int is_static, DoorEntry *start) {
+    memset(&hero, 0, sizeof hero); memset(&player, 0, sizeof player);
+    hero.pl = &player; strcpy(hero.name, "Hero"); hero.db_flags = flags | (1 << 9);   /* an unrelated bit stays */
+    copyVec3(saved, player.last_static_pos); player.last_static_pyr[1] = 1.0f;
+    hero.mat[3][0] = hero.mat[3][1] = hero.mat[3][2] = 7.0f;                           /* wherever the entity was made */
+    db_state.is_static_map = is_static; db_state.local_server = 0; db_state.map_id = is_static ? 71 : 915;
+    map_type = is_static ? MAPTYPE_STATIC : MAPTYPE_MISSION;
+    mission_start = start; history = NULL; spawn_lookups = player_errors = other_calls = 0;
+    setInitialPosition(&hero, 0);
+}
+int main(int argc, char **argv) {
+    const char *mode = argc > 1 ? argv[1] : "";
+    lobby.mat[3][0] = -1424.1f; lobby.mat[3][1] = 170.0f; lobby.mat[3][2] = 283.3f;
+    if (!strcmp(mode, "mission_gone")) {
+        /* The zone has a spawn point named MissionStart. The player is not sent to it. */
+        arrive(DBFLAG_MISSION_ENTER, 1, &lobby);
+        CHECK(spawn_lookups == 0 && at(saved));
+        CHECK(near(hero.pyr[1], addAngle(1.0f, RAD(180))) && near(hero.pyr[0], 0) && near(hero.pyr[2], 0));
+        CHECK(player_errors == 0 && other_calls == 0 && hero.initialPositionSet == 1);
+        CHECK(hero.db_flags == (1 << 9));                   /* the flag does not stay for the next save */
+        return 0;
+    }
+    if (!strcmp(mode, "mission_gone_no_spawn")) {
+        /* Atlas Park has no such point: before, the player got an error and was not turned. */
+        arrive(DBFLAG_MISSION_ENTER, 1, NULL);
+        CHECK(spawn_lookups == 0 && at(saved));
+        CHECK(near(hero.pyr[1], addAngle(1.0f, RAD(180))) && player_errors == 0 && hero.db_flags == (1 << 9));
+        return 0;
+    }
+    if (!strcmp(mode, "mission_enter")) {
+        /* A mission map is entered exactly as before: at its MissionStart, no line. */
+        arrive(DBFLAG_MISSION_ENTER, 0, &lobby);
+        CHECK(spawn_lookups == 1 && at(lobby.mat[3]) && player_errors == 0 && hero.db_flags == (1 << 9));
+        arrive(DBFLAG_MISSION_ENTER, 0, NULL);              /* a mission map without one: the old error */
+        CHECK(spawn_lookups == 1 && player_errors == 1 && at((Vec3){ 7.0f, 7.0f, 7.0f }));
+        return 0;
+    }
+    if (!strcmp(mode, "mission_other_arrivals")) {
+        arrive(0, 1, &lobby);                               /* an ordinary login on a zone: saved place, not turned */
+        CHECK(spawn_lookups == 0 && at(saved) && near(hero.pyr[1], 1.0f) && player_errors == 0);
+        arrive(DBFLAG_MISSION_EXIT, 1, &lobby);             /* a mission left through its door: turned around */
+        CHECK(spawn_lookups == 0 && at(saved) && near(hero.pyr[1], addAngle(1.0f, RAD(180))));
+        CHECK(hero.db_flags == (1 << 9) && player_errors == 0);
         return 0;
     }
     return 2;
@@ -1450,6 +1571,13 @@ def run(source, original=None, expect_control_failure=False):
                         '-fsanitize=address,undefined',
                         str(work / 'names.c'), '-o', str(names)], check=True)
         control += names_fixture(trusted_root)
+        mission = work / 'mission'
+        (work / 'mission.c').write_text(mission_fixture(trusted_root))
+        subprocess.run(['cc', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
+                        '-Wno-unused-parameter',             # upstream setInitialPosition's arguments
+                        '-fsanitize=address,undefined',
+                        str(work / 'mission.c'), '-o', str(mission), '-lm'], check=True)
+        control += mission_fixture(trusted_root)
         if not (original and expect_control_failure):
             # The console line is a printf in a function too entangled to run here: its text is checked.
             ready_text = (source / PARSECLIENTINPUT).read_text()
@@ -1460,7 +1588,8 @@ def run(source, original=None, expect_control_failure=False):
             assert (ready_text.count('fflush(fileGetStdout());') >= 1) == ('npc_names' in test_cases(source))
         environment = {**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0'}
         for mode in (['window', 'startup', 'trusted_bins', 'spare_server', 'object_library', 'physx_cache',
-                      'start_trees', 'map_load_profile', 'bounds_files', 'deferred_load', 'npc_names']
+                      'start_trees', 'map_load_profile', 'bounds_files', 'deferred_load', 'npc_names',
+                      'mission_gone']
                      if original and expect_control_failure else
                      (['window'] if original else test_cases(source))):
             if mode == 'spare_server_invalid':
@@ -1489,7 +1618,8 @@ def run(source, original=None, expect_control_failure=False):
                        else profile if mode in LOAD_PROFILE_CASES
                        else bounds if mode in BOUNDS_CASES
                        else deferred if mode in DEFERRED_CASES
-                       else names if mode in NAMES_CASES else exe)
+                       else names if mode in NAMES_CASES
+                       else mission if mode in MISSION_CASES else exe)
             arguments = [str(work / (mode + '-cooked.bin'))] if mode in PHYSX_CASES else []
             for stale in arguments:
                 Path(stale).unlink(missing_ok=True)       # the unpatched control runs the same mode again
@@ -1504,7 +1634,8 @@ def run(source, original=None, expect_control_failure=False):
                              'map_load_profile': LOAD_PROFILE_NEGATIVE_ASSERTION,
                              'bounds_files': BOUNDS_NEGATIVE_ASSERTION,
                              'deferred_load': DEFERRED_NEGATIVE_ASSERTION,
-                             'npc_names': NAMES_NEGATIVE_ASSERTION}.get(mode, STARTUP_NEGATIVE_ASSERTION)
+                             'npc_names': NAMES_NEGATIVE_ASSERTION,
+                             'mission_gone': MISSION_NEGATIVE_ASSERTION}.get(mode, STARTUP_NEGATIVE_ASSERTION)
                 assert result.returncode != 0 and 'FAIL line ' in result.stderr and assertion in result.stderr, result.stderr
                 print('unpatched negative control: expected missing-' + mode + ' assertion')
                 continue
@@ -1606,6 +1737,10 @@ def run(source, original=None, expect_control_failure=False):
                     'deferred_load_not_first': [], 'deferred_load_disabled': []}[mode], result.stdout
             if mode in NAMES_CASES:
                 assert result.stdout.splitlines() == ['names=4'], result.stdout
+            if mode in MISSION_CASES:
+                # One evidence line, only for a player whose mission map is gone.
+                assert result.stdout.splitlines() == (
+                    [MISSION_LINE] if mode in ('mission_gone', 'mission_gone_no_spawn') else []), result.stdout
             if mode == 'map_load_profile_disabled':
                 assert 'ARMPORT_MAP_LOAD_V1' not in result.stdout
             if mode in ('start_trees_disabled', 'message_bins_disabled', 'message_bins_fallback'):
@@ -1663,7 +1798,7 @@ def main():
                     'compiler': subprocess.check_output(['cc', '--version'], text=True).splitlines()[0],
                     'execution_environment': 'posix_host_with_windows_clock_and_file_io_shims',
                     'positive_cases': test_cases(source), 'unpatched_control_failed': True,
-                    'unpatched_control_failure': 'runtime_missing_metrics_startup_trusted_bin_spare_object_library_physx_cache_start_tree_map_load_bounds_file_deferred_load_and_name_list_assertions',
+                    'unpatched_control_failure': 'runtime_missing_metrics_startup_trusted_bin_spare_object_library_physx_cache_start_tree_map_load_bounds_file_deferred_load_name_list_and_mission_return_assertions',
                     'shipping_binary_executed': False}
         staging.validate_test_report(document, receipt, args.upstream_root)
         args.report.write_text(json.dumps(document, indent=2) + '\n')

@@ -75,6 +75,11 @@ SINGLE_PLAYER_SOURCES = (NPCNAMES, PARSECLIENTINPUT)
 UNLOCK_PATCH = 'patches/mapserver-single-player/0002-unlock-account-content.patch'
 ACCOUNTDATA = 'Common/account/AccountData.c'
 UNLOCK_SOURCES = (ACCOUNTDATA,)
+# Always on, no switch (0.13.92): a player whose database row still says "entering a mission"
+# and who logs in on a zone (the mission map is gone) returns to where they stood at the mission
+# door, not to a spawn point of the zone named MissionStart. One branch in setInitialPosition
+# (PARSECLIENTINPUT, after the single player patch's change to the same file).
+MISSION_RETURN_PATCH = 'patches/mapserver-single-player/0003-mission-enter-flag-on-a-zone.patch'
 FILES = METRIC_FILES + (TEXTPARSER, SPARE_HEADER, GROUPFILELIB, NWWRAPPER, PHYSX_HEADER, INITCOMMON, MESSAGESTORE,
                         LOAD_PROFILE_HEADER) + LOAD_PROFILE_SOURCES + (DEFERRED_HEADER,) + DEFERRED_SOURCES + SINGLE_PLAYER_SOURCES + UNLOCK_SOURCES
 ADDED_FILES = (HEADER, IMPL, SPARE_HEADER, PHYSX_HEADER, LOAD_PROFILE_HEADER, DEFERRED_HEADER)
@@ -175,6 +180,16 @@ CONTRACT = {
         'primalist': {'function': 'AccountHasStoreProduct', 'product': 'ctatprim',
                       'owned_only_with': 'ARMPORT_PRIMALIST', 'part_of_unlock_all': False},
         'gameplay_decisions_changed_when_unset': False,
+    },
+    'mission_return': {
+        'environment_variable': None, 'disabled_by_default': False,
+        'function': 'setInitialPosition', 'flag': 'DBFLAG_MISSION_ENTER',
+        'applies_when': 'the_flag_is_set_and_the_map_is_static',
+        'position': 'last_static_position_turned_180_degrees_as_for_a_mission_exit',
+        'mission_start_lookup_on_a_static_map': False,
+        'mission_maps_changed': False,
+        'record_prefix': 'ARMPORT_MISSION_GONE_V1', 'fields': ['map_id', 'name', 'pos'],
+        'database_rows_written_by_the_patch': False,
     },
     'trusted_bounds_files': {
         'environment_variable': 'ARMPORT_TRUSTED_BINS', 'enabled_value': '1',
@@ -303,6 +318,13 @@ def unlock_patch_bytes():
     data = (ROOT / UNLOCK_PATCH).read_bytes().replace(b'\r\n', b'\n')
     names = [line[6:] for line in data.decode().splitlines() if line.startswith('+++ b/')]
     require(names == [ACCOUNTDATA], 'Account unlock patch file set differs')
+    return data
+
+
+def mission_return_patch_bytes():
+    data = (ROOT / MISSION_RETURN_PATCH).read_bytes().replace(b'\r\n', b'\n')
+    names = [line[6:] for line in data.decode().splitlines() if line.startswith('+++ b/')]
+    require(names == [PARSECLIENTINPUT], 'Mission return patch file set differs')
     return data
 
 
@@ -515,6 +537,7 @@ def native_images(variant, baseline_receipt, root):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes((root / 'upstream/ouroboros' / name).read_bytes())
         apply_patch(stage, unlock_patch_bytes())
+        apply_patch(stage, mission_return_patch_bytes())      # parseClientInput.c, after the single player patch
         images = {name: (stage / name).read_bytes() for name in FILES}
         require(images[SVR] == patch_deferred(patch_spare(patch_loop(original_loop))),
                 'Loop rebase differs from exported native patches')
@@ -588,6 +611,7 @@ def expected_receipt(variant, baseline_receipt, upstream_root=ROOT):
             'deferred_load_patch': {'path': DEFERRED_PATCH, 'sha256': digest(deferred_patch_bytes())},
             'single_player_patch': {'path': SINGLE_PLAYER_PATCH, 'sha256': digest(single_player_patch_bytes())},
             'account_unlock_patch': {'path': UNLOCK_PATCH, 'sha256': digest(unlock_patch_bytes())},
+            'mission_return_patch': {'path': MISSION_RETURN_PATCH, 'sha256': digest(mission_return_patch_bytes())},
             'source_sha256': {name: digest(data) for name, data in inputs.items()},
             'patched_sha256': {name: digest(data) for name, data in images.items()},
             'retained_sha256': {name: value for name, value in closure.items() if name not in FILES},
@@ -631,9 +655,10 @@ def validate_test_report(document, source_receipt, upstream_root=ROOT):
                                    'bounds_files', 'bounds_files_disabled',
                                    'deferred_load', 'deferred_load_idle', 'deferred_load_later_map',
                                    'deferred_load_clock', 'deferred_load_not_first', 'deferred_load_disabled',
-                                   'npc_names', 'npc_names_crlf'],
+                                   'npc_names', 'npc_names_crlf',
+                                   'mission_gone', 'mission_gone_no_spawn', 'mission_enter', 'mission_other_arrivals'],
                 'unpatched_control_failed': True,
-                'unpatched_control_failure': 'runtime_missing_metrics_startup_trusted_bin_spare_object_library_physx_cache_start_tree_map_load_bounds_file_deferred_load_and_name_list_assertions',
+                'unpatched_control_failure': 'runtime_missing_metrics_startup_trusted_bin_spare_object_library_physx_cache_start_tree_map_load_bounds_file_deferred_load_name_list_and_mission_return_assertions',
                 'shipping_binary_executed': False}
     require(set(document) == set(expected).union(('compiler', 'fixture_sha256')),
             'Server metrics test report keys differ')

@@ -1,7 +1,7 @@
 name: ArmPort Thor APK (M5 candidate)
 
 # User-authorized M5 development: build and sign COH Atlas
-# Gameplay 0.13.91, the 0.13.36 app plus the ARM64 client option, for the M5
+# Gameplay 0.13.92, the 0.13.36 app plus the ARM64 client option, for the M5
 # Thor play test. Uploads a workflow artifact; publish_release=true (only for a
 # user-approved candidate) also publishes it as a GitHub pre-release.
 on:
@@ -238,7 +238,7 @@ jobs:
               'target', 'status', 'source_commit', 'ndk_version', 'compiler', 'files', 'patches',
               'ioctl_command_filter_patch', 'corresponding_sources')}))
           EOF
-      - name: Build and sign COH Atlas Gameplay 0.13.91
+      - name: Build and sign COH Atlas Gameplay 0.13.92
         env: {COH_INTERACTIVE_KEYSTORE_PASSWORD: android}
         run: |
           mkdir -p out/thor
@@ -265,7 +265,7 @@ jobs:
             --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
             --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --keystore "$RUNNER_TEMP/coh-retained-signing/coh-client-interactive.jks" \
-            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-0.13.91.apk "${server_args[@]}"
+            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-0.13.92.apk "${server_args[@]}"
       - name: Remove retained signing material
         if: always()
         run: rm -rf "$RUNNER_TEMP/coh-retained-signing"
@@ -293,7 +293,7 @@ jobs:
           EOF
       - uses: actions/upload-artifact@v4
         with:
-          name: coh-atlas-gameplay-0.13.91-apk
+          name: coh-atlas-gameplay-0.13.92-apk
           path: out/thor/
           retention-days: 30
           if-no-files-found: error
@@ -308,38 +308,42 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: coh-atlas-gameplay-0.13.91-apk
+          name: coh-atlas-gameplay-0.13.92-apk
           path: apk
-      - name: Publish the 0.13.91 pre-release
+      - name: Publish the 0.13.92 pre-release
         env: {GH_TOKEN: '${{ github.token }}'}
         run: |
           set -euo pipefail
           cd apk
-          test -f COH-Atlas-Gameplay-0.13.91.apk
-          sha256sum COH-Atlas-Gameplay-0.13.91.apk > COH-Atlas-Gameplay-0.13.91.apk.sha256
+          test -f COH-Atlas-Gameplay-0.13.92.apk
+          sha256sum COH-Atlas-Gameplay-0.13.92.apk > COH-Atlas-Gameplay-0.13.92.apk.sha256
           # The pack this APK pins (its build report's record names the pack's release).
           pack=$(python3 -c "import json, sys; r = json.load(open('thor-apk-build-report.json')).get('navigation_map_pack'); print('https://github.com/' + sys.argv[1] + '/releases/tag/' + r['release_tag'] if r else 'its release (see the test sheet)')" "$GITHUB_REPOSITORY")
           cat > notes.md <<EOF
-          COH Atlas Gameplay 0.13.91 (x86 track performance candidate) for the Thor play test.
+          COH Atlas Gameplay 0.13.92 (x86 track performance candidate) for the Thor play test.
 
           Source ${GITHUB_SHA} on ${GITHUB_REF_NAME}; APK run ${GITHUB_RUN_ID}; qualified app runtime ${M4_RUN_ID}.
           In-place update over the installed app; it keeps app data, the saved hero and imported assets.
 
-          New in 0.13.91 (from the Thor test of 0.13.90, 2026-11-28):
-          - A mission map no longer ends the session. On the Thor the first mission entered
-            (Ralakar, Mercy Island) loaded in 8 seconds and showed its briefing, and a moment
-            later the app was back at its menu. The game had not crashed: the guest's own watch
-            on the game's window did not recognise the window's title inside that mission
-            (the map's name in capital letters, ending ".TXT") and stopped a healthy session.
-            Nothing was lost; the hero is where the last save left him.
-          - The close on 0.13.89 is explained by Android's record, read from the 0.13.90 exports:
-            Android's low-memory killer ended the app (reason LOW_MEMORY, in the foreground)
-            four seconds after the character list appeared, with 8 GB available. The same
-            kind of launch passed three times on 0.13.90. This version does not claim to prevent it; it takes
-            the game side's memory figures every two seconds during the stretch where both
-            closes and both of Android's memory warnings fell, where none were taken before.
-          - "Runtime cleanup needs attention" after a session: the process that the cleanup
-            could not inspect is now looked at again for two seconds and named in the report.
+          New in 0.13.92 (from the Thor test of 0.13.91, 2026-11-28):
+          - A hero whose session ended inside a mission comes back at the mission door. On the
+            Thor, Ralakar's record still said "entering a mission" from the session 0.13.90 cut
+            short. The mission no longer existed, and the zone server put him at one of Mercy
+            Island's own mission start points instead: an Arachnos office lobby about 1,300
+            feet from his mission. Its doors belong to other missions ("You cannot enter").
+            The zone server now returns such a hero to where he stood when he entered the door.
+          - No mission was asked for in that test, so the 0.13.91 change below has still not
+            run on a device.
+          From 0.13.91 (from the Thor test of 0.13.90, 2026-11-28):
+          - A mission map no longer ends the session. The guest's own watch on the game's
+            window did not recognise the window's title inside Ralakar's mission (the map's
+            name in capital letters, ending ".TXT") and stopped a healthy session 0.6 s after
+            the briefing appeared.
+          - The close on 0.13.89 was Android's low-memory killer (reason LOW_MEMORY, in the
+            foreground, 8 GB available). Not prevented; the game side's memory figures are now
+            taken every two seconds while a zone's files are laid out.
+          - "Runtime cleanup needs attention": the process that the cleanup could not inspect
+            is looked at again for two seconds and named in the report.
           Still open in missions: a mission map has no navigation data yet, so enemies inside do
           not find their way around obstacles.
           From 0.13.90: a recovered export carries android-interruption.json and operation.log;
@@ -504,7 +508,7 @@ jobs:
           Unchanged: any character name the game accepts, one hero per saved game; every zone can
           start; at most two zone servers (three with the optional one); supergroup bases are not served; the full-window view, gear button
           and controller.
-          Test sheet: THOR-TEST-0.13.91.md.
+          Test sheet: THOR-TEST-0.13.92.md.
           EOF
           if [ "$SERVER_OPTION" = true ]; then
             echo "Servers: the CI-built MapServer with trusted prepared data by default (device-run in 0.13.69); unticking Fast server runs the 0.13.36 MapServer." >> notes.md
@@ -513,7 +517,7 @@ jobs:
           else
             echo "Servers: shipping MapServer, so the prepared server caches still load. The Fast server option has no effect in this build." >> notes.md
           fi
-          gh release create "coh-atlas-gameplay-v0.13.91" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --prerelease --title "COH Atlas Gameplay 0.13.91 (performance candidate)" --notes-file notes.md \
-            COH-Atlas-Gameplay-0.13.91.apk COH-Atlas-Gameplay-0.13.91.apk.sha256
-          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v0.13.91"
+          gh release create "coh-atlas-gameplay-v0.13.92" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --title "COH Atlas Gameplay 0.13.92 (performance candidate)" --notes-file notes.md \
+            COH-Atlas-Gameplay-0.13.92.apk COH-Atlas-Gameplay-0.13.92.apk.sha256
+          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v0.13.92"

@@ -352,7 +352,9 @@ class MemorySampleLineTests(unittest.TestCase):
     def test_a_sample_is_recorded_and_sent(self):
         subject, events = self.subject()
         figures = {'MemTotal': 15255, 'MemAvailable': 8076, 'SwapFree': 3342, 'pressure': 'some avg10=0.20'}
-        with patch.object(zoning.scheduler, 'memory_snapshot', return_value=dict(figures)):
+        # A new dictionary for each sample, as the real reader returns (one shared object made the
+        # two samples the same record, and the test failed when a millisecond passed between them).
+        with patch.object(zoning.scheduler, 'memory_snapshot', side_effect=lambda: dict(figures)):
             zoning.LocalCharacterZoningServer.tick_memory_trace(subject, 100.0)
             zoning.LocalCharacterZoningServer.tick_memory_trace(subject, 105.0)      # inside the interval
             zoning.LocalCharacterZoningServer.tick_memory_trace(subject, 100.0 + zoning.MEMORY_TRACE_INTERVAL_SECONDS)
