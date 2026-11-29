@@ -623,6 +623,118 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 0.13.93 (108): the mission marker no longer leads into a lobby
+
+Thor test of 0.13.91, second export, 2026-11-28 23:27 CST (owner): "I tried
+the 91 test of abandoning and reaccepting the mission, but same result - no
+actual mission map". Export `20261129-052531` (reopen, passed, saved). The
+measurements and the graph analysis are in the section "0.13.92 (107)" below
+(its correction paragraph); in short: the compass star pointed at the lobby
+door because the hero's nearest combat beacon was one of 125 beacons of the
+Mercy Island graph that have no connection, each a cluster of one, and
+`CLIENTINP_REQUEST_WAYPOINT` answers a request across clusters with the first
+door on a cluster path.
+
+Changes:
+
+- `patches/mapserver-single-player/0004-nearest-beacon-has-connections.patch`
+  (x86 MapServer):
+  - `beacon.c` `beaconGetNearestBeaconHelper`: a beacon with
+    `!gbConns.size && !rbConns.size` is never the nearest one. The three
+    search radii (50, 300, 5000) are as before, so the lookup widens when
+    nothing connected is near. Callers: `entGetNearestBeacon` (the waypoint
+    request, `aiCritterDoTeleport`, the AI's door lookups,
+    `beaconEntitiesInSameCluster` for script followers) and the request's own
+    lookup of the destination. Path finding does not use this function
+    (`beaconGetClosestCombatBeacon`).
+  - `parseClientInput.c`, the request: the result of
+    `beaconGetNextClusterWaypoint` is kept and one line is printed for each of
+    the first 64 answers of the process:
+    `ARMPORT_WAYPOINT_V1 map_id= from= to= same_cluster= path= answer=`.
+    The packet sent to the client is unchanged.
+  Always on. Applied after 0001 and 0003 (same file).
+- `prepare_server_metrics_source.py`: `WAYPOINT_PATCH`, `BEACON` in `FILES`,
+  receipt key `waypoint_patch`, contract entry `waypoint`. Guest contract
+  `armport_server_metrics_contract.waypoint_changed` (called when the server
+  is admitted; a changed `beacon.c` without the claim is refused).
+- `server_metrics_native.py` `waypoint_fixture`: the shipping helper, the
+  shipping `beaconGetNearestBeacon` and the shipping request block
+  (`case CLIENTINP_REQUEST_WAYPOINT:` up to the next case) compiled with
+  stand-ins. Cases: `nearest_beacon_unconnected` (the Thor's place: the lone
+  beacon 2.4 ft away is passed over; raised-only counts as connected; the
+  search widens; a graph without connections has no nearest beacon),
+  `nearest_beacon_connected`, `waypoint_same_cluster` (the Thor's request is
+  answered with the mission door), `waypoint_other_cluster` (inside the lobby
+  the answer is the way out), `waypoint_no_path`, `waypoint_line_limit` (70
+  requests, 64 lines, 70 answers), `waypoint_no_beacon`. The unpatched control
+  fails `nearest_beacon_unconnected` on `nearest == &terrace`. Evidence file
+  regenerated (50 cases).
+- `character_zoning.WAYPOINT`, `waypoint_answers`, `MapLaunchHistory.collect`:
+  each zone server's row gets `waypoints` (`count`, `to_a_door_on_the_way`,
+  `no_path`, the last 8 answers and the last 8 answers that were doors).
+- App: version only.
+
+The patched lookup on the pack's Mercy Island graph (computed outside the
+server, `bcn.py` in the session scratch: a reader for version 8 beacon files
+that rebuilds blocks, galaxies and clusters as `beaconRebuildBlocks` does):
+125 beacons are left out; the hero's login place, the four exit spawn points
+and both logout places then have a nearest beacon in the largest cluster (3.7
+to 15.7 ft away), the lobby stays its own cluster of 162, the mission door is
+in the largest cluster. Of the zone's 210 spawn locations only those four had
+an unconnected nearest beacon.
+
+Tests: `armport/tests/test_single_player_waypoint.py` (4),
+`test_map_generations` (1 more), `server_metrics_native.py` locally on a
+staged tree (all 50 cases and every unpatched control). Local: armport/tests
+744 OK, tools/android 203 OK, `test_guest` 28 OK, `test_several_heroes` 17 OK,
+app Java compiles (167 classes).
+
+Not shown anywhere: the rebuilt MapServer answering a request on Mercy Island.
+CI has Atlas Park only. The function and the request block were run on a Linux
+host with stand-ins, and the lookup was simulated on the real graph file; the
+server itself was not run with that graph.
+
+CI at `277cf6878` (build 46231416923; `server-metrics-source` log, both
+toolchain passes: `waypoint_same_cluster: ARMPORT_WAYPOINT_V1 map_id=71
+from=-1453.0,239.0,318.0 to=-2707.5,239.0,152.0 same_cluster=1 path=1
+answer=-2707.5,239.0,152.0`, `waypoint_other_cluster: … same_cluster=0 path=1
+answer=-1450.5,170.0,320.5`, `waypoint_line_limit: 64 lines`, and `unpatched
+negative control: expected missing-nearest_beacon_unconnected assertion`;
+`server-metrics-native` compiled `beacon.c` and the rest for Windows):
+
+| Run | Form | Zone server new / reopened | Mission |
+| --- | --- | --- | --- |
+| 46238190727 | trusted (APK source) | 365.4 s / 23.7 s | |
+| 46240866978 | zc, mission probe | 202.2 s / 86.6 s | map 915 ready 68.7 s |
+
+Mission run: `mission_maps` started 1, refused 0, arrivals 1, returns 1,
+ended with exit code 0 (`office_30_layout_02_02.txt`, request to arrival
+136.7 s). Neither job log holds an `ARMPORT_WAYPOINT_V1` line or a
+`waypoints` field: the job log does not print server consoles or the
+per-server rows of the launch history, so whether CI's client asked for a
+waypoint is not known from these runs.
+
+APK 46243673459 at `277cf6878`: 93,962,754 bytes (the same length as 0.13.92:
+the central directory starts at 93,954,048, a multiple of 4096, in both; the
+entries before it are 2,309 bytes longer), sha256
+`d4086db9060a47498a91a90a806798fcc0f3888638fd1e70bcfbab9f9198c6c5`, signer
+unchanged, downloaded and hashed; 53 guest files equal the commit; 13 of 105
+entries differ from 0.13.92; `game-package-trusted.tar.gz` holds the rebuilt
+`MapServer.exe` (7,489,536 bytes, was 7,489,024; holds `ARMPORT_WAYPOINT_V1`
+and `ARMPORT_MISSION_GONE_V1`; `game-package.json` names `waypoint_patch`);
+the 0.13.36 server in `game-package.tar.gz` is unchanged and has neither
+patch. Sheet: `THOR-TEST-0.13.93.md`.
+
+Open: the unconnected beacons are still in the pack (857 in 31 of 64 zones by
+its build report); why the generator leaves them (they sit at encounter and
+spawn positions) is not known. Removing them means a new pack.
+
+Next: (1) the owner's test of the marker and the mission; (2) navigation
+graphs for mission maps; (3) when the pack is next rebuilt, drop or connect
+the unconnected beacons and add a count to the build's acceptance; (4) a CI
+session that ends inside a mission, then a reopen; (5) keep the per-session
+map data links between launches.
+
 ## 0.13.92 (107): a hero whose mission map is gone returns to the mission door
 
 Thor test of 0.13.91, 2026-11-28 20:27 CST (owner): "i logged back into
