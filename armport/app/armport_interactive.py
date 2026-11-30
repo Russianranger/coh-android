@@ -402,6 +402,61 @@ def client_keeps_group_bins():
     return value == '1'
 
 
+LOGIN_NAME = re.compile(r'[A-Za-z0-9]{3,14}')
+LOGIN_SALT = re.compile(r'[0-9a-f]{32}')
+LOGIN_KEY = re.compile(r'[0-9a-f]{128}')
+LOGIN_POLICY = 'launcher_login_checked_by_the_client_then_the_local_account_v1'
+
+
+def client_login_environment(source):
+    """(report, client environment) for the launcher's login and quick login (client patch 0137).
+
+    COH_LOGIN_NAME, COH_LOGIN_SALT and COH_LOGIN_KEY come together or not at all: a name of 3
+    to 14 letters and digits (the game's account field), 16 salt bytes and the 64-byte
+    PBKDF2-HMAC-SHA512 key of the password, both lower-case hex. The client compares what is
+    typed with them and then logs in as the one local account; the DbServer and the saved game
+    know only that account. COH_QUICK_LOGIN=1: the client submits its login screen once.
+    Anything malformed is refused before the client starts, never passed on.
+    """
+    name, salt, key = (source.get('COH_LOGIN_' + part, '') for part in ('NAME', 'SALT', 'KEY'))
+    quick = source.get('COH_QUICK_LOGIN', '')
+    require(quick in ('', '0', '1'), 'COH_QUICK_LOGIN must be empty, 0 or 1')
+    report = {'format': 1, 'policy': LOGIN_POLICY, 'launcher_login': False, 'quick_login': quick == '1',
+              'account': 'COHLOCAL', 'saved_game_account_changed': False}
+    variables = {}
+    if name or salt or key:
+        require(LOGIN_NAME.fullmatch(name) is not None and LOGIN_SALT.fullmatch(salt) is not None
+                and LOGIN_KEY.fullmatch(key) is not None,
+                'The launcher login is incomplete or malformed; set it again in the launcher')
+        variables.update(ARMPORT_LOGIN_NAME=name, ARMPORT_LOGIN_SALT=salt, ARMPORT_LOGIN_KEY=key)
+        report.update(launcher_login=True, name=name)
+    if quick == '1':
+        variables['ARMPORT_QUICK_LOGIN'] = '1'
+    return report, variables
+
+
+LOGIN_LINES = {'launcher_login_set': b'ArmPort login: launcher login set\n',
+               'launcher_login_malformed': b'ArmPort login: launcher login malformed\n',
+               'launcher_login_accepted': b'ArmPort login: launcher login accepted\n',
+               'launcher_login_refused': b'ArmPort login: launcher login refused\n',
+               'quick_login_submitted': b'ArmPort login: quick login submitted\n'}
+
+
+def client_login_lines(log, tail=b''):
+    """How often the client printed each of patch 0137's lines (its first megabyte and `tail`).
+
+    The lines come at the login screen, early in the log; a count is of the larger of the two
+    readings, so a short log read twice is not counted twice.
+    """
+    try:
+        with open(log, 'rb') as source:
+            head = source.read(1024 * 1024)
+    except OSError:
+        head = b''
+    head, tail = head.replace(b'\r\n', b'\n'), tail.replace(b'\r\n', b'\n')
+    return {name: max(head.count(line), tail.count(line)) for name, line in LOGIN_LINES.items()}
+
+
 def client_skips_server_folders():
     value = os.environ.get('COH_CLIENT_SKIP_SERVER_FOLDERS', '')
     require(value in ('', '0', '1'), 'COH_CLIENT_SKIP_SERVER_FOLDERS must be empty, 0 or 1')
@@ -631,6 +686,15 @@ class ArmPortClient:
         if unlock['primalist_active']:
             environment['ARMPORT_PRIMALIST'] = '1'
         self.ctx.report['client_account_unlock'] = unlock
+        # Patch 0137 (0.13.94): the launcher's own login and quick login. The salt and the key
+        # go to the client only; the report says what was asked, never those two values.
+        login, variables = client_login_environment(os.environ)
+        secrets = getattr(self.ctx, 'secrets', None)
+        if secrets is not None:
+            secrets.extend(value for name, value in variables.items()
+                           if name in ('ARMPORT_LOGIN_SALT', 'ARMPORT_LOGIN_KEY'))
+        environment.update(variables)
+        self.ctx.report['client_login'] = login
         if client_skips_server_folders():
             # Patch 0120: the client never reads these server-only folders
             # (52,149 scripts.loc files of 212,496); its upfront scan skips them.
@@ -831,6 +895,9 @@ class ArmPortClient:
                 profile = self.ctx.report.get('armport_graphics_profile')
                 if isinstance(profile, dict):
                     profile['client_confirmed'] = graphics_profile_confirmed(log, captured)
+                login = self.ctx.report.get('client_login')
+                if isinstance(login, dict):
+                    login['client'] = client_login_lines(log, captured)
         cache = self.ctx.report.get('wineserver_path_cache')
         if isinstance(cache, dict) and cache.get('installed') is True:
             try:

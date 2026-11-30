@@ -182,8 +182,12 @@ class ClientLoginDiagnostic(interactive.ClientInteractiveDiagnostic):
 
     def observe_console(self):
         output, launch, console = super().observe_console()
+        # 0.13.94: never before the session is ready for input. A typed login cannot come earlier
+        # (the app and CI send no input before that); a quick login (client patch 0137) can, and
+        # every reader of these events expects readiness first.
         if (not self.login_announced and launch and console and self.observer is not None
-                and self.ctx.report.get('startup_observed')):
+                and self.ctx.report.get('startup_observed')
+                and getattr(self, 'interaction_ready_announced', False)):
             proof = self.local_server.login_evidence()
             if proof is not None:
                 # The fresh image may still be a transition. This only enables

@@ -242,7 +242,9 @@ public final class ClientRuntime {
     private boolean glDirectRequested=false;
     private boolean prootIoctlFilterRequested=false,prootIoctlFilterUsed=false;
     private boolean prootSocketFilterRequested=false,prootSocketFilterUsed=false;
-    private boolean serverQuickStartRequested=false,wineserverPathCacheRequested=false,physxCacheRequested=false,serverX87Requested=false,deferZoneLoadsRequested=false,clientGroupBinsRequested=false,keepPreviousZoneRequested=false,missionMapsRequested=false,unlockAllRequested=false,primalistRequested=false;
+    private boolean serverQuickStartRequested=false,wineserverPathCacheRequested=false,physxCacheRequested=false,serverX87Requested=false,deferZoneLoadsRequested=false,clientGroupBinsRequested=false,keepPreviousZoneRequested=false,missionMapsRequested=false,unlockAllRequested=false,primalistRequested=false,quickLoginRequested=false;
+    /** 0.13.94: the launcher login of this launch ("" for COHLOCAL / offline) and what the guest gets for it. */
+    private String loginNameRequested="";private String[] loginEnvironmentRequested=new String[0];
     private String optionsOffRecommended="";
     private boolean prootCasefoldRequested=false,prootCasefoldUsed=false;
     /** 0.13.70: where the second PRoot build writes its stop counts (patch 0005); null without it. */
@@ -611,6 +613,47 @@ public final class ClientRuntime {
      * zone and the spare, so the way back is a trip to a running zone (about 11 s on the Thor).
      * One more zone server, about 1.2 GB. Off by default; it does nothing without the spare.
      */
+    /**
+     * 0.13.94, the owner's choice (off by default): the game's login screen submits by itself and the
+     * character list follows (COH_QUICK_LOGIN, client patch 0137). With it no password is asked for.
+     */
+    public static boolean quickLoginEnabled(Context context) {
+        return context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
+                .getBoolean("quick-login", false);
+    }
+    public static synchronized void setQuickLoginEnabled(Context context, boolean enabled) {
+        if(operationInProgress())return;
+        context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
+                .edit().putBoolean("quick-login", enabled).apply();
+    }
+    /**
+     * 0.13.94: the launcher login. Stored: the name, a random salt and the password's key
+     * (ClientLogin.key), never the password. "" when none is stored whole (COHLOCAL / offline).
+     */
+    public static String loginName(Context context) {
+        android.content.SharedPreferences stored=context.getSharedPreferences("client-login", Context.MODE_PRIVATE);
+        String name=stored.getString("name","");
+        return ClientLogin.stored(name,stored.getString("salt",""),stored.getString("key",""))?name:"";
+    }
+    static String[] loginEnvironment(Context context) {
+        android.content.SharedPreferences stored=context.getSharedPreferences("client-login", Context.MODE_PRIVATE);
+        return ClientLogin.environment(stored.getString("name",""),stored.getString("salt",""),stored.getString("key",""));
+    }
+    /** null when the login was stored, else why not (shown to the owner). */
+    public static synchronized String setLogin(Context context, String name, String password) {
+        if(operationInProgress())return "Finish the current operation before changing the login.";
+        String problem=ClientLogin.nameProblem(name);
+        if(problem==null)problem=ClientLogin.passwordProblem(password);
+        if(problem!=null)return problem;
+        byte[] salt=ClientLogin.newSalt();
+        boolean saved=context.getSharedPreferences("client-login", Context.MODE_PRIVATE).edit()
+                .putString("name",name).putString("salt",ClientLogin.hex(salt)).putString("key",ClientLogin.hex(ClientLogin.key(password,salt))).commit();
+        return saved?null:"The login could not be stored.";
+    }
+    public static synchronized boolean clearLogin(Context context) {
+        if(operationInProgress())return false;
+        return context.getSharedPreferences("client-login", Context.MODE_PRIVATE).edit().clear().commit();
+    }
     /**
      * 0.13.84, test option (off by default): a mission door's map is started in the shared zone
      * tree instead of being refused. Needs the game's own zone travel and the imported zone assets.
@@ -1304,6 +1347,7 @@ public final class ClientRuntime {
         prootIoctlFilterRequested=prootIoctlFilterEnabled(context);prootIoctlFilterUsed=false;
         prootSocketFilterRequested=prootSocketFilterEnabled(context);prootSocketFilterUsed=false;
         serverQuickStartRequested=serverQuickStartEnabled(context);wineserverPathCacheRequested=wineserverPathCacheEnabled(context);physxCacheRequested=physxCacheEnabled(context);serverX87Requested=serverX87Enabled(context);deferZoneLoadsRequested=deferZoneLoadsEnabled(context);clientGroupBinsRequested=clientGroupBinsEnabled(context);keepPreviousZoneRequested=keepPreviousZoneEnabled(context);missionMapsRequested=missionMapsEnabled(context);unlockAllRequested=unlockAllEnabled(context);primalistRequested=primalistEnabled(context);
+        quickLoginRequested=quickLoginEnabled(context);loginNameRequested=loginName(context);loginEnvironmentRequested=loginEnvironment(context);
         prootCasefoldRequested=prootCasefoldEnabled(context);prootCasefoldUsed=false;
         optionsOffRecommended=optionsOffRecommended(context);
         spareZoneRequested=spareZoneEnabled(context);
@@ -1422,12 +1466,16 @@ public final class ClientRuntime {
                     "COH_MISSION_MAPS="+(missionMapsRequested&&stockTravelRequested?"1":"0"),
                     // 0.13.85: account unlocks and the Primalist archetype (both need the Fast server to be honoured there).
                     "COH_UNLOCK_ALL="+(unlockAllRequested?"1":"0"), "COH_PRIMALIST="+(primalistRequested?"1":"0"),
+                    // 0.13.94: the game submits its login screen by itself (client patch 0137).
+                    "COH_QUICK_LOGIN="+(quickLoginRequested?"1":"0"),
                     "COH_EXTERNAL_MAPS="+(stockTravelRequested?"1":"0"), "COH_STOCK_TRAVEL="+(stockTravelRequested?"1":"0"),
                     "/usr/bin/python3", "/opt/coh/" + (reopen ? "character_reopen_diagnostic.py" : "character_creation_diagnostic.py"), "--state", "/state", "--assets", "/opt/coh",
                     "--pg-bin", "/opt/coh/pgsql/bin", "--wine", "/opt/wine/bin/wine", "--wineserver", "/opt/wine/bin/wineserver",
                     "--execution-platform", "android", "--session-id", session, "--profile", "android-local-login",
                     "--game-data", "/game-import/data", "--socket-dir", "/presentation-socket",
                     "--startup-timeout-seconds", "900", "--observation-seconds", "30", "--interaction-seconds", "1200", "--timeout-seconds", "5400"));
+            // 0.13.94: the launcher login (name, salt and password key), only when one is stored whole.
+            command.addAll(command.indexOf("/usr/bin/python3"), Arrays.asList(loginEnvironmentRequested));
             if (!reopen && resumeFirstCreation) command.add("--resume-empty-profile");
             if (reopen && Boolean.TRUE.equals(manifest.opt("startup_only_reopen"))) command.add("--startup-only");
             if (zoningEnabled()) command.add("--zoning");
@@ -2496,7 +2544,7 @@ public final class ClientRuntime {
                 login.put("post_login_frame_observed", true);
                 loginSamples.add(login); loginPngs.add(png.clone());
                 if (loginSamples.size() == 3)
-                    stage("Local login verified", reopen ? "Select a character and click Enter Game, or make a new one in an empty slot. Do not delete a character." : "Create your character (any name) as a Primal Earth Hero, skip the tutorial, and wait for Saved character verified.");
+                    stage("Local login verified", reopen ? "Select a character and click Enter Game, or make a new one in an empty slot. A character deleted in the list is gone for good; the last one cannot be deleted." : "Create your character (any name) as a Primal Earth Hero, skip the tutorial, and wait for Saved character verified.");
             }
             if (connectedSample) {
                 Map<String,Object> connected = new LinkedHashMap<>(sample);
@@ -2755,7 +2803,7 @@ public final class ClientRuntime {
                                 catch (IOException e) { receiverFailure = "Cannot refresh the logged-in client: " + message(e); }
                             }
                             recordLifecycle("local_login_observed");
-                            stage("Local server login observed", reopen ? "The server sent the saved character list. Select a character and click Enter Game, or make a new one in an empty slot. Do not delete a character."
+                            stage("Local server login observed", reopen ? "The server sent the saved character list. Select a character and click Enter Game, or make a new one in an empty slot. A character deleted in the list is gone for good; the last one cannot be deleted."
                                     : dynamicCreation() ? "The server sent the character list. Create your character, with any name the game accepts, as a hero, villain or Praetorian. After Enter Game the game starts its starting zone (Atlas Park, Mercy Island, Nova Praetoria or a tutorial); the screen can stay still for a few minutes while it loads."
                                     : "The server sent the character list. Create your character (any name) as a Primal Earth Hero and skip the tutorial.");
                         }
@@ -2959,8 +3007,9 @@ public final class ClientRuntime {
                             interactionReadyObserved = true;
                             if (sessionBudget.revision() == 0) readyDeadlineUptimeMillis = reopen ? 0 : SystemClock.uptimeMillis() + 1200000;
                             inputReady = true; recordLifecycle("interaction_ready"); notifyInputState();
-                            stage("Client ready for input", reopen ? "Log in with COHLOCAL / offline, select a character and click Enter Game, or make a new one in an empty slot. Do not delete a character. Login and gameplay have no countdown. Tap Start test when ready, then Stop test to end capture; Save / Logout and Finish preserve the character and report." : dynamicCreation() ? "Log in with COHLOCAL / offline. Create your character (any name the game accepts) as a hero, villain or Praetorian; after Enter Game the game starts its starting zone (the screen can stay still for a few minutes). Save, then wait for Saved character verified. Twenty minutes remain for the creator; the zone's start does not count."
-                                    : "Log in with COHLOCAL / offline. Create your character (any name) as a Primal Earth Hero, skip the tutorial, and wait for Saved character verified. Twenty minutes remain.");
+                            String login=ClientLogin.instruction(loginNameRequested,quickLoginRequested);
+                            stage("Client ready for input", reopen ? login+" Select a character and click Enter Game, or make a new one in an empty slot. A character deleted in the list is gone for good; the last one cannot be deleted. Login and gameplay have no countdown. Tap Start test when ready, then Stop test to end capture; Save / Logout and Finish preserve the character and report." : dynamicCreation() ? login+" Create your character (any name the game accepts) as a hero, villain or Praetorian; after Enter Game the game starts its starting zone (the screen can stay still for a few minutes). Save, then wait for Saved character verified. Twenty minutes remain for the creator; the zone's start does not count."
+                                    : login+" Create your character (any name) as a Primal Earth Hero, skip the tutorial, and wait for Saved character verified. Twenty minutes remain.");
                         }
                         // Keep the actionable save/Finish instruction visible while
                         // the guest continues its generic five-second live heartbeat.
@@ -3337,7 +3386,7 @@ public final class ClientRuntime {
                     .put("gameplay_60fps_requested", gameplay60Requested).put("shared_server_data_requested", sharedServerDataRequested).put("client_skip_server_folders_requested", clientSkipServerFoldersRequested).put("client_folder_index_requested", clientFolderIndexRequested)
                     .put("client_audio_requested", clientAudioRequested).put("client_audio_bridge", clientAudioReport == null ? JSONObject.NULL : clientAudioReport)
                     .put("navigation_map_pack", navigationMapReport == null ? JSONObject.NULL : navigationMapReport)
-                    .put("shared_heap_requested", sharedHeapRequested).put("stock_travel_requested", stockTravelRequested).put("early_zone_requested", earlyZoneRequested).put("client_gl_direct_requested", glDirectRequested).put("proot_ioctl_filter_requested", prootIoctlFilterRequested).put("proot_ioctl_filter_used", prootIoctlFilterUsed).put("proot_socket_filter_requested", prootSocketFilterRequested).put("proot_socket_filter_used", prootSocketFilterUsed).put("proot_casefold_requested", prootCasefoldRequested).put("proot_casefold_used", prootCasefoldUsed).put("server_quick_start_requested", serverQuickStartRequested).put("wineserver_path_cache_requested", wineserverPathCacheRequested).put("physx_cache_requested", physxCacheRequested).put("server_x87_requested", serverX87Requested).put("defer_zone_loads_requested", deferZoneLoadsRequested).put("keep_previous_zone_requested", keepPreviousZoneRequested).put("mission_maps_requested", missionMapsRequested).put("unlock_all_requested", unlockAllRequested).put("primalist_requested", primalistRequested).put("client_group_bins_requested", clientGroupBinsRequested).put("options_off_recommended", optionsOffRecommended).put("proot_stop_counts", prootStopCountsText()).put("spare_zone_requested", spareZoneRequested)
+                    .put("shared_heap_requested", sharedHeapRequested).put("stock_travel_requested", stockTravelRequested).put("early_zone_requested", earlyZoneRequested).put("client_gl_direct_requested", glDirectRequested).put("proot_ioctl_filter_requested", prootIoctlFilterRequested).put("proot_ioctl_filter_used", prootIoctlFilterUsed).put("proot_socket_filter_requested", prootSocketFilterRequested).put("proot_socket_filter_used", prootSocketFilterUsed).put("proot_casefold_requested", prootCasefoldRequested).put("proot_casefold_used", prootCasefoldUsed).put("server_quick_start_requested", serverQuickStartRequested).put("wineserver_path_cache_requested", wineserverPathCacheRequested).put("physx_cache_requested", physxCacheRequested).put("server_x87_requested", serverX87Requested).put("defer_zone_loads_requested", deferZoneLoadsRequested).put("keep_previous_zone_requested", keepPreviousZoneRequested).put("mission_maps_requested", missionMapsRequested).put("unlock_all_requested", unlockAllRequested).put("primalist_requested", primalistRequested).put("quick_login_requested", quickLoginRequested).put("launcher_login_set", !loginNameRequested.isEmpty()).put("client_group_bins_requested", clientGroupBinsRequested).put("options_off_recommended", optionsOffRecommended).put("proot_stop_counts", prootStopCountsText()).put("spare_zone_requested", spareZoneRequested)
                     .put("character_relocated_observed_uptime_ms", relocatedObservedUptime)
                     .put("character_relocated_frame_watermark", relocatedFrameWatermark)
                     .put("save_logout_requested", saveLogoutRequested)

@@ -419,6 +419,9 @@ class ClientInteractiveDiagnostic(startup.ClientStartupDiagnostic):
                             self.ctx.passed(**evidence, startup_elapsed_seconds=round(client_ready_at-started, 3),
                                 startup_dependencies_join_elapsed_seconds=round(ready_at-started, 3))
                             self.ctx.stage('actual_client_interaction')
+                            # 0.13.94: with quick login the client can be logged in before this point;
+                            # the login is announced after it (client_login_diagnostic.observe_console).
+                            self.interaction_ready_announced = True
                             self.ctx.event('client_interaction_ready', session_id=self.args.session_id,
                                 client_pid=launch['pid'], minimum_observation_seconds=0 if self.MANUAL_SESSION else self.args.observation_seconds,
                                 interaction_timeout_seconds=0 if self.MANUAL_SESSION else self.args.interaction_seconds,

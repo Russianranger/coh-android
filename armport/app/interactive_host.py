@@ -325,7 +325,8 @@ def update_probe_validate(created, reopened, identities):
 def heroes_probe_requested():
     value = os.environ.get(HEROES_PROBE_ENV, '')
     require(value in ('', '0', '1'), HEROES_PROBE_ENV + ' must be empty, 0 or 1')
-    return value == '1'
+    # The account probe (0.13.94) is the heroes probe with another last session.
+    return value == '1' or os.environ.get('COH_ACCOUNT_PROBE') == '1'
 
 
 def creator_opened(tsv, listed=None):
@@ -384,6 +385,144 @@ class SecondHeroInteraction(ArmPortCharacterInteraction):
         else:
             self.action -= 1
         return True
+
+
+# 0.13.94 (CI only): the launcher's own login, quick login and a hero deleted in the character
+# list. With the heroes probe: the session that makes the second hero logs in through the
+# client's own check (patch 0137), and a last session, started by quick login, deletes that
+# hero in the character list and enters with the first one. The second hero was played last,
+# so it is the hero the launch expects: its deletion is the harder case for the guest.
+ACCOUNT_PROBE_ENV = 'COH_ACCOUNT_PROBE'
+# CI's launcher login is the local account's own name with the fixture password: the shared
+# login script types what it always types (its account check reads COHLOCAL), and what the
+# session proves is the client's check itself, by the line the client prints. A refused login
+# is run on the host only (armport/tests/test_single_player_login.py).
+PROBE_LOGIN = ('COHLOCAL', 'offline', '0123456789abcdef0123456789abcdef')
+# uiLogin.c draws the delete button at (900, 31) of its 1024x768 layout.
+DELETE_BUTTON = (703, 24)
+DELETE_DIALOG_REGION = (150, 180, 650, 480)
+DELETE_ATTEMPTS = 10
+
+
+def account_probe_requested():
+    value = os.environ.get(ACCOUNT_PROBE_ENV, '')
+    require(value in ('', '0', '1'), ACCOUNT_PROBE_ENV + ' must be empty, 0 or 1')
+    return value == '1'
+
+
+def probe_login_settings():
+    name, password, salt = PROBE_LOGIN
+    key = hashlib.pbkdf2_hmac('sha512', password.encode(), bytes.fromhex(salt), 10000, 64).hex()
+    return ['COH_LOGIN_NAME=' + name, 'COH_LOGIN_SALT=' + salt, 'COH_LOGIN_KEY=' + key]
+
+
+def delete_hero_actions(name):
+    actions = [('login', None, 'wait_existing_character_list'),
+               ('move', (600, 100), 'clear_cursor_before_second_hero')]
+    actions += character.click_steps('select_second_hero', *SECOND_SLOT)
+    actions += character.click_steps('open_delete_dialog', *DELETE_BUTTON)
+    actions += [('command', name, 'type_deleted_hero_name'),
+                ('move', (600, 100), 'clear_cursor_before_delete_ok'),
+                ('delete_ok_move', None, 'find_delete_ok'),
+                ('delete_ok_click', None, 'confirm_delete'),
+                ('move', (600, 100), 'clear_cursor_after_delete'),
+                ('verify_deleted', name, 'verify_second_hero_deleted')]
+    # Then the ordinary reopen with the first hero (found by its rendered name), /stuck and logout.
+    return tuple(actions) + tuple(reopen.reopen_actions()[1:])
+
+
+class DeleteHeroInteraction(reopen.ReopenInteraction):
+    """A session opened by quick login: the second hero is deleted in the character list, the first enters."""
+    LOGIN_ACTIONS = ()             # the client submits its login screen itself: nothing is typed
+    ACTIONS = delete_hero_actions(SECOND_HERO)
+
+    def __init__(self, session, evidence, finish_path):
+        super().__init__(session, evidence, finish_path)
+        self.delete_attempts = self.deleted_checks = 0
+        self.delete_ok = None
+        self.result['delete_checks'] = []
+
+    def fixture_text(self, connection, value):
+        if value == SECOND_HERO:
+            # The dialog's field has the keyboard; the name must match letter for letter.
+            for letter in value:
+                character.key(connection, ord(letter))
+        else:
+            super().fixture_text(connection, value)
+
+    def custom_action(self, kind, value, name, connection, frame, events, sequence, now):
+        if kind == 'delete_ok_move':
+            self.delete_attempts += 1
+            match, stem = character.read_button(frame, self.evidence, 'OK', name, self.delete_attempts,
+                                                DELETE_DIALOG_REGION)
+            self.result['delete_checks'].append({'check': name, 'attempt': self.delete_attempts,
+                'found': match is not None, 'evidence': stem, 'frame_sequence': sequence})
+            if match is None:
+                tsv, _ = character.read_ocr(frame, self.evidence, name + '-screen', self.delete_attempts, (0, 0, 800, 600))
+                self.result['delete_checks'][-1]['words'] = screen_words(tsv)
+                require(self.delete_attempts < DELETE_ATTEMPTS,
+                        "The delete dialog's OK button was not found: "
+                        + ' '.join(self.result['delete_checks'][-1]['words'])[:300])
+                self.action -= 1               # look again on a later frame
+                return True
+            self.delete_ok = match[:2]
+            reopen.host.pointer_move(connection, *self.delete_ok)
+            return True
+        if kind == 'delete_ok_click':
+            require(self.delete_ok is not None, 'Missing delete dialog button location')
+            reopen.host.pointer_click(connection, *self.delete_ok)
+            return True
+        if kind == 'verify_deleted':
+            self.deleted_checks += 1
+            tsv, stem = character.read_ocr(frame, self.evidence, name, self.deleted_checks, (0, 0, 800, 600))
+            words = screen_words(tsv, limit=200)
+            shown = value.casefold() in {word.casefold() for word in words}
+            self.result['delete_checks'].append({'check': name, 'attempt': self.deleted_checks,
+                'name_still_shown': shown, 'evidence': stem, 'frame_sequence': sequence, 'words': words[:90]})
+            if shown:
+                # The dialog (which names the hero) or the list still shows it: wait, at most ten frames.
+                require(self.deleted_checks < DELETE_ATTEMPTS,
+                        'The deleted hero is still on the screen: ' + ' '.join(words)[:300])
+                self.action -= 1
+            return True
+        return super().custom_action(kind, value, name, connection, frame, events, sequence, now)
+
+
+def account_probe_validate(report, *, label):
+    """What the account probe's two sessions add to the heroes probe's own checks."""
+    require(isinstance(report, dict), 'Account probe: no report')
+    login = report.get('client_login')
+    lines = login.get('client') if isinstance(login, dict) else None
+    require(isinstance(lines, dict), 'Account probe: the session has no record of the client login: '
+            + json.dumps(login)[:300])
+    if label == 'second-hero':
+        require(login.get('launcher_login') is True and login.get('quick_login') is False
+                and lines.get('launcher_login_set') == 1 and lines.get('launcher_login_accepted', 0) >= 1
+                and lines.get('launcher_login_refused') == 0 and lines.get('launcher_login_malformed') == 0,
+                'Account probe: the client did not accept the launcher login: ' + json.dumps(login)[:400])
+        return {'launcher_login': True, 'client': lines}
+    proof = report.get('character_reopen')
+    require(isinstance(proof, dict) and report.get('passed') is True and proof.get('verified') is True,
+            'Account probe: the session after the deletion did not end with a verified save')
+    heroes = proof.get('heroes') if isinstance(proof.get('heroes'), dict) else {}
+    deleted = heroes.get('deleted')
+    require(login.get('quick_login') is True and login.get('launcher_login') is False
+            and lines.get('quick_login_submitted') == 1,
+            'Account probe: the client did not log in by itself: ' + json.dumps(login)[:400])
+    require(isinstance(deleted, list) and len(deleted) == 1 and deleted[0].get('name') == SECOND_HERO
+            and type(deleted[0].get('character_id')) is int and deleted[0]['character_id'] > 1
+            and deleted[0].get('was_the_expected_hero') is True
+            and heroes.get('count') == 1 and heroes.get('order') == [1]
+            and heroes.get('expected_character_id') == deleted[0]['character_id']
+            and heroes.get('chosen_character_id') == 1 and heroes.get('choice') == 'another_saved_hero'
+            and proof.get('character_id') == 1 and proof.get('baseline_character_id') == 1
+            and proof.get('created_in_session') is not True
+            and proof.get('login_count') == proof.get('before_login_count', -2) + 1,
+            'Account probe: the deletion was not followed, or the first hero was not saved: '
+            + json.dumps({key: proof.get(key) for key in ('character_id', 'baseline_character_id', 'heroes',
+                                                           'login_count', 'before_login_count')})[:700])
+    return {'quick_login': True, 'client': lines, 'heroes': heroes, 'character_id': proof['character_id'],
+            'name': proof.get('name'), 'map_id': proof.get('map_id')}
 
 
 class PrimalistCharacterInteraction(ArmPortCharacterInteraction):
@@ -1600,7 +1739,7 @@ def ci_notice(result):
 
 
 def run_session(command, work, evidence, proot, session, runtime_manifest, client_manifest,
-                deadline, reopening=False, second_hero=False, heroes=1):
+                deadline, reopening=False, second_hero=False, heroes=1, custom=None):
     evidence.mkdir(parents=True)
     isolated, environment, expected_network = runtime_host.runtime.isolate_command(
         command, evidence=evidence, proot=proot, work=work)
@@ -1626,11 +1765,11 @@ def run_session(command, work, evidence, proot, session, runtime_manifest, clien
                 travel = reopening and stock_travel_requested()
                 observer = character.observe_rfb(connection, session, process, deadline, evidence,
                     evidence / 'host-client.log', work / 'state/interaction-finish.json',
-                    SecondHeroInteraction if second_hero else
+                    custom[0] if custom is not None else SecondHeroInteraction if second_hero else
                     (reopen.StockTravelReopenInteraction if travel else reopen.ReopenInteraction)
                     if reopening else PrimalistCharacterInteraction if primalist_creation_requested()
                     else ArmPortCharacterInteraction,
-                    None if second_hero else
+                    custom[1] if custom is not None else None if second_hero else
                     (reopen.StockTravelReopenEvents if travel else reopen.ReopenEvents) if reopening else None)
             require(observer.get('failure') is None, observer.get('failure') or 'ARM64 RFB observer failed')
             require(process.wait(timeout=max(1, deadline - time.monotonic())) == 0,
@@ -1649,9 +1788,9 @@ def run_session(command, work, evidence, proot, session, runtime_manifest, clien
             projected = legacy_report(report, runtime_manifest, client_manifest)
             checked_manifest = validation_manifest(report, runtime_manifest)
             require(time.monotonic() <= deadline, 'ARM64 interactive host deadline exceeded')
-            if not second_hero:
+            if not second_hero and custom is None:
                 hero_class_check(report, 'character_reopen' if reopening else 'character_creation')
-            if second_hero:
+            if second_hero or custom is not None:
                 # The script is a creation's inside a reopen session: neither session's fixed
                 # report shape applies; heroes_probe_validate reads the guest's own proof.
                 require(not endpoint.exists(), 'Private display survived guest cleanup')
@@ -1906,25 +2045,39 @@ def main():
             previous, summary = second, {}
             # Two more sessions: their own bound (the job's timeout covers all four).
             deadline = time.monotonic() + HEROES_PROBE_SECONDS
-            for label, made in (('second-hero', True), ('first-hero', False)):
+            account = account_probe_requested()
+            for label, made in (('second-hero', True), ('delete-hero' if account else 'first-hero', False)):
                 session = secrets.token_hex(16)
                 reopen.archive_completed_reports(args.work / 'state', previous)
                 reopen.reset_session_requests(args.work / 'state')
                 probe_command = reopen.reopen_command(command, first, session)
                 probe_command.insert(probe_command.index('/usr/bin/python3'), 'COH_ARMPORT_GRAPHICS_PROFILE=effects_off')
                 probe_command.insert(probe_command.index('/opt/coh/character_reopen_diagnostic.py') + 1, '--zoning')
+                if account:
+                    # The launcher login where the script types one; quick login where it types none.
+                    for setting in (probe_login_settings() if made else ['COH_QUICK_LOGIN=1']):
+                        probe_command.insert(probe_command.index('/usr/bin/python3'), setting)
                 # The driver's checks follow one name: the new hero's while it is made.
                 character.CHARACTER = SECOND_HERO if made else first_hero
                 SecondHeroInteraction.FIRST_HERO = first_hero
                 try:
                     probe_report = run_session(probe_command, args.work, args.evidence / label, args.proot,
                                                session, runtime_manifest, client_manifest, deadline,
-                                               reopening=True, second_hero=made, heroes=1 if made else 2)
+                                               reopening=True, second_hero=made, heroes=1 if made else 2,
+                                               custom=(DeleteHeroInteraction, reopen.ReopenEvents)
+                                               if account and not made else None)
                 finally:
                     character.CHARACTER = first_hero
-                summary[label] = heroes_probe_validate(probe_report, created=made)
+                if account and not made:
+                    summary[label] = account_probe_validate(probe_report, label=label)
+                else:
+                    summary[label] = heroes_probe_validate(probe_report, created=made)
+                    if account:
+                        summary[label]['login'] = account_probe_validate(probe_report, label=label)
                 previous = session
             result['heroes_probe'] = summary
+            if account:
+                result['account_probe'] = True
             print('::notice title=ArmPort heroes probe::' + json.dumps(summary, separators=(',', ':'))[:3800],
                   flush=True)
         if receiver is not None:

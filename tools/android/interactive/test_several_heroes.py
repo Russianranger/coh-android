@@ -182,6 +182,103 @@ class SeveralHeroesTests(unittest.TestCase):
         with self.assertRaisesRegex(server.base.DiagnosticError, 'cannot change after it entered the game'):
             value.use_hero_baseline(1, chosen=True)
 
+    # ---- 0.13.94: a hero deleted in the game's character list ----------------------------------
+
+    @staticmethod
+    def delete_log(*heroes, name='logs/dbserver/delete_2026-11-29-05-00-00.log'):
+        return [(name, ''.join('261129 05:23:%02d 0 127.0.0.1 account "COHLOCAL" deleted "%s" (%d)\n'
+                               % (index, hero, identifier) for index, (identifier, hero) in enumerate(heroes)))]
+
+    def deleting(self, value, *identifiers, logs=None):
+        """The account's rows without those heroes, read through the session's own inventory()."""
+        names = {row['containerid']: row['name'] for row in self.inventory}
+        self.inventory[:] = [row for row in self.inventory if row['containerid'] not in identifiers]
+        value.current_logs = Mock(return_value=self.delete_log(*[(i, names[i]) for i in identifiers])
+                                  if logs is None else logs)
+        del value.inventory
+        plain = patch.object(server.LocalCharacterServer, 'inventory', lambda owner: copy.deepcopy(self.inventory))
+        plain.start()
+        self.addCleanup(plain.stop)
+
+    def test_the_dbserver_s_delete_lines_are_read_whole(self):
+        logs = self.delete_log((2, 'Second Hero'), (7, 'Prima'))
+        self.assertEqual(server.delete_records(logs), [(2, 'Second Hero'), (7, 'Prima')])
+        # Another log, another account, a line without its end, an ID that is not one.
+        self.assertEqual(server.delete_records(self.delete_log((2, 'Second Hero'), name='logs/dbserver/debug_x.log')), [])
+        self.assertEqual(server.delete_records([('delete_1.log',
+            '261129 05:23:00 0 127.0.0.1 account "OTHER" deleted "Second Hero" (2)\n'
+            '261129 05:23:01 0 127.0.0.1 account "COHLOCAL" deleted "Zero" (0)\n'
+            '261129 05:23:02 0 127.0.0.1 account "COHLOCAL" deleted "Cut" (3)')]), [])
+
+    def test_a_hero_deleted_in_the_character_list_leaves_the_baseline(self):
+        value, sup = self.chosen()
+        self.assertEqual(value.other_hero_zone(101), 'another_saved_hero')
+        self.deleting(value, 2)
+        self.assertEqual([row['containerid'] for row in value.inventory()], [1])
+        self.assertEqual(([row['containerid'] for row in value.baseline], sorted(value.hero_baselines)), ([1], [1]))
+        heroes = value.creation_report['heroes']
+        self.assertEqual((heroes['count'], heroes['order'], heroes['expected_character_id']), (1, [1], 1))
+        self.assertEqual(heroes['deleted'], [{'character_id': 2, 'name': 'Second Hero', 'was_the_expected_hero': False}])
+        self.assertEqual(heroes['deleted_policy'], server.DELETED_HEROES_POLICY)
+        self.assertEqual(value.creation_report['baseline_character_count'], 1)
+        events = [call.kwargs for call in value.ctx.event.call_args_list if call.args == ('hero_deleted',)]
+        self.assertEqual([(row['character_id'], row['name'], row['saved_heroes_left']) for row in events],
+                         [(2, 'Second Hero', 1)])
+        # The expected hero is still the session's, and the reopen's checks hold against one hero.
+        self.assertEqual((value.CHARACTER_ID, server.CHARACTER), (1, 'THORHERO'))
+        identity = value.session_identity(value.inventory())
+        value.auth_id = identity['authid']
+        value.verify_current_identity(identity, value.inventory())
+        self.assertEqual(len(heroes['deleted']), 1)             # read again: nothing more happens
+        # The zone of a hero that is gone is no longer one the game may ask for.
+        value.created_hero_supported = Mock(return_value=False)
+        self.assertIsNone(value.other_hero_zone(101))
+
+    def test_a_hero_gone_without_the_dbserver_s_line_is_refused(self):
+        value, sup = self.chosen()
+        self.deleting(value, 2, logs=self.delete_log((2, 'Someone Else'), (3, 'Second Hero')))
+        with patch.object(server, 'DELETE_RECORD_SECONDS', 0):
+            with self.assertRaisesRegex(server.base.DiagnosticError, "gone without the DbServer's record"):
+                value.inventory()
+        self.assertEqual(sorted(value.hero_baselines), [1, 2])
+        self.assertNotIn('deleted', value.creation_report['heroes'])
+
+    def test_the_delete_line_may_be_a_moment_behind_the_rows(self):
+        value, sup = self.chosen()
+        self.deleting(value, 2)
+        value.current_logs = Mock(side_effect=[[], [], self.delete_log((2, 'Second Hero'))])
+        with patch.object(server.time, 'sleep') as slept:
+            self.assertEqual(len(value.inventory()), 1)
+        self.assertEqual(slept.call_count, 2)
+        self.assertEqual(sorted(value.hero_baselines), [1])
+
+    def test_no_hero_may_go_after_the_session_s_hero_entered_and_never_all_of_them(self):
+        value, sup = self.chosen()
+        value.creation_report['connected_on_atlas'] = True
+        self.deleting(value, 2)
+        with self.assertRaisesRegex(server.base.DiagnosticError, 'disappeared after the session'):
+            value.inventory()
+        value, sup = self.chosen()
+        self.deleting(value, 1, 2)
+        with self.assertRaisesRegex(server.base.DiagnosticError, 'Every saved hero is gone'):
+            value.inventory()
+
+    def test_the_expected_hero_deleted_and_the_other_one_enters(self):
+        value, sup = self.chosen()
+        launched = self.serve(value, sup, 1, 9, 3, ready=True)
+        value.tick_dynamic_initial()
+        value.maps[1]['process'].output = bytearray(ready_line('Second Hero', 1, launched + 5000))
+        self.deleting(value, 1)
+        self.assertTrue(value.observe_chosen_hero())
+        heroes = value.creation_report['heroes']
+        self.assertEqual(heroes['deleted'], [{'character_id': 1, 'name': 'THORHERO', 'was_the_expected_hero': True}])
+        self.assertEqual((heroes['count'], heroes['chosen_character_id'], heroes['choice']), (1, 2, 'another_saved_hero'))
+        self.assertEqual((value.CHARACTER_ID, server.CHARACTER), (2, 'Second Hero'))
+        identity = value.session_identity(value.inventory())
+        self.assertEqual(identity['containerid'], 2)
+        value.auth_id = identity['authid']
+        value.verify_current_identity(identity, value.inventory())
+
     def test_a_hero_in_a_zone_it_is_not_saved_in_is_refused(self):
         value, sup = self.chosen()
         launched = self.serve(value, sup, 1, 9, 3, ready=True)

@@ -83,8 +83,12 @@ public final class ClientZoning {
                 String next=d.contains("Create your character")
                     ?"create your hero. After Enter Game the first zone can take a few minutes to load."
                     :"choose a hero and click Enter Game, or make a new one in an empty slot.";
+                // 0.13.94: the launcher's own login, or quick login (the status line's first sentence says which).
+                String login=d.startsWith("The game logs in by itself")?"The game logs in by itself. Then "
+                    :d.startsWith("Log in with your launcher login (")&&d.indexOf(')')>0?d.substring(0,d.indexOf(')')+1)+", then "
+                    :"Log in as COHLOCAL (offline), then ";
                 return new String[]{s.startsWith("Client")?"Game ready":"Logged in",s.startsWith("Client")
-                    ?"Log in as COHLOCAL (offline), then "+next:Character.toUpperCase(next.charAt(0))+next.substring(1)};
+                    ?login+next:Character.toUpperCase(next.charAt(0))+next.substring(1)};
             }
             case "Saved destination verified":return new String[]{"Hero found",sentence(d)+" That zone is prepared first; you can choose any hero in the game's character list."};
             case "Character connected":

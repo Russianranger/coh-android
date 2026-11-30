@@ -111,6 +111,24 @@ def character_label():
 
 
 POLL_SECONDS = 15
+# 0.13.94: a hero deleted in the game's character list. The DbServer writes one line to its
+# "delete" log before it removes the rows (clientcomm.c handleDeletePlayer); a saved hero that is
+# gone is accepted only with that line.
+DELETE_RECORD = (r'(?m)^\d{6} \d{2}:\d{2}:\d{2} -?\d+ 127\.0\.0\.1 account "COHLOCAL" deleted '
+                 r'"(?P<name>[^"\r\n]{1,64})" \((?P<id>[1-9][0-9]{0,9})\)\s*$')
+DELETE_RECORD_SECONDS = 15
+DELETED_HEROES_POLICY = 'saved_hero_removed_by_the_dbserver_at_the_character_list_v1'
+
+
+def delete_records(logs):
+    """(character id, name) of every complete line of the DbServer's delete log."""
+    found = []
+    for name, text in logs:
+        if not Path(name).name.casefold().startswith('delete_'):
+            continue
+        complete = text[:text.rfind('\n') + 1]
+        found += [(int(match['id']), match['name']) for match in re.finditer(DELETE_RECORD, complete)]
+    return found
 # The game's own bound on one account's characters on a shard (AccountData.h MAX_SLOTS_PER_SHARD).
 HERO_LIMIT = 36
 # 0.13.81: how often the session looks for a zone start request between its inspections.
@@ -4939,6 +4957,59 @@ class LocalCharacterReopenServer(LocalCharacterServer):
             existing_character_verified=True, before_login_count=self.baseline_snapshot['login_count'],
             hero_count=len(heroes))
 
+    def inventory(self):
+        rows = super().inventory()
+        if getattr(self, 'hero_baselines', None) and isinstance(self.baseline, list):
+            self.accept_deleted_heroes(rows)
+        return rows
+
+    def accept_deleted_heroes(self, inventory):
+        """Saved heroes the player deleted in the game's character list leave the baseline (0.13.94).
+
+        Only before a hero has entered the game, only with the DbServer's own delete line for
+        that ID and name, and never the last one (the client's list refuses that: patch 0137).
+        The other heroes' rows and identities are checked as before, against the baseline
+        without the deleted ones. A deleted hero that the launch expected stays the session's
+        name until another enters (nobody can enter under it), so the entrant is followed as a
+        choice. Nothing is written to the database here.
+        """
+        present = {row.get('containerid') for row in inventory if type(row) is dict}
+        missing = [row for row in self.baseline if row['containerid'] not in present]
+        if not missing:
+            return []
+        require(not self.creation_report.get('connected_on_atlas'),
+                'A saved hero disappeared after the session\'s hero entered the game; preserve all data and export the report')
+        require(len(missing) < len(self.baseline),
+                'Every saved hero is gone; preserve all data and export the report')
+        wanted = {(row['containerid'], row['name']) for row in missing}
+        deadline = time.monotonic() + DELETE_RECORD_SECONDS
+        while True:
+            # The log is buffered: the line can be a moment behind the rows.
+            records = set(delete_records(self.current_logs()))
+            if wanted <= records or time.monotonic() >= deadline:
+                break
+            time.sleep(0.5)
+        require(wanted <= records,
+                'A saved hero is gone without the DbServer\'s record of its deletion; preserve all data and export the report')
+        gone = {row['containerid'] for row in missing}
+        self.baseline = [row for row in self.baseline if row['containerid'] not in gone]
+        for identifier in gone:
+            self.hero_baselines.pop(identifier, None)
+        heroes = self.creation_report['heroes']
+        deleted = heroes.setdefault('deleted', [])
+        deleted += [{'character_id': row['containerid'], 'name': row['name'],
+                     'was_the_expected_hero': row['containerid'] == heroes.get('expected_character_id')}
+                    for row in missing]
+        heroes.update(count=len(self.baseline), order=[item for item in heroes['order'] if item not in gone],
+                      deleted_policy=DELETED_HEROES_POLICY)
+        self.creation_report.update(baseline_character_count=len(self.baseline),
+                                    baseline_identity_sha256=digest_json(self.baseline))
+        for row in missing:
+            self.ctx.event('hero_deleted', format=1, session_id=self.owner.args.session_id,
+                           character_id=row['containerid'], name=row['name'], account=ACCOUNT,
+                           saved_heroes_left=len(self.baseline))
+        return missing
+
     def saved_position_row(self, identifier):
         values = self.sql_rows('ents', ('containerid', 'mapid', 'staticmapid', 'posx', 'posy', 'posz'),
                                ('containerid',), 'containerid=' + str(identifier))
@@ -5109,6 +5180,10 @@ class LocalCharacterReopenServer(LocalCharacterServer):
 
     def login_evidence(self):
         proof = super().login_evidence()
+        if (proof is not None and getattr(self, 'hero_baselines', None)
+                and proof['character_count'] < len(self.baseline)):
+            self.inventory()                # a hero deleted in the character list (0.13.94)
+            proof = super().login_evidence()
         if proof is not None:
             require(self.baseline_snapshot is not None
                     and proof['auth_id'] == self.baseline_snapshot['identity']['authid']

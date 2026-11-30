@@ -41,6 +41,7 @@ public final class ClientActivity extends Activity {
     private Button setup,importAssets,run,createFresh,resumeCreation,switchHero,stop,export,storage,finish,typeText,returnGround,saveLogout,captureContact,openTaskContact,captureAcceptedTask,completeTask,captureCompletedTask;
     private Button enterKey,showFps,fps10,fps30,fps60;
     private TextView recommendedStatus,optionsNotice;
+    private CheckBox quickLogin;private TextView loginStatus;private EditText loginNameField,loginPasswordField;
     private CheckBox performanceGraphics,prootFastMode,prestartNextZone,trustedBins,gameplay60,idleResidentMaps,sharedServerData,clientSkipServerFolders,clientFolderIndex,clientAudio,sharedHeap,stockTravel,earlyZone,spareZone,glDirect,prootIoctlFilter,prootSocketFilter,prootCasefold,serverQuickStart,wineserverPathCache,physxCache,serverX87,deferZoneLoads,clientGroupBins,keepPreviousZone,missionMaps,unlockAll,primalist;
     private Spinner gpuProfile,clientArchitecture;
     private CursorOverlay cursor;
@@ -161,7 +162,7 @@ public final class ClientActivity extends Activity {
         run=button("Play",()->request(ClientService.RUN));controls.addView(run);
         createFresh=button("Create fresh character",this::confirmFreshProfile);createFresh.setVisibility(View.GONE);controls.addView(createFresh);
         profileStatus=text("Checking saved character profile…",12,false);controls.addView(profileStatus);
-        controls.addView(text("Play opens the game's own character list: choose a hero, or make a new one in an empty slot. The zone of the hero you played last is prepared first. Sign in as COHLOCAL (offline).",12,false));
+        controls.addView(text("Play opens the game's own character list: choose a hero, or make a new one in an empty slot. The zone of the hero you played last is prepared first. Sign in as COHLOCAL (offline), or with the login you set on the Options tab.",12,false));
         typeText=button("Send text / L3",this::showTextInput);controls.addView(typeText);
         enterKey=button("Enter / Start",this::sendEnter);controls.addView(enterKey);
         saveLogout=button("Save character / log out",this::saveCharacter);controls.addView(saveLogout);
@@ -195,6 +196,21 @@ public final class ClientActivity extends Activity {
         // 0.13.76: Thor 0.13.75 ran four launches with one option left unticked by an earlier test.
         recommendedStatus=text("Checking options…",12,true);controls.addView(recommendedStatus);
         controls.addView(button("Restore recommended options",this::restoreRecommendedOptions));
+        // 0.13.94 (owner, 2026-11-29): a login of the owner's own, and quick login.
+        category(controls,"Game login","Your own name and password for the game's login screen, or no login screen at all. Your heroes are the same under any login.");
+        loginStatus=text("",12,true);controls.addView(loginStatus);
+        loginNameField=loginField("Login name (3 to 14 letters and digits)",ClientLogin.NAME_MAX,false);controls.addView(loginNameField);
+        loginPasswordField=loginField("Password (4 to 16 characters)",ClientLogin.PASSWORD_MAX,true);controls.addView(loginPasswordField);
+        controls.addView(button("Save login",this::saveLogin));
+        controls.addView(button("Back to COHLOCAL / offline",this::clearLogin));
+        quickLogin=new CheckBox(this);quickLogin.setText("Quick login (skip the game's login screen and go straight to the character list)");
+        quickLogin.setTextColor(Color.rgb(221,234,245));quickLogin.setTextSize(13);
+        quickLogin.setChecked(ClientRuntime.quickLoginEnabled(this));
+        // A login setting, not one of the launch options below: "Restore recommended options" leaves it alone.
+        quickLogin.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setQuickLoginEnabled(this,checked);showLogin();});
+        controls.addView(quickLogin);
+        controls.addView(text("The password is only asked for on the game's login screen; it does not encrypt the saved game. With quick login no password is asked for. Changes apply from the next Play.",12,false));
+        showLogin();
         category(controls,"Recommended","Ticked in a new install. Leave them ticked unless a test sheet asks otherwise.");
         performanceGraphics=new CheckBox(this);performanceGraphics.setText("Use performance graphics");
         performanceGraphics.setTextColor(Color.rgb(221,234,245));performanceGraphics.setTextSize(13);
@@ -432,6 +448,31 @@ public final class ClientActivity extends Activity {
         if(!testDetailsShown()&&!next.storageBusy){String[] plain=ClientZoning.plainStatus(stage,line);stage=plain[0];line=plain[1];}
         setTextIfChanged(status,stage);setTextIfChanged(detail,line);
     }
+    private EditText loginField(String hint,int length,boolean secret){
+        EditText field=new EditText(this);field.setSingleLine(true);field.setHint(hint);field.setTextSize(13);
+        field.setTextColor(Color.rgb(221,234,245));field.setHintTextColor(Color.rgb(140,156,170));
+        field.setInputType(secret?InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD
+                :InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS|InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);field.setSaveEnabled(false);
+        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(length)});
+        return field;
+    }
+    private void showLogin(){
+        if(loginStatus==null)return;
+        loginStatus.setText(ClientLogin.summary(ClientRuntime.loginName(this),ClientRuntime.quickLoginEnabled(this)));
+    }
+    private void saveLogin(){
+        String problem=ClientRuntime.setLogin(this,loginNameField.getText().toString(),loginPasswordField.getText().toString());
+        loginPasswordField.setText("");
+        if(problem!=null){Toast.makeText(this,problem,Toast.LENGTH_LONG).show();return;}
+        loginNameField.setText("");showLogin();
+        Toast.makeText(this,"Login saved. The game asks for it from the next Play.",Toast.LENGTH_LONG).show();
+    }
+    private void clearLogin(){
+        if(!ClientRuntime.clearLogin(this)){Toast.makeText(this,"Finish the current operation before changing the login.",Toast.LENGTH_SHORT).show();return;}
+        loginNameField.setText("");loginPasswordField.setText("");showLogin();
+        Toast.makeText(this,"The game's login is COHLOCAL / offline again.",Toast.LENGTH_LONG).show();
+    }
     private void category(LinearLayout parent,String name,String note){parent.addView(text(name,15,true));parent.addView(text(note,12,false));}
     private void selectTab(int index){
         if(menuPages==null)return;if(index<0||index>=menuPages.length)index=0;
@@ -626,7 +667,7 @@ public final class ClientActivity extends Activity {
     private void confirmResumeCreation(){
         if(!canResumeFirstCreation(state))return;
         new AlertDialog.Builder(this).setTitle("Resume first character creation?")
-                .setMessage("Continue the first creation attempt using the existing initialized profile and imported assets. The database is preserved. Startup checks its real character rows. A character that was created but never entered the game (its first zone did not start) is removed first, and the report keeps a copy of its rows; any other existing character makes this request stop before the game opens. If your character was already saved, use Play. Log in with COHLOCAL / offline, create your character (any name the game accepts), then Save character / log out and Finish and export.")
+                .setMessage("Continue the first creation attempt using the existing initialized profile and imported assets. The database is preserved. Startup checks its real character rows. A character that was created but never entered the game (its first zone did not start) is removed first, and the report keeps a copy of its rows; any other existing character makes this request stop before the game opens. If your character was already saved, use Play. Log in (COHLOCAL / offline, or the login set on the Options tab), create your character (any name the game accepts), then Save character / log out and Finish and export.")
                 .setNegativeButton("Cancel",null).setPositiveButton("Resume first creation",(dialog,which)->{
                     if(canResumeFirstCreation(state))request(ClientService.RESUME_FIRST_CREATION);
                 }).show();
@@ -699,11 +740,11 @@ public final class ClientActivity extends Activity {
         try {
         EditText field=new EditText(this);field.setSingleLine(true);field.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);field.setSaveEnabled(false);
-        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(ClientInput.MAX_TEXT)});field.setText("COHLOCAL");field.selectAll();
+        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(ClientInput.MAX_TEXT)});String launcherLogin=ClientRuntime.loginName(this);field.setText(launcherLogin.isEmpty()?"COHLOCAL":launcherLogin);field.selectAll();
         CheckBox replace=new CheckBox(this);replace.setText("Replace focused game field (Ctrl+A)");replace.setChecked(true);
         LinearLayout entry=new LinearLayout(this);entry.setOrientation(LinearLayout.VERTICAL);entry.addView(field);entry.addView(replace);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Send text to game")
-                .setMessage("First tap the game field. Account: COHLOCAL. Password: offline. Character name: any name the game accepts (one character per install).")
+                .setMessage(launcherLogin.isEmpty()?"First tap the game field. Account: COHLOCAL. Password: offline. Character name: any name the game accepts.":"First tap the game field. Account: "+launcherLogin+". Password: the one you set on the Options tab. Character name: any name the game accepts.")
                 .setView(entry).setNegativeButton("Cancel",null).setPositiveButton("Send",(d,w)->{
                     String value=field.getText().toString();
                     if(!ClientInput.validText(value)){Toast.makeText(this,"Use 1–32 printable English characters.",Toast.LENGTH_SHORT).show();return;}
