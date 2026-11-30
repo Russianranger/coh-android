@@ -623,6 +623,105 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 0.13.95 (110): a Commands tab (create supergroup, enter base, exit base)
+
+Owner, 2026-11-30: "Similar to the save/log out function, could you create a
+command that can be activated with a tappable button so one for /sgcreate but
+with one additional feature - before the command is entered, the user enters a
+name for the supergroup ... Same for Enter Base and Exit Base ... it should be a
+'Commands' tab, and we will put any text based input commands into that tab".
+
+The app, and one client patch (0138, below) that the first runtime run asked
+for. The guest and the servers are those of 0.13.94.
+
+- `ClientCommands.java` (no Android classes; in `ADDED_JAVA_SOURCES`): the
+  commands `CREATE_SUPERGROUP` (`/sgcreate`, takes a name), `ENTER_BASE`
+  (`/enterbase`), `EXIT_BASE` (`/exitbase`); `supergroupNameProblem` (3 to 32
+  letters, digits, single spaces and hyphens, no space at either end: narrower
+  than the game's `ValidateName` with `SG_NAME_LEN` 64, and nothing the chat
+  parser could read as more than a name); `line`, `allowed`, the status texts
+  `sent`, and `unavailable` (Enter base without the launch's "Supergroup
+  bases": the guest would refuse the base's map).
+- `InteractiveRfbClient.sendGameCommand(line, epoch)` types a line through
+  `sendChatCommand` (Enter, the characters, Enter; what `/quittologin` uses) only
+  if its own `gameCommandAllowed` accepts it. The rule is repeated there because
+  the transport is compiled without `ClientCommands` by several test harnesses.
+- `ClientRuntime.requestGameCommand(command, name)`: the FPS buttons' route and
+  gate (`canSendPerformanceCommand`, the `performanceCommandPending` token, the
+  session and client PID checked again at dispatch); `supergroupBasesActive()`
+  is the launch's `supergroupBasesRequested && stockTravelRequested`.
+  Lifecycle lines `game_command_queued|dispatch|submitted name=<safe name>`
+  (`native_effect_verified=false`: the launcher does not read the chat).
+  `ClientService` passes both through under its own readiness.
+- `ClientActivity`: `tabNames` gains "Commands" as the fourth tab
+  (`buildCommandsPage`); the tab buttons are single-line with 4 dp side padding
+  so four fit the 300 dp panel. "Create supergroup…" opens `showSupergroupName`
+  (an `AlertDialog` with one field, like "Send text"), trims, checks and sends
+  on "Create"; "Enter base" and "Exit base" call `sendGameCommand`.
+  `refreshCommandControls` runs with the FPS buttons' refresh;
+  `refreshCommandsNote` shows why Enter base is off (the ticked options before
+  Play, the launch's during it). The "Supergroup bases" option's text now names
+  the tab.
+
+Client patch `0138-armport-windows-stop-when-the-hero-is-gone`. The first build
+(46466818771 at `88f6c1ea3`) failed its runtime run 46487856366: in the reopen
+session, 1.4 to 2 s after `/quittologin`, `wine: Unhandled page fault on read
+access to 0000000000000038 at address 00000001403D7B84`, exit 0xC0000005. With
+the COFF symbols of the 0.13.94 client (same source) that is
+`recipeInventoryWindow` + 0x30, `e->pl` with `e = playerPtr()` NULL.
+`serveWindows()` checks the hero once before its loop; `commSendQuitGame()`
+calls `quitToLogin(0)` at once when `commCheckConnection() != CS_CONNECTED`
+(nothing received for more than 5 s), and for `/quittologin` that happens inside
+the chat window's code, after which the loop serves the remaining windows
+without a hero. This reading fits the address and the "customwindows" line
+`resetWindows()` printed just before the fault; it was not reproduced, and why
+the link counted as silent is not known (the map server ticked normally, 147
+ticks per 5 s). The patch adds only: in `serveWindows()` a flag set where the
+stock hero check passed and, after each window's code, a return when the hero
+is gone (`ARMPORT_WINDOWS_V1 window=<i> player_gone=1 rest_skipped=1`); in
+`commSendQuitGame()`'s immediate branch `ARMPORT_QUIT_V1 immediate=1 abort=
+connected= seconds_since_receive=`. `interactive_host.client_logout_keys` adds
+`immediate_quit` (the last such lines) when the client printed either.
+`test_windows_hero_gone` (4 tests) pins the patch and the summary.
+
+Tests: `test_client_commands_java` (rules, lines, agreement of the two copies of
+the rule on 37 lines, source pins), `test_client_sidebar_commands` scenario
+`commands` (the shipped `refreshCommandControls` and `sendGameCommand` and the
+three button lines against a host service: lines sent, greyed while typing,
+Enter base off without the option, the login/saved/dialog/focus gates),
+`test_input` `game_command_*` (the shipped transport against a socket: the exact
+key events for `/sgcreate Thor 1-A`, `/enterbase`, `/exitbase`; 19 other lines
+refused with nothing typed).
+
+CI. First build 46466818771 at `88f6c1ea3` (app change only): runtime
+46487856366 failed as above; its mission and APK runs were not started. Second
+build 46496063069 at `5b6c6cb4a`:
+
+| Run | Form | Zone server new / reopened | Result |
+| --- | --- | --- | --- |
+| 46514257968 | trusted (APK source) | 361.2 s / 23.7 s | passed; `client_logout_keys` without `immediate_quit` in both sessions |
+| 46520516395 | zc, mission probe | 202.0 s / 86.6 s | map 915 (`office_30_layout_02_01`) spawn to ready 70.7 s, request to arrival 136.2 s, 1 arrival, 1 return, exit code 0 |
+| 46527426686 | zc, base probe | 201.3 s / 86.3 s | `/sgcreate`, `/enterbase`: base spawn to ready 70.0 s, request to arrival 147.1 s, `bases` started 1 arrivals 1, returns 1 through `/exitbase` |
+
+No job log of the three holds `ARMPORT_QUIT_V1`, `ARMPORT_WINDOWS_V1` or a page
+fault: the client did not take the immediate branch, so the fault was not
+reproduced and the guard did not run. The account probe was not rerun (last:
+46375385450 for 0.13.94).
+
+Not shown: the Android Commands tab (the page, the name dialog, four tab labels
+on the 300 dp panel, the Android keyboard); the guard on a real early leave and
+the reason for the early leave in 46487856366; everything listed as not shown
+for 0.13.94's bases.
+
+APK 46526799532 at `5b6c6cb4a`: 93,979,138 bytes, sha256
+`0c4f912ee7cf6aece8adfc95c070177fb7802a80138cf4ff4c0dcc54c16e5cc2`, signer
+unchanged, downloaded and hashed; 53 guest files equal the commit; 12 of 105
+entries differ from 0.13.94; `classes.dex` (701,356 bytes) holds
+`ClientCommands`, `/sgcreate`, `/enterbase`, `/exitbase`,
+`game_command_submitted`; `armport-client.zip` holds `CityOfHeroes.exe`
+(22,689,792 bytes) with both new format strings (0.13.94's has neither). Sheet:
+`THOR-TEST-0.13.95.md`.
+
 ## 0.13.94 (109): a launcher login, quick login, a deleted hero, supergroup bases
 
 Owner, 2026-11-29 (after a planning question on what is left): "look into 4 and
