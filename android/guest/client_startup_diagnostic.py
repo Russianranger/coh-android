@@ -815,6 +815,10 @@ def current_client_title(title, launch):
     # window for gone and ended the session two seconds after the hero arrived. A name
     # part still begins with a letter, digit or underscore (no "..", no drive, no leading
     # slash) and holds no backslash or control character.
+    # 0.13.95: in a supergroup base the map has no file; its server names it by its owner
+    # (raidmapserver.c SGBaseSetInfoString).
+    if re.fullmatch(r"City of Heroes : supergroupid=[1-9][0-9]{0,8},userid=0  PID: " + pid, title) is not None:
+        return True
     return re.fullmatch(r"City of Heroes : (?:" + MAP_TITLE_PART + r"/)+" + MAP_TITLE_PART
                         + r"\.[Tt][Xx][Tt]  PID: " + pid, title) is not None
 

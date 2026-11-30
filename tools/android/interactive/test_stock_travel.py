@@ -1015,6 +1015,109 @@ class MissionMapTests(unittest.TestCase):
         self.assertNotIn('mission_map', event)
         self.assertEqual(value.missions['returns'], 1)
 
+    # ---- 0.13.95, test option: a supergroup's base, started like a mission map ------------------
+
+    BASE_NAME, BASE_INFO = 'Base(supergroupid=12,userid=0)', 'B:12:0'
+
+    def base_instance(self, *, bases=True, missions=False):
+        value = self.mission_instance(enabled=missions)
+        value.base_maps = bases
+        value.missions['bases'] = {'requested': bases, 'started': 0, 'arrivals': 0}
+        return value
+
+    def test_a_base_request_is_named_by_its_supergroup(self):
+        self.assertEqual(zoning.base_supergroup(self.BASE_NAME, self.BASE_INFO), 12)
+        for name, info in ((self.BASE_NAME, 'B:13:0'), (self.BASE_NAME, ''), (self.BASE_NAME, '1:2:3:x'),
+                           ('Base(supergroupid=0,userid=7)', 'B:0:7'), ('Base(supergroupid=12,userid=7)', 'B:12:7'),
+                           ('Raid(3 vs 4)', 'R:3:4:1:2:0'), (MISSION_FILE, self.BASE_INFO), (None, self.BASE_INFO),
+                           (self.BASE_NAME, None), ('Base(supergroupid=12,userid=0) ', self.BASE_INFO)):
+            with self.subTest(name=str(name), info=str(info)):
+                self.assertIsNone(zoning.base_supergroup(name, info))
+
+    def test_a_base_needs_its_own_option_and_a_mission_door_its_own(self):
+        base = mission_record(700, 9, 1, name=self.BASE_NAME, info=self.BASE_INFO)
+        # Neither option: no hook, as before 0.13.84.
+        value = self.base_instance(bases=False)
+        value.external_maps_options()
+        self.assertEqual(value.zone_policy.decide(base), ('delink', 'not_static'))
+        # Mission maps only: a base is still refused, and says why.
+        value = self.base_instance(bases=False, missions=True)
+        value.external_maps_options()
+        self.assertEqual(value.zone_policy.decide(base), ('delink', 'supergroup_bases_not_enabled'))
+        self.assertEqual(value.zone_policy.decide(mission_record(701, 9, 2))[0], 'start')
+        # Bases only: a mission door is still refused.
+        value = self.base_instance()
+        value.external_maps_options()
+        self.assertEqual(value.zone_policy.decide(mission_record(701, 9, 2)), ('delink', 'mission_maps_not_enabled'))
+        self.assertEqual(value.zone_policy.decide(base)[0], 'start')
+        # The other reasons are a mission's: not in the world, no zone assets, already inside one.
+        value.zone_asset_document = None
+        self.assertEqual(value.zone_policy.decide(base), ('delink', 'zone_assets_not_imported'))
+        value.zone_asset_document = {'files': {}}
+        zoning.register_base(700, 12)
+        value.maps[700] = owned()
+        value.active_map_id = 700
+        self.assertEqual(value.zone_policy.decide(dict(base, map_id=701)), ('delink', 'already_in_a_mission'))
+
+    def test_a_base_request_starts_registers_and_the_hero_goes_in_and_out(self):
+        value = self.base_instance()
+        sup = self.supervisor(value)
+        spawned = []
+        def spawn(map_id, **keywords):
+            self.assertTrue(zoning.supported(map_id) and zoning.mission_map(map_id) and zoning.base_map(map_id))
+            spawned.append(map_id)
+            value.maps[map_id] = owned(ready=False)
+        value._spawn_map = spawn
+        value.live_progress = Mock(return_value=False)
+        sup.poll('\n' + supervisor.ACK + '\n'
+                 + self.publish_mission(sup, 700, 77, 1, name=self.BASE_NAME, info=self.BASE_INFO))
+        value.serve_external_maps(sup)
+        self.assertEqual(spawned, [700])
+        self.assertEqual(zoning.MAPS[700], {'name': 'Supergroup base', 'port': None, 'instance': 0,
+            'world': 'supergroupid=12,userid=0', 'shared_zone_tree': True, 'mission': True, 'base': True,
+            'supergroup_id': 12, 'map_name': self.BASE_NAME})
+        # Its server logs under the name it gives itself (SGBaseSetInfoString), instance 0.
+        prefix = zoning.character.entity_name_prefix().replace('\\', '')
+        log = ('261129 23:12:10 supergroupid=12,userid=0_0:127.0.0.1:127.0.0.1 ' + prefix
+               + ' 12 Connection:ResumeCharacter from 127.0.0.1:50123 AuthName "COHLOCAL"\n')
+        stamp = int(time.mktime(time.strptime('261129 23:12:10', '%y%m%d %H:%M:%S')) * 1000)
+        found = zoning.stock_ready([('logs/dbserver/entity_2026-11-29-23.log', log)], 700, stamp - 5000, stamp + 5000)
+        self.assertEqual((found['map_id'], found['map_instance']), (700, 'supergroupid=12,userid=0_0'))
+        # The DbServer's status row names the container, not a map file.
+        status = zoning.parse_map_status('  700 Base(supergroupid=12,userid=0) NotReady 1 (Not started) Info B:12:0\n', 700)
+        self.assertEqual((status['map_id'], status['ready']), (700, False))
+        with self.assertRaisesRegex(zoning.base.DiagnosticError, 'unreviewed world assets'):
+            zoning.parse_map_status('  700 Base(supergroupid=13,userid=0) NotReady 1 (Not started) Info B:13:0\n', 700)
+        start = value.missions['starts'][0]
+        self.assertEqual((start['map_id'], start['map_name'], start['mission_info'], start['base']),
+                         (700, self.BASE_NAME, self.BASE_INFO, True))
+        self.assertEqual((value.missions['started'], value.missions['bases']['started']), (1, 1))
+        value.live_progress = Mock(return_value=True)
+        value.serve_external_maps(sup)
+        # In: marked as a mission map for the app and the session budget, and as a base for the report.
+        value._activate = Mock(side_effect=lambda map_id: setattr(value, 'active_map_id', map_id))
+        value._stock_arrival(700, {'source': 'zone_console', 'map_id': 700})
+        event = value.zoning_report['events'][-1]
+        self.assertEqual((event['current_map_id'], event['current_map_name'], event['mission_map']),
+                         (700, 'Supergroup base', True))
+        self.assertEqual((value.creation_report['mission_map'], value.creation_report['supergroup_base']), (True, True))
+        self.assertEqual((value.missions['arrivals'], value.missions['bases']['arrivals']), (1, 1))
+        # Out: the marks go with the base.
+        value._stock_arrival(7, {'source': 'zone_console', 'map_id': 7})
+        self.assertNotIn('supergroup_base', value.creation_report)
+        self.assertNotIn('mission_map', value.creation_report)
+        self.assertEqual(value.missions['returns'], 1)
+
+    def test_the_window_title_in_a_base_is_the_owner_s_name_for_it(self):
+        import client_startup_diagnostic as startup
+        launch = {'pid': 412}
+        self.assertTrue(startup.current_client_title('City of Heroes : supergroupid=12,userid=0  PID: 412', launch))
+        for other in ('City of Heroes : supergroupid=12,userid=3  PID: 412',
+                      'City of Heroes : supergroupid=12,userid=0  PID: 413',
+                      'City of Heroes : supergroupid=0,userid=0  PID: 412',
+                      'City of Heroes : 3 vs 4  PID: 412', 'City of Heroes : supergroupid=12,userid=0 PID: 412'):
+            self.assertFalse(startup.current_client_title(other, launch), other)
+
     def test_a_mission_map_that_ended_is_forgotten_and_its_id_can_be_asked_for_again(self):
         value = self.mission_instance()
         value.external_maps_options()

@@ -54,12 +54,23 @@ STOCK_TRAVEL_RESEND_SECONDS = (300, 450)
 MISSION_PROBE_ENV = 'COH_MISSION_PROBE'
 MISSION_PROBE_TASK = 'L1_P_Clockwork_Mission1'
 MISSION = 'mission'
+# 0.13.95, COH_BASE_PROBE=1 (with COH_SUPERGROUP_BASES=1 in the guest): the two trips are a
+# supergroup base. "/sgcreate <name>" makes the hero's own supergroup (cmdchat.c
+# CMD_SUPERGROUP_DEBUG_CREATE: no level or registrar; CI's account has access level 9, as the
+# Thor's), "/enterbase" enters its base (cmdserver.c SCMD_BASE_DEBUGENTER -> SGBaseEnter: the
+# DbServer asks for the base's server exactly as for a base portal), and "/mapmove 1" leaves it
+# for Atlas Park. A new supergroup has no base yet: its server builds the default plot. The
+# base's map id is the DbServer's choice, so its arrival is known like a mission's.
+BASE_PROBE_ENV = 'COH_BASE_PROBE'
+BASE_PROBE_GROUP = 'ArmPortProbe'
 
 
 def travel_trips():
     """(expected map id or MISSION, label, typed command) for each CI trip."""
     if os.environ.get(MISSION_PROBE_ENV) == '1':
         return ((MISSION, 'mission', '/startmission %s *' % MISSION_PROBE_TASK), (1, 'atlas', '/exitmission'))
+    if os.environ.get(BASE_PROBE_ENV) == '1':
+        return ((MISSION, 'base', '/enterbase'), (1, 'atlas', '/mapmove 1'))
     return tuple((map_id, label, '/mapmove %d' % map_id) for map_id, label in STOCK_TRAVEL_MAPS)
 
 
@@ -73,6 +84,11 @@ def trip_arrived(trip, event):
 
 def stock_travel_actions():
     actions = []
+    if os.environ.get(BASE_PROBE_ENV) == '1' and os.environ.get(MISSION_PROBE_ENV) != '1':
+        # The hero's own supergroup first; the game answers in the chat window only.
+        actions += [('key', 0xff0d, 'open_supergroup_chat'),
+                    ('command', '/sgcreate ' + BASE_PROBE_GROUP, 'type_create_supergroup'),
+                    ('key', 0xff0d, 'submit_create_supergroup')]
     for map_id, label, command in travel_trips():
         actions += [('key', 0xff0d, 'open_travel_chat_'+label),
                     ('command', command, 'type_stock_travel_'+label),
@@ -139,7 +155,8 @@ class ReopenInteraction(character.CharacterInteraction):
         self.modal_position = None
 
     def fixture_text(self, connection, value):
-        if value == '/stuck' or value.startswith(('/mapmove ', '/startmission ', '/exitmission')):
+        if value in ('/stuck', '/enterbase') or value.startswith(('/mapmove ', '/startmission ', '/exitmission',
+                                                                  '/sgcreate ')):
             for letter in value: character.key(connection, ord(letter))
         else:
             super().fixture_text(connection, value)

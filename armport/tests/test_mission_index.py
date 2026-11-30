@@ -66,7 +66,8 @@ class MissionIndex(unittest.TestCase):
         self.assertEqual((count, len(set(names))), (123, len(names)))
         source = (ROOT / 'android/guest/local_character_server.py').read_text()
         # One selection for the leaves, the cache identity and the install; nothing else names the lists.
-        self.assertIn("missions = os.environ.get('COH_MISSION_MAPS') == '1'\n"
+        # 0.13.95: a supergroup base's pieces are among these leaves, so its option installs them too.
+        self.assertIn("missions = os.environ.get('COH_MISSION_MAPS') == '1' or os.environ.get('COH_SUPERGROUP_BASES') == '1'\n"
                       "        collision_names, collision_identity, mission_leaves = zone_tree_collision(missions)\n"
                       "        leaves = {name: self.zone_asset_document['files'][name] for name in collision_names}", source)
         self.assertIn("identity = dict(source_identity, map_scope='shared_static_zones_v1', **collision_identity)", source)

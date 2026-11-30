@@ -3319,7 +3319,8 @@ class LocalCharacterServer(login.LocalLoginServer):
                            else self.data_cache.identity)
         shared_selection = source_identity.get('shared_server_data')
         shared_folders = tuple(shared_selection['shared_top_level']) if shared_selection else ()
-        missions = os.environ.get('COH_MISSION_MAPS') == '1'
+        # A supergroup base's pieces are among the mission maps' leaves (0.13.95).
+        missions = os.environ.get('COH_MISSION_MAPS') == '1' or os.environ.get('COH_SUPERGROUP_BASES') == '1'
         collision_names, collision_identity, mission_leaves = zone_tree_collision(missions)
         leaves = {name: self.zone_asset_document['files'][name] for name in collision_names}
         if shared_folders:

@@ -353,7 +353,9 @@ def parse_map_status(text, map_id, *, allow_missing=False):
     require(len(rows) == 1 and int(rows[0][0]) == map_id,
             'Zoning status lacks exact destination container')
     _, name, fields = rows[0]
-    require(name.replace('\\', '/').split('/')[-1].casefold() == MAPS[map_id]['world'].lower() + '.txt',
+    # A base has no map file: its container carries the DbServer's own name for it.
+    expected = (MAPS[map_id]['map_name'] if base_map(map_id) else MAPS[map_id]['world'] + '.txt').casefold()
+    require(name.replace('\\', '/').split('/')[-1].casefold() == expected,
             'Zoning destination uses unreviewed world assets')
     not_ready = re.findall(r'\bNotReady\s+(\S+)', fields)
     require(not not_ready or not_ready == ['1'], 'Unknown zoning map not-ready flag')
@@ -527,6 +529,18 @@ MISSION_MAP_ID_LIMIT = 99999          # the zone servers' console line carries a
 MISSION_TREE_ENV = 'COH_MISSION_MAPS_TREE'
 MISSION_START_LIMIT = 96       # per session
 MISSION_REPORT_ROWS = 16
+# 0.13.95, test option: a supergroup's base. The DbServer asks for it like a mission map
+# (mapxfer.c startInstancedMap): a non-static container named "Base(supergroupid=N,userid=0)" with
+# the info "B:N:0". Its server loads no map file: it builds the base from the database, or a
+# default plot for a new supergroup (groupnetdb.c), under the name "supergroupid=N,userid=0".
+# Its pieces are in the shared zone tree with the mission maps' leaves (256 geometry files: 243
+# in the base data, 7 among the zones' leaves, 6 among the missions'; computed from the source
+# definitions, 2026-11-29). Everything a mission map is to this module a base is too
+# (MAPS[...]['mission']); 'base' marks the differences. Personal bases (userid) are not served.
+BASE_MAPS_ENV = 'COH_SUPERGROUP_BASES'
+BASE_MAPS_POLICY = 'supergroup_base_started_like_a_mission_map_v1'
+BASE_MAP_NAME = re.compile(r'Base\(supergroupid=([1-9][0-9]{0,8}),userid=0\)')
+BASE_MAP_INFO = re.compile(r'B:([1-9][0-9]{0,8}):0')
 
 
 def mission_map_name(value):
@@ -539,6 +553,35 @@ def mission_map_name(value):
 
 def mission_map(map_id):
     return MAPS.get(map_id, {}).get('mission') is True
+
+
+def base_supergroup(map_name, mission_info):
+    """The supergroup whose base a non-static request names, or None when it is not a base's."""
+    if type(map_name) is not str or type(mission_info) is not str:
+        return None
+    name, info = BASE_MAP_NAME.fullmatch(map_name), BASE_MAP_INFO.fullmatch(mission_info)
+    return int(name[1]) if name and info and name[1] == info[1] else None
+
+
+def base_map(map_id):
+    return MAPS.get(map_id, {}).get('base') is True
+
+
+def register_base(map_id, supergroup_id, *, shared_zone_tree=True):
+    """A supergroup base of this session: an instance map like a mission's, without a map file.
+
+    'world' is the name its server logs under and the client's window shows
+    (SGBaseSetInfoString); 'map_name' is the DbServer's name for its container.
+    """
+    require(type(map_id) is int and 0 < map_id <= MISSION_MAP_ID_LIMIT and map_id not in zone_index.ZONES
+            and (map_id not in MAPS or mission_map(map_id))
+            and type(supergroup_id) is int and 0 < supergroup_id < 10 ** 9,
+            'Not a base map this runtime can start')
+    world = 'supergroupid=%d,userid=0' % supergroup_id
+    MAPS[map_id] = {'name': 'Supergroup base', 'port': None, 'instance': 0, 'world': world,
+                    'shared_zone_tree': shared_zone_tree, 'mission': True, 'base': True,
+                    'supergroup_id': supergroup_id, 'map_name': 'Base(' + world + ')'}
+    return MAPS[map_id]
 
 
 def register_mission(map_id, name, *, shared_zone_tree=True):
@@ -886,9 +929,11 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         if self.keep_previous_zone:
             self.stock['capacity'] = zone_travel.MAX_ZONE_SERVERS + 1
         self.mission_maps = os.environ.get(MISSION_MAPS_ENV) == '1'
+        self.base_maps = os.environ.get(BASE_MAPS_ENV) == '1'
         self.missions = self.stock['mission_maps'] = {'format': 1, 'policy': MISSION_MAPS_POLICY,
             'requested': self.mission_maps, 'started': 0, 'starts': [], 'refused': [], 'ended': [],
-            'arrivals': 0, 'returns': 0}
+            'arrivals': 0, 'returns': 0,
+            'bases': {'policy': BASE_MAPS_POLICY, 'requested': self.base_maps, 'started': 0, 'arrivals': 0}}
         self.stock_starts = {}
         self.spare = None
         self.spare_next = self.spare_room_next = 0
@@ -3122,7 +3167,8 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
             return super().external_maps_options()
         self.zone_policy = zone_travel.ZoneTravelPolicy(tree_for=self.zone_tree_for,
             running=self.zone_servers, occupied=self.stock_occupied, admit=self.admit_zone_request,
-            mission=self.admit_mission_request if getattr(self, 'mission_maps', False) else None,
+            mission=self.admit_mission_request if (getattr(self, 'mission_maps', False)
+                                                   or getattr(self, 'base_maps', False)) else None,
             mission_tree=self.mission_tree,
             capacity=zone_travel.MAX_ZONE_SERVERS + (1 if getattr(self, 'keep_previous_zone', False) else 0))
         self.stock['enabled'] = True
@@ -3189,15 +3235,22 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         """None when this non-static request is a mission map that can be started now.
 
         Otherwise the reason: the request is delinked, the game says the map
-        failed and the hero stays where they are. Only a file under
-        maps/missions with mission info is a mission; bases, arenas and other
-        instances are not served.
+        failed and the hero stays where they are. A file under maps/missions
+        with mission info is a mission (COH_MISSION_MAPS); a supergroup's base
+        is admitted the same way under its own option (COH_SUPERGROUP_BASES,
+        0.13.95); arenas, personal bases and other instances are not served.
         """
         reason = None
         name = mission_map_name(record.get('map_name'))
         map_id = record.get('map_id')
-        if name is None:
+        # 0.13.95: a supergroup base is admitted like a mission map, under its own option.
+        base_id = base_supergroup(record.get('map_name'), record.get('mission_info'))
+        if base_id is not None and not getattr(self, 'base_maps', False):
+            reason = 'supergroup_bases_not_enabled'
+        elif base_id is None and name is None:
             reason = 'not_a_mission_map'
+        elif base_id is None and not self.mission_maps:
+            reason = 'mission_maps_not_enabled'
         elif not record.get('mission_info'):
             reason = 'no_mission_info'
         elif (type(map_id) is not int or not 0 < map_id <= MISSION_MAP_ID_LIMIT or map_id in zone_index.ZONES
@@ -3309,13 +3362,18 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         started = self.stock_start_began = time.monotonic()
         if plan.get('mission'):
             # The policy admitted it (admit_mission_request); the name is the DbServer's own.
-            register_mission(map_id, mission_map_name(entry.get('mission_map_name')),
-                             shared_zone_tree=plan['tree'] == zone_travel.MISSION_TREE)
+            base_id = base_supergroup(entry.get('mission_map_name'), entry.get('mission_info'))
+            if base_id is not None:
+                register_base(map_id, base_id, shared_zone_tree=plan['tree'] == zone_travel.MISSION_TREE)
+                self.missions['bases']['started'] += 1
+            else:
+                register_mission(map_id, mission_map_name(entry.get('mission_map_name')),
+                                 shared_zone_tree=plan['tree'] == zone_travel.MISSION_TREE)
             row['mission'] = True
             self.missions['starts'].append({'map_id': map_id, 'cookie': entry['cookie'],
                 'map_name': MAPS[map_id]['map_name'][-160:], 'mission_info': str(entry.get('mission_info'))[:240],
                 'from_map_id': self.active_map_id, 'tree': plan['tree'],
-                'requested_utc_ms': entry.get('seen_utc_ms')})
+                'requested_utc_ms': entry.get('seen_utc_ms'), **({'base': True} if base_id is not None else {})})
             self.missions['started'] += 1
             del self.missions['starts'][:-MISSION_REPORT_ROWS]
         elif plan['tree'] == 'zones':
@@ -3836,9 +3894,13 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         self.stock['arrivals'] += 1
         # The session budget and the app accept a mission map only by this mark.
         self.creation_report.pop('mission_map', None)
+        self.creation_report.pop('supergroup_base', None)
         if mission_map(target):
             self.creation_report['mission_map'] = True
             self.missions['arrivals'] += 1
+            if base_map(target):
+                self.creation_report['supergroup_base'] = True
+                self.missions['bases']['arrivals'] += 1
             for started in reversed(self.missions['starts']):
                 if started['map_id'] == target and 'arrived_utc_ms' not in started:
                     started['arrived_utc_ms'] = now_ms

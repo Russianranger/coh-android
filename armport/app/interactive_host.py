@@ -1424,6 +1424,13 @@ def mission_probe_requested():
     return value == '1'
 
 
+def base_probe_requested():
+    """0.13.95: CI's two trips are a supergroup base, with the guest's base maps on (Atlas tree, as the mission probe)."""
+    value = os.environ.get('COH_BASE_PROBE', '')
+    require(value in ('', '0', '1'), 'COH_BASE_PROBE must be empty, 0 or 1')
+    return value == '1'
+
+
 def single_player_probe_requested():
     """0.13.85: both CI sessions run with the Primalist archetype and "Unlock all content" on."""
     value = os.environ.get('COH_SINGLE_PLAYER_PROBE', '')
@@ -1991,6 +1998,11 @@ def main():
         if mission_probe_requested():
             require(stock_travel_requested(), "The mission probe needs the game's own zone travel")
             command.insert(command.index('/usr/bin/python3'), 'COH_MISSION_MAPS=1')
+            command.insert(command.index('/usr/bin/python3'), 'COH_MISSION_MAPS_TREE=atlas')
+        if base_probe_requested():
+            require(stock_travel_requested() and not mission_probe_requested(),
+                    "The base probe needs the game's own zone travel and cannot run with the mission probe")
+            command.insert(command.index('/usr/bin/python3'), 'COH_SUPERGROUP_BASES=1')
             command.insert(command.index('/usr/bin/python3'), 'COH_MISSION_MAPS_TREE=atlas')
         if single_player_probe_requested():
             for option in single_player_probe_options():

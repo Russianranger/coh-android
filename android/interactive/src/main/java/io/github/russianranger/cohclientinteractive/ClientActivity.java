@@ -41,7 +41,7 @@ public final class ClientActivity extends Activity {
     private Button setup,importAssets,run,createFresh,resumeCreation,switchHero,stop,export,storage,finish,typeText,returnGround,saveLogout,captureContact,openTaskContact,captureAcceptedTask,completeTask,captureCompletedTask;
     private Button enterKey,showFps,fps10,fps30,fps60;
     private TextView recommendedStatus,optionsNotice;
-    private CheckBox quickLogin;private TextView loginStatus;private EditText loginNameField,loginPasswordField;
+    private CheckBox quickLogin,supergroupBases;private TextView loginStatus;private EditText loginNameField,loginPasswordField;
     private CheckBox performanceGraphics,prootFastMode,prestartNextZone,trustedBins,gameplay60,idleResidentMaps,sharedServerData,clientSkipServerFolders,clientFolderIndex,clientAudio,sharedHeap,stockTravel,earlyZone,spareZone,glDirect,prootIoctlFilter,prootSocketFilter,prootCasefold,serverQuickStart,wineserverPathCache,physxCache,serverX87,deferZoneLoads,clientGroupBins,keepPreviousZone,missionMaps,unlockAll,primalist;
     private Spinner gpuProfile,clientArchitecture;
     private CursorOverlay cursor;
@@ -330,6 +330,11 @@ public final class ClientActivity extends Activity {
         primalist.setChecked(ClientRuntime.primalistEnabled(this));
         primalist.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setPrimalistEnabled(this,checked);recommendedChanged();});
         controls.addView(primalist);
+        supergroupBases=new CheckBox(this);supergroupBases.setText("Supergroup bases (test; in the game's chat type /sgcreate and a name, then /enterbase; needs the game's own zone travel and the imported zone assets)");
+        supergroupBases.setTextColor(Color.rgb(221,234,245));supergroupBases.setTextSize(13);
+        supergroupBases.setChecked(ClientRuntime.supergroupBasesEnabled(this));
+        supergroupBases.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setSupergroupBasesEnabled(this,checked);recommendedChanged();});
+        controls.addView(supergroupBases);
         category(controls,"Experimental","Tried and showed no clear benefit on the Thor. Kept for comparison; leave unticked.");
         prestartNextZone=new CheckBox(this);prestartNextZone.setText("Start King's Row in the background (zoning)");
         prestartNextZone.setTextColor(Color.rgb(221,234,245));prestartNextZone.setTextSize(13);
@@ -482,7 +487,7 @@ public final class ClientActivity extends Activity {
     }
     /** The options as a new install has them: ticked, then unticked (ClientRuntime's defaults). */
     private CheckBox[] recommendedTicked(){return new CheckBox[]{performanceGraphics,prootFastMode,sharedServerData,clientSkipServerFolders,clientFolderIndex,clientAudio,stockTravel,earlyZone,trustedBins,gameplay60,prootIoctlFilter,prootSocketFilter,prootCasefold,serverQuickStart,wineserverPathCache,physxCache,spareZone,serverX87,deferZoneLoads};}
-    private CheckBox[] recommendedUnticked(){return new CheckBox[]{prestartNextZone,idleResidentMaps,sharedHeap,glDirect,clientGroupBins,keepPreviousZone,missionMaps,unlockAll,primalist};}
+    private CheckBox[] recommendedUnticked(){return new CheckBox[]{prestartNextZone,idleResidentMaps,sharedHeap,glDirect,clientGroupBins,keepPreviousZone,missionMaps,unlockAll,primalist,supergroupBases};}
     private static String optionName(CheckBox box){String name=String.valueOf(box.getText());int cut=name.indexOf(" (");return cut>0?name.substring(0,cut):name;}
     /** The Optional category (owner, 2026-11-24): the owner's choice either way, so never "off recommended" on the screen. */
     private CheckBox[] optionalOptions(){return new CheckBox[]{keepPreviousZone};}
