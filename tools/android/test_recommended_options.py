@@ -194,8 +194,8 @@ class OptionCategories(unittest.TestCase):
 
     def test_three_tabs_with_the_commands_first(self):
         activity = self.activity
-        self.assertIn('String[] tabNames={"Play","Options","Setup"};', activity)
-        self.assertIn('buildPlayPage(menuPages[0]);buildOptionsPage(menuPages[1]);buildSetupPage(menuPages[2]);', activity)
+        self.assertIn('String[] tabNames={"Play","Options","Setup","Commands"};', activity)
+        self.assertIn('buildPlayPage(menuPages[0]);buildOptionsPage(menuPages[1]);buildSetupPage(menuPages[2]);buildCommandsPage(menuPages[3]);', activity)
         self.assertIn('selectTab(controlsPreferences.getInt(CONTROLS_PREFIX+"tab",0));', activity)
         # What is happening stays above the tabs.
         self.assertLess(activity.index('status=text("Connecting",17,true);controls.addView(status);'),

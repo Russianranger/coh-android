@@ -166,6 +166,19 @@ public class InputHarness {
           pending.start();check(commandKeySent.await(1,java.util.concurrent.TimeUnit.SECONDS));
           ref[0].cancelPendingInput();pending.join(1000);check(!pending.isAlive()&&cancelled[0]);
           ref[0].releaseAllInputs();
+        } else if(mode.equals("game_command_create")) {
+          // 0.13.95, the Commands tab: one chat line, typed like the logout command.
+          ref[0].sendGameCommand("/sgcreate Thor 1-A",ref[0].inputEpoch());
+        } else if(mode.equals("game_command_base")) {
+          ref[0].sendGameCommand("/enterbase",ref[0].inputEpoch());ref[0].sendGameCommand("/exitbase",ref[0].inputEpoch());
+        } else if(mode.equals("game_command_refused")) {
+          for(String line:new String[]{null,"","/quit","/sgcreate","/sgcreate ","/sgcreate ab","/sgcreate  abc","/sgcreate abc ","/sgcreate a  bc",
+              "/sgcreate Thor;quit","/sgcreate Thor/x","/sgcreate \"Thor\"","/sgcreate 0123456789012345678901234567890123","/enterbase now",
+              "/exitbase 1","/ENTERBASE","enterbase","/mapmove 1","/sgcreate Thor\n/quit"}){
+            boolean refused=false;
+            try{ref[0].sendGameCommand(line,ref[0].inputEpoch());}catch(IOException expected){refused=expected.getMessage().equals("Game command is unavailable");}
+            check(refused);
+          }
         } else if(mode.equals("save_logout")) {
           long before=System.nanoTime();ref[0].sendSaveLogout(ref[0].inputEpoch());
           check(System.nanoTime()-before>=3_000_000_000L);
@@ -336,6 +349,22 @@ class InputTests(unittest.TestCase):
         keys = [0xff0d] + list(map(ord, '/quittologin')) + [0xff0d]
         self.assertEqual([struct.pack('>BBHI', 4, down, 0, key) for key in keys for down in (1, 0)],
                          messages[1:-1])
+
+    def chat_command_keys(self, *lines):
+        return [struct.pack('>BBHI', 4, down, 0, key) for line in lines
+                for key in [0xff0d] + list(map(ord, line)) + [0xff0d] for down in (1, 0)]
+
+    def test_commands_tab_create_supergroup_types_the_command_with_the_name_between_two_enters(self):
+        # 0.13.95 (owner, 2026-11-30): Enter, "/sgcreate <name>", Enter; capitals, a digit, a space and a hyphen as typed.
+        self.assertEqual(self.chat_command_keys('/sgcreate Thor 1-A'),
+                         self.messages(self.run_harness('game_command_create'))[1:-1])
+
+    def test_commands_tab_enter_base_and_exit_base_type_their_fixed_commands(self):
+        self.assertEqual(self.chat_command_keys('/enterbase', '/exitbase'),
+                         self.messages(self.run_harness('game_command_base'))[1:-1])
+
+    def test_commands_tab_transport_refuses_every_other_line_and_types_nothing(self):
+        self.assertEqual([], self.messages(self.run_harness('game_command_refused'))[1:-1])
 
     def test_sidebar_enter_sends_one_settled_pair_without_chat_or_text(self):
         self.assertEqual([struct.pack('>BBHI',4,down,0,0xff0d) for down in (1,0)],

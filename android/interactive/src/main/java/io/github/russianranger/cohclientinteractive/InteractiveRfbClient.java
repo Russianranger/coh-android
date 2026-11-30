@@ -318,6 +318,28 @@ public final class InteractiveRfbClient implements Closeable {
         sendChatCommand(command, expectedEpoch);
     }
 
+    /**
+     * Commands tab (0.13.95): /enterbase, /exitbase, or /sgcreate with a name of 3 to 32 letters,
+     * digits, single spaces and hyphens. ClientCommands makes these lines; this transport also has
+     * standalone users, so it repeats the rule instead of trusting its caller.
+     */
+    public synchronized void sendGameCommand(String line, long expectedEpoch) throws IOException {
+        if (!gameCommandAllowed(line)) throw new IOException("Game command is unavailable");
+        sendChatCommand(line, expectedEpoch);
+    }
+    static boolean gameCommandAllowed(String line) {
+        if ("/enterbase".equals(line) || "/exitbase".equals(line)) return true;
+        if (line == null || !line.startsWith("/sgcreate ")) return false;
+        String name = line.substring("/sgcreate ".length());
+        if (name.length() < 3 || name.length() > 32 || name.charAt(0) == ' '
+                || name.charAt(name.length() - 1) == ' ' || name.contains("  ")) return false;
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (!(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == ' ' || c == '-')) return false;
+        }
+        return true;
+    }
+
     /** Only the two prepared Atlas instance IDs are eligible. */
     public synchronized void sendMapMove(int mapId,long expectedEpoch) throws IOException {
         if(mapId!=1&&mapId!=101)throw new IOException("Zoning destination is unavailable");

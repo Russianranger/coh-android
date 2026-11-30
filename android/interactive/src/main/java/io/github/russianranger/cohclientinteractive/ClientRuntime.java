@@ -1735,6 +1735,44 @@ public final class ClientRuntime {
         notifyInputState();
         return true;
     }
+    /** Whether this launch started with "Supergroup bases" in force (it needs the game's own zone travel). */
+    public boolean supergroupBasesActive() { return supergroupBasesRequested && stockTravelRequested; }
+    /**
+     * 0.13.95 (owner, 2026-11-30), the Commands tab: one chat command typed for the player, on the
+     * route and under the gate of the FPS buttons (a hero in the world, nothing else being typed).
+     * /enterbase is refused without the "Supergroup bases" option of this launch, because the guest
+     * would refuse the base's map and the hero would wait at a loading screen for nothing.
+     */
+    public synchronized boolean canSendGameCommand(ClientCommands.Command command) {
+        return command != null && canSendPerformanceCommand()
+                && ClientCommands.unavailable(command, supergroupBasesActive()) == null;
+    }
+    public synchronized boolean requestGameCommand(ClientCommands.Command command, String name) {
+        final String line = ClientCommands.line(command, name);
+        if (line == null || !canSendGameCommand(command)) return false;
+        final String selectedSession = session;
+        final long selectedPid = observedClientPid;
+        final long token = ++performanceCommandGeneration;
+        performanceCommandPending = true;
+        boolean queued = queueInput(selectedSession, (active, epoch) -> {
+            synchronized (ClientRuntime.this) {
+                if (token != performanceCommandGeneration || !performanceCommandPending || !selectedSession.equals(session)
+                        || observedClientPid != selectedPid || !performanceCommandInputAllowed())
+                    throw new InteractiveRfbClient.InputCancelledException();
+            }
+            recordLifecycle("game_command_dispatch name=" + command.safeName + " characters=" + line.length()
+                    + " dispatch_utc_ms=" + System.currentTimeMillis());
+            active.sendGameCommand(line, epoch);
+            recordLifecycle("game_command_submitted name=" + command.safeName
+                    + " submitted_utc_ms=" + System.currentTimeMillis() + " native_effect_verified=false");
+            String[] sent = ClientCommands.sent(command, name);
+            stage(sent[0], sent[1]);
+        }, true, token);
+        if (!queued) { performanceCommandPending = false; return false; }
+        recordLifecycle("game_command_queued name=" + command.safeName);
+        notifyInputState();
+        return true;
+    }
     private boolean zoningEnabled() {
         return reopen && manifest!=null && Boolean.TRUE.equals(manifest.opt("character_zoning_enabled"))
                 && !Boolean.TRUE.equals(manifest.opt("startup_only_reopen"));

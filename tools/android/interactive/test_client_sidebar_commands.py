@@ -16,6 +16,7 @@ from test_storage_ui import production_method
 
 HOST = r'''
 import java.util.*;
+import io.github.russianranger.cohclientinteractive.ClientCommands;
 import io.github.russianranger.cohclientinteractive.ClientInput;
 import io.github.russianranger.cohclientinteractive.ControllerBridge;
 import io.github.russianranger.cohclientinteractive.ControllerInput;
@@ -81,6 +82,13 @@ class ClientService {
     boolean requestPerformanceCommand(ClientInput.PerformanceCommand command){
         if(!canSendPerformanceCommand()||reject)return false;commands.add(command);pending=true;return true;
     }
+    // 0.13.95, the Commands tab: the runtime's gate (the FPS buttons' gate; Enter base needs the launch's option).
+    boolean bases=true;List<String> gameCommands=new ArrayList<>();
+    boolean canSendGameCommand(ClientCommands.Command command){return canSendPerformanceCommand()&&ClientCommands.unavailable(command,bases)==null;}
+    boolean requestGameCommand(ClientCommands.Command command,String name){
+        String line=ClientCommands.line(command,name);
+        if(line==null||!canSendGameCommand(command)||reject)return false;gameCommands.add(line);pending=true;return true;
+    }
     boolean requestEnter(){if(pending||enterReject)return false;++enterRequests;return true;}
     boolean sendKey(String session,int key,boolean down){
         if(pending)return false;keys.add(key+":"+down);if(down)held.add(key);else held.remove(key);return true;
@@ -103,6 +111,8 @@ class HostActivity extends BaseActivity {
     ClientService service=new ClientService();ClientService.State state=new ClientService.State();
     Surface display=new Surface(this);
     Button enterKey,showFps,fps10,fps30,fps60,typeText;
+    Button createSupergroup,enterBase,exitBase;int nameRequests;
+    void showSupergroupName(){++nameRequests;}void refreshCommandsNote(){}
     Button captureContact=new Button("",()->{}),openTaskContact=new Button("",()->{}),captureAcceptedTask=new Button("",()->{});
     Button completeTask=new Button("",()->{}),captureCompletedTask=new Button("",()->{}),saveLogout=new Button("",()->{});
     boolean inputActive=true,textDialogVisible,movementSuppressed,deadlineMovementSuppressed,orderedInputRelease;
@@ -123,6 +133,8 @@ class HostActivity extends BaseActivity {
     void refresh(){refreshDeadlineControls();}
     void command(ClientInput.PerformanceCommand value){sendPerformanceCommand(value);}
     void enter(){sendEnter();}
+    void gameCommand(ClientCommands.Command value,String name){sendGameCommand(value,name);}
+    boolean commandButtons(boolean create,boolean enter,boolean exit){return createSupergroup.enabled==create&&enterBase.enabled==enter&&exitBase.enabled==exit;}
     void holdKey(){heldKeys.press(21,'w',this::sendOwnedKey);}
     void key(int code,int action,int repeat){dispatchKeyEvent(new KeyEvent(code,action,repeat,InputDevice.SOURCE_GAMEPAD,0));}
 }
@@ -214,6 +226,40 @@ public class SidebarHost {
             ui.dispatchKeyEvent(new KeyEvent(KeyEvent.KEYCODE_ENTER,1,0,0x101,0));
             need(ui.service.keys.equals(Arrays.asList("65293:true","65293:false")));
             need(ui.service.enterRequests==0);break;
+        case "commands":
+            // 0.13.95 (owner, 2026-11-30): the Commands tab's three buttons.
+            need(ui.createSupergroup.label.equals("Create supergroup…")&&ui.enterBase.label.equals("Enter base")&&ui.exitBase.label.equals("Exit base"));
+            need(ui.commandButtons(true,true,true));
+            ui.enterBase.tap();need(ui.service.gameCommands.equals(Arrays.asList("/enterbase")));
+            // While a command is being typed, nothing else can be asked for.
+            ui.refresh();need(ui.commandButtons(false,false,false));
+            ui.exitBase.tap();ui.gameCommand(ClientCommands.Command.EXIT_BASE,null);need(ui.service.gameCommands.size()==1);
+            ui.service.pending=false;ui.refresh();ui.exitBase.tap();
+            need(ui.service.gameCommands.equals(Arrays.asList("/enterbase","/exitbase")));
+            // Create supergroup asks for the name first; the name dialog then sends the line.
+            ui.service.pending=false;ui.refresh();ui.createSupergroup.tap();
+            need(ui.nameRequests==1&&ui.service.gameCommands.size()==2);
+            ui.gameCommand(ClientCommands.Command.CREATE_SUPERGROUP,"Thor Testers");
+            need(ui.service.gameCommands.get(2).equals("/sgcreate Thor Testers"));
+            ui.service.pending=false;ui.refresh();
+            ui.gameCommand(ClientCommands.Command.CREATE_SUPERGROUP,"x");ui.gameCommand(ClientCommands.Command.CREATE_SUPERGROUP,null);
+            ui.gameCommand(ClientCommands.Command.ENTER_BASE,"a name");ui.gameCommand(null,null);
+            need(ui.service.gameCommands.size()==3&&!ui.service.pending);
+            // A launch without "Supergroup bases": Enter base is off, the other two stay.
+            ui.service.bases=false;ui.refresh();need(ui.commandButtons(true,false,true));
+            ui.enterBase.tap();ui.gameCommand(ClientCommands.Command.ENTER_BASE,null);need(ui.service.gameCommands.size()==3);
+            ui.service.bases=true;ui.refresh();need(ui.commandButtons(true,true,true));
+            // The FPS buttons' gates: not at the login screen, not after the save, not behind a dialog, not without focus.
+            ui.state.sessionPhase="login";ui.refresh();need(ui.commandButtons(false,false,false));
+            ui.gameCommand(ClientCommands.Command.EXIT_BASE,null);need(ui.service.gameCommands.size()==3);
+            ui.state.sessionPhase="grounded";ui.refresh();need(ui.commandButtons(true,true,true));
+            ui.state.characterSaved=true;ui.refresh();need(ui.commandButtons(false,false,false));
+            ui.state.characterSaved=false;ui.textDialogVisible=true;ui.refresh();need(ui.commandButtons(false,false,false));
+            ui.gameCommand(ClientCommands.Command.EXIT_BASE,null);need(ui.service.gameCommands.size()==3);
+            ui.textDialogVisible=false;ui.refresh();need(ui.commandButtons(true,true,true));
+            ui.service.allow=false;ui.refresh();need(ui.commandButtons(false,false,false));
+            ui.service.allow=true;ui.service.reject=true;ui.refresh();ui.exitBase.tap();need(ui.service.gameCommands.size()==3);
+            noCommands(ui);break;
         case "allowlist":
             need(ClientInput.PerformanceCommand.values().length==4);
             need(ClientInput.PerformanceCommand.SHOW_FPS.safeName.equals("show_fps"));
@@ -237,6 +283,7 @@ class SidebarCommandTests(unittest.TestCase):
             'private boolean commandInputBusy(', 'private boolean gameInputOpen(',
             'private boolean ownedInputOpen(', 'private boolean canSendPerformanceCommand(',
             'private void refreshPerformanceControls(', 'private void sendPerformanceCommand(',
+            'private void refreshCommandControls(', 'private void sendGameCommand(',
             'private void sendEnter(', 'private boolean canWalk(', 'private boolean movementWindowOpen(',
             'private void refreshDeadlineControls(', 'private void refreshMovementControls(',
             'private void pressKey(', 'private void releaseKey(', 'private boolean sendOwnedKey(',
@@ -251,13 +298,16 @@ class SidebarCommandTests(unittest.TestCase):
         end = text.index('        saveLogout=button("Save character / log out"', start)
         fps = text.index('        showFps=button("Show FPS"')
         fps_end = text.index('\n    }\n', fps)
+        # 0.13.95: the Commands tab's three buttons (the line under them needs Android views and is left out).
+        commands = text.index('        createSupergroup=button("Create supergroup…"')
+        commands_end = text.index('        commandsNote=text(', commands)
         cls.directory = tempfile.TemporaryDirectory(prefix='coh-sidebar-ui-')
         cls.path = Path(cls.directory.name)
         host = cls.path/'SidebarHost.java'
         host.write_text(HOST.replace('PRODUCTION_METHODS', '\n'.join(methods))
-            .replace('BUILD_CONTROLS', text[start:end] + text[fps:fps_end]))
+            .replace('BUILD_CONTROLS', text[start:end] + text[fps:fps_end] + text[commands:commands_end]))
         subprocess.run(['java', '-m', 'jdk.compiler/com.sun.tools.javac.Main', '--release', '8',
-            '-d', str(cls.path), str(JAVA/'ClientInput.java'), str(JAVA/'ControllerInput.java'),
+            '-d', str(cls.path), str(JAVA/'ClientInput.java'), str(JAVA/'ClientCommands.java'), str(JAVA/'ControllerInput.java'),
             str(JAVA/'ControllerBridge.java'), str(host)],
             check=True, capture_output=True, text=True)
 
@@ -282,6 +332,7 @@ class SidebarCommandTests(unittest.TestCase):
     def test_click_shoulders_escape_jump_and_text_controller_mappings_are_preserved(self): self.scenario('other_controls')
     def test_hardware_keyboard_enter_preserves_ordinary_key_ownership(self): self.scenario('keyboard_enter')
     def test_enum_allowlist_and_start_latch_reject_replayed_edges(self): self.scenario('allowlist')
+    def test_the_commands_tab_buttons_type_only_their_own_lines_under_the_fps_buttons_gate(self): self.scenario('commands')
 
 
 if __name__ == '__main__':

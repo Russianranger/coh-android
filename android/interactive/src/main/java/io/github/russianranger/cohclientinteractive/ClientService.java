@@ -160,6 +160,17 @@ public final class ClientService extends Service {
         ClientRuntime active=runtime;
         return command!=null&&canSendPerformanceCommand()&&active!=null&&active.requestPerformanceCommand(command);
     }
+    /** Commands tab (0.13.95). */
+    public boolean canSendGameCommand(ClientCommands.Command command){
+        ClientRuntime active=runtime;
+        return command!=null&&busy&&uiVisible&&inputReady&&!stopping&&!finishing&&!blocked&&active!=null
+                &&active.canSendGameCommand(command);
+    }
+    public boolean requestGameCommand(ClientCommands.Command command,String name){
+        ClientRuntime active=runtime;
+        return canSendGameCommand(command)&&active!=null&&active.requestGameCommand(command,name);
+    }
+    public boolean supergroupBasesActive(){ClientRuntime active=runtime;return active!=null&&active.supergroupBasesActive();}
     public String zoningStatus(){ClientRuntime active=runtime;return active==null?"Start Play to begin in your saved zone.":active.zoningStatus();}
     public int zoningCurrentMap(){ClientRuntime active=runtime;return active==null?0:active.zoningCurrentMap();}
     public boolean canPrepareZoning(){ClientRuntime active=runtime;return busy&&uiVisible&&inputReady&&!stopping&&!finishing&&!blocked&&active!=null&&active.canPrepareZoning();}

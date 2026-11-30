@@ -38,6 +38,7 @@ public final class ClientActivity extends Activity {
     private TextView status,detail,counter,logs,profileStatus;
     private Button travelZone, recoverReports;
     private TextView zoningStatus;
+    private Button createSupergroup,enterBase,exitBase;private TextView commandsNote;
     private Button setup,importAssets,run,createFresh,resumeCreation,switchHero,stop,export,storage,finish,typeText,returnGround,saveLogout,captureContact,openTaskContact,captureAcceptedTask,completeTask,captureCompletedTask;
     private Button enterKey,showFps,fps10,fps30,fps60;
     private TextView recommendedStatus,optionsNotice;
@@ -131,18 +132,22 @@ public final class ClientActivity extends Activity {
         controls.addView(text("Persistent local server · v"+version,12,false));
         // 0.13.83 (owner, 2026-11-24): what is happening stays above three tabs. Play holds the commands used in
         // every session, Options the launch options in four categories, Setup everything done once or rarely.
+        // 0.13.95 (owner, 2026-11-30): a fourth tab, Commands, for buttons that type a chat command into the game.
         status=text("Connecting",17,true);controls.addView(status);
         detail=text("Connecting to the private runtime service…",13,false);controls.addView(detail);
         counter=text("Waiting for the client",12,false);controls.addView(counter);
         optionsNotice=text("",12,true);optionsNotice.setVisibility(View.GONE);controls.addView(optionsNotice);
         LinearLayout tabRow=new LinearLayout(this);controls.addView(tabRow);
-        String[] tabNames={"Play","Options","Setup"};menuTabs=new Button[tabNames.length];menuPages=new LinearLayout[tabNames.length];
+        String[] tabNames={"Play","Options","Setup","Commands"};menuTabs=new Button[tabNames.length];menuPages=new LinearLayout[tabNames.length];
         for(int i=0;i<tabNames.length;i++){final int index=i;
             menuTabs[i]=button(tabNames[i],()->selectTab(index));tabRow.addView(menuTabs[i],new LinearLayout.LayoutParams(0,-2,1));
+            // Four tabs share the 300 dp panel: one line each, with the side padding of a narrow button.
+            menuTabs[i].setSingleLine(true);menuTabs[i].setMinWidth(0);menuTabs[i].setMinimumWidth(0);menuTabs[i].setTextSize(12);
+            menuTabs[i].setPadding(dp(4),menuTabs[i].getPaddingTop(),dp(4),menuTabs[i].getPaddingBottom());
             menuPages[i]=new LinearLayout(this);menuPages[i].setOrientation(LinearLayout.VERTICAL);controls.addView(menuPages[i]);
         }
         menuScroll=scroll;
-        buildPlayPage(menuPages[0]);buildOptionsPage(menuPages[1]);buildSetupPage(menuPages[2]);
+        buildPlayPage(menuPages[0]);buildOptionsPage(menuPages[1]);buildSetupPage(menuPages[2]);buildCommandsPage(menuPages[3]);
         selectTab(controlsPreferences.getInt(CONTROLS_PREFIX+"tab",0));
         display.setInputListener(new ClientSurface.InputListener(){
             @Override public void onPointer(String session,int x,int y,int buttons){if(service!=null)service.sendPointer(session,x,y,buttons);}
@@ -174,6 +179,17 @@ public final class ClientActivity extends Activity {
         returnGround=button("Return to safe ground (optional)",()->{releaseControls();if(service!=null)service.requestReturnToSafeGround();});controls.addView(returnGround);
         stop=button("Abort operation",()->{movementSuppressed=true;releaseControls();refreshMovementControls();if(service!=null)startService(new Intent(this,ClientService.class).setAction(ClientService.STOP));});controls.addView(stop);
         controls.addView(text("When ready to save, release controls, tap Save character / log out, wait until the status says Saved, then tap Finish. Show FPS and the FPS caps are on the Options tab. Reports / export makes the ZIP of a session.",12,false));
+    }
+    /** 0.13.95 (owner, 2026-11-30): buttons that type a chat command into the game, as Save character /
+     *  log out does, so the game's chat is needed less. Every text-based command goes on this tab. */
+    private void buildCommandsPage(LinearLayout controls){
+        controls.addView(text("A button here types a chat command into the game for you. They work while your hero is in the game; typing takes a few seconds, and the game shows its answer in its own chat window.",12,false));
+        controls.addView(text("Supergroup base",15,true));
+        createSupergroup=button("Create supergroup…",this::showSupergroupName);controls.addView(createSupergroup);
+        enterBase=button("Enter base",()->sendGameCommand(ClientCommands.Command.ENTER_BASE,null));controls.addView(enterBase);
+        exitBase=button("Exit base",()->sendGameCommand(ClientCommands.Command.EXIT_BASE,null));controls.addView(exitBase);
+        commandsNote=text("",12,true);commandsNote.setVisibility(View.GONE);controls.addView(commandsNote);
+        controls.addView(text("Create supergroup asks for a name first ("+ClientCommands.NAME_MIN+" to "+ClientCommands.NAME_MAX+" letters, digits, spaces and hyphens) and types /sgcreate with it. A hero can be in one supergroup. Enter base types /enterbase and Exit base types /exitbase; Exit base also leaves a mission.",12,false));
     }
     /** 0.13.86 (owner, 2026-11-25): Show FPS and the frame caps sit at the top of the Options tab. */
     private void addFpsControls(LinearLayout controls){
@@ -330,7 +346,7 @@ public final class ClientActivity extends Activity {
         primalist.setChecked(ClientRuntime.primalistEnabled(this));
         primalist.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setPrimalistEnabled(this,checked);recommendedChanged();});
         controls.addView(primalist);
-        supergroupBases=new CheckBox(this);supergroupBases.setText("Supergroup bases (test; in the game's chat type /sgcreate and a name, then /enterbase; needs the game's own zone travel and the imported zone assets)");
+        supergroupBases=new CheckBox(this);supergroupBases.setText("Supergroup bases (test; create a supergroup and enter its base from the Commands tab; needs the game's own zone travel and the imported zone assets)");
         supergroupBases.setTextColor(Color.rgb(221,234,245));supergroupBases.setTextSize(13);
         supergroupBases.setChecked(ClientRuntime.supergroupBasesEnabled(this));
         supergroupBases.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setSupergroupBasesEnabled(this,checked);recommendedChanged();});
@@ -560,6 +576,60 @@ public final class ClientActivity extends Activity {
         if(fps30!=null)fps30.setEnabled(available);
         if(fps60!=null)fps60.setEnabled(available);
         if(enterKey!=null)enterKey.setEnabled(ownedInputOpen());
+        refreshCommandControls(available);
+    }
+    /** Commands tab: the buttons follow the FPS buttons' gate; Enter base also needs this launch's "Supergroup bases". */
+    private void refreshCommandControls(boolean available){
+        if(createSupergroup==null)return;
+        createSupergroup.setEnabled(available&&service.canSendGameCommand(ClientCommands.Command.CREATE_SUPERGROUP));
+        enterBase.setEnabled(available&&service.canSendGameCommand(ClientCommands.Command.ENTER_BASE));
+        exitBase.setEnabled(available&&service.canSendGameCommand(ClientCommands.Command.EXIT_BASE));
+        refreshCommandsNote();
+    }
+    /** The line under the buttons: why Enter base is off, before Play (the options as ticked) and during it (the launch's). */
+    private void refreshCommandsNote(){
+        boolean bases=gameSessionRunning()&&service!=null?service.supergroupBasesActive():supergroupBases!=null&&supergroupBases.isChecked()&&stockTravel!=null&&stockTravel.isChecked();
+        String reason=ClientCommands.unavailable(ClientCommands.Command.ENTER_BASE,bases);
+        if(reason!=null&&gameSessionRunning())reason+=" This launch started without it.";
+        setTextIfChanged(commandsNote,reason==null?"":reason);commandsNote.setVisibility(reason==null?View.GONE:View.VISIBLE);
+    }
+    private void sendGameCommand(ClientCommands.Command command,String name){
+        if(command==null||!canSendPerformanceCommand()||!service.canSendGameCommand(command))return;
+        releaseControls(true);
+        if(!service.requestGameCommand(command,name))
+            Toast.makeText(this,"The command was not sent. Wait until your hero is in the game, then retry.",Toast.LENGTH_SHORT).show();
+        refreshMovementControls();refreshDeadlineControls();
+    }
+    /** Create supergroup: the name is asked for here, checked, and typed as "/sgcreate <name>" once the dialog is gone. */
+    private void showSupergroupName(){
+        if(!canSendPerformanceCommand()||!service.canSendGameCommand(ClientCommands.Command.CREATE_SUPERGROUP)||textDialogVisible)return;
+        final String targetSession=shownSession;
+        textDialogVisible=true;releaseControls();refreshMovementControls();
+        try {
+        EditText field=new EditText(this);field.setSingleLine(true);field.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS|InputType.TYPE_TEXT_FLAG_CAP_WORDS);
+        field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);field.setSaveEnabled(false);
+        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(ClientCommands.NAME_MAX)});field.setHint("Supergroup name");
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Create supergroup")
+                .setMessage("Name the supergroup: "+ClientCommands.NAME_MIN+" to "+ClientCommands.NAME_MAX+" letters, digits, spaces and hyphens. Create types /sgcreate and this name into the game.")
+                .setView(field).setNegativeButton("Cancel",null).setPositiveButton("Create",(d,w)->{
+                    String value=field.getText().toString().trim();
+                    String problem=ClientCommands.supergroupNameProblem(value);
+                    if(problem!=null){Toast.makeText(this,problem,Toast.LENGTH_LONG).show();return;}
+                    if(!inputActive||service==null||!targetSession.equals(shownSession))return;
+                    releaseControls(true);
+                    if(!service.requestGameCommand(ClientCommands.Command.CREATE_SUPERGROUP,value))
+                        Toast.makeText(this,"The command was not sent. Wait until your hero is in the game, then retry.",Toast.LENGTH_SHORT).show();
+                }).create();
+        activeTextDialog=dialog;
+        dialog.setOnDismissListener(d->{textDialogVisible=false;activeTextDialog=null;refreshMovementControls();refreshDeadlineControls();});dialog.show();
+        field.requestFocus();if(dialog.getWindow()!=null)dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        } catch(RuntimeException failure){
+            textDialogVisible=false;
+            if(activeTextDialog!=null){activeTextDialog.dismiss();activeTextDialog=null;}
+            releaseControls(true);
+            refreshMovementControls();
+            Toast.makeText(this,"Could not open the name entry. Return to the game and retry.",Toast.LENGTH_SHORT).show();
+        }
     }
     private void refreshZoningControls(){
         boolean available=inputActive&&service!=null&&state!=null&&!textDialogVisible&&hasWindowFocus();
