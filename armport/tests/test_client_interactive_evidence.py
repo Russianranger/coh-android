@@ -182,6 +182,11 @@ class InteractiveEvidence(unittest.TestCase):
             # The qualified per-session summary keeps exactly its three keys.
             (evidence / 'latest-report.json').write_text(json.dumps({'failures': [], 'stages': []}))
             self.assertEqual(set(host.guest_failure_summary(evidence)), {'failures', 'failed_stages', 'client_faults'})
+            # 0.13.94: only beside a failure, the titles the client's window had.
+            (evidence / 'latest-report.json').write_text(json.dumps({'failures': ['window gone'], 'stages': [],
+                'observed_windows': [{'title': 'City of Heroes : x  PID: 7'}, 'not a row']}))
+            failed = host.guest_failure_summary(evidence)
+            self.assertEqual((failed['failures'], failed['window_titles']), (['window gone'], ['City of Heroes : x  PID: 7']))
 
     def test_current_helpers_import_from_retained_donor_closure(self):
         tree = ast.parse((ROOT / 'tools/android/interactive/prepare_assets.py').read_text())

@@ -766,9 +766,12 @@ def guest_failure_summary(evidence):
             result['failures'] = [str(item)[:400] for item in report.get('failures', [])[:6]]
             result['failed_stages'] = [item.get('stage') for item in report.get('stages', [])
                                        if item.get('status') == 'failed'][:8]
-            # 0.13.94: what the client's window was called when the guest last looked.
-            result['window_titles'] = [str(row.get('title'))[:160] for row in report.get('observed_windows', [])
-                                       if isinstance(row, dict)][:8]
+            if result['failures']:
+                # 0.13.94: what the client's window was called when the guest last looked. Only
+                # beside a failure: a qualified session's summary stays the three empty lists
+                # (server_pipeline.qualification compares it whole).
+                result['window_titles'] = [str(row.get('title'))[:160] for row in report.get('observed_windows', [])
+                                           if isinstance(row, dict)][:8]
         path = evidence / 'report.zip'
         if path.is_file():
             with zipfile.ZipFile(path) as archive:
