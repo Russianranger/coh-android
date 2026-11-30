@@ -623,6 +623,127 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 0.13.94 (109): a launcher login, quick login, a deleted hero, supergroup bases
+
+Owner, 2026-11-29 (after a planning question on what is left): "look into 4 and
+5 ... add these as additional testing options (for the supergroup base) and test
+if deleting a hero causes issues. I would also like a launcher ability to create
+a login that is not COHLOCAL/offline for the username/password, and ... a quick
+login that will take you straight to the character screen".
+
+**The login is an alias, not a rename.** The client runs with `-db`, so its login
+goes straight to the DbServer, whose fake auth takes any password and makes the
+auth id from the name (`clientcomm.c`: `fake_auth_id`). Every proof in the guest
+names COHLOCAL (log patterns, `authname` queries), and the saved heroes belong to
+that auth id. Client patch `0137-armport-single-player-login.patch`
+(`Game/src/UI/uiLogin.c`) therefore checks at the login screen and then continues
+as COHLOCAL:
+
+- `ARMPORT_LOGIN_NAME` (3 to 14 letters and digits), `ARMPORT_LOGIN_SALT` (32
+  hex), `ARMPORT_LOGIN_KEY` (128 hex): the typed name must equal the name (case
+  ignored) and the typed password's PBKDF2-HMAC-SHA512 key (10,000 rounds, 64
+  bytes, `cryptSHA512*`) must equal the key; otherwise a dialog and no connect.
+  On a match `g_achAccountName` becomes COHLOCAL. The account field starts with
+  the launcher name. Anything malformed counts as no login.
+- `ARMPORT_QUICK_LOGIN=1`: `loginFrame` submits once per process as COHLOCAL
+  (`armportQuickLoginDue`); a failed attempt leaves the ordinary login screen.
+  The first CI run stopped at the one-entry "SELECT A SERVER" list that follows
+  a login (login stage 3; a person clicks the entry), so after a quick login
+  `armportQuickServer` chooses the first server once (`quick login chose the
+  server`).
+- The delete button is off while one saved hero is left (`armportSavedHeroes`
+  counts the slots of `db_info.max_slots` that are not EMPTY).
+- It prints `ArmPort login: launcher login set|malformed|not set|accepted|refused`,
+  `quick login submitted` and `quick login chose the server`.
+
+App: `ClientLogin.java` (rules, `key()` with `Mac` HmacSHA512, the status
+sentences), `ClientRuntime` (`client-login` preferences: name, salt, key; never
+the password; `quick-login`; `COH_LOGIN_NAME/_SALT/_KEY` and `COH_QUICK_LOGIN` on
+the guest's command line), `ClientActivity` (section "Game login" above the
+option categories; quick login is a login setting, not one of the 29 option
+boxes, so "Restore recommended options" leaves it). Guest:
+`armport_interactive.client_login_environment` validates and passes the three
+values to the client, adds salt and key to the redaction list and reports
+`client_login` without them; `client_login_lines` counts the client's lines.
+`client_login_diagnostic.observe_console` announces a login only after
+`client_interaction_ready` (a quick login can precede it; every reader expects
+readiness first).
+
+**A deleted hero.** Before: `observe_chosen_hero`, `session_identity`,
+`verify_current_identity` and `login_evidence` all compare the account's rows
+with the launch's baseline, so a hero deleted in the character list ended the
+session with "preserve all characters". Now
+`LocalCharacterReopenServer.inventory()` calls `accept_deleted_heroes`: a
+baseline hero that is gone is accepted before a hero has entered, never all of
+them, and only with the DbServer's line for that ID and name in its `delete_*`
+log (`handleDeletePlayer`: `account "COHLOCAL" deleted "NAME" (ID)`; waited for
+up to 15 s, the log is buffered). It leaves `baseline`, `hero_baselines` and
+`heroes.order`; `heroes.deleted` names it; event `hero_deleted`. A deleted hero
+that the launch expected stays the session's name until another enters, so the
+entrant is followed as `another_saved_hero`. Nothing is written to the database
+by the guest.
+
+**Supergroup bases (test option).** The DbServer asks for a base like a mission
+map (`mapxfer.c startInstancedMap`): a non-static container
+`Base(supergroupid=N,userid=0)` with the info `B:N:0`. `character_zoning`:
+`base_supergroup`, `register_base` (an instance map without a file: world
+`supergroupid=N,userid=0`, instance 0, `mission` and `base` both true),
+admitted by `admit_mission_request` under `COH_SUPERGROUP_BASES=1`
+(`supergroup_bases_not_enabled` otherwise; a mission door still needs
+`COH_MISSION_MAPS`); `parse_map_status` reads a base's container name;
+`current_client_title` accepts `supergroupid=N,userid=0` and, what the client
+really shows in a base (CI runs 46340903734 and 46350231354 lost the window to the old rule; the second recorded the title), a
+title without a map name: `City of Heroes :   PID: <pid>`. The shared zone tree
+gets the mission leaves with either option: a source closure of
+`object_library/V_COV/Bases` and every group in `defs/v_bases` is 256 geometry
+files, 243 retained, 7 among the zone leaves, 6 among the mission leaves, none
+beyond. No registrar or level is needed on this server: `DefaultAccessLevel 9`
+lets `/sgcreate NAME` (`sgroup_CreateDebug`) and `/enterbase` (`SGBaseEnter`)
+through, and fake auth makes the account a VIP (`AccountCanCreateSG`).
+
+CI. Probes while the code was written used build 46326544279 (`b6c385685`, the
+patch before `armportQuickServer`): account 46336130054 (quick login stopped at
+the server list), 46345102781 (the script's whole-frame OCR missed the heading;
+it now reads region 540,175-760,205 as one line) and 46357337778 (deletion
+followed and the first hero saved; failed only on the missing server line);
+base 46340903734 and 46350231354 (window lost to the title rule), 46353574165
+(passed, leaving with `/mapmove 1`). Final build 46363168601 at `e8b94be5f`:
+
+| Run | Form | Zone server new / reopened | Result |
+| --- | --- | --- | --- |
+| 46375385450 | zc, account probe | 193.0 s / 85.9 s | second-hero: `launcher_login_set` 1, `accepted` 1, `refused` 0; delete-hero: `quick_login_submitted` 1, `quick_login_chose_server` 1, `heroes.deleted` [2 HEROTWO, `was_the_expected_hero`], chosen 1 as `another_saved_hero`, save verified |
+| 46382240407 | trusted (APK source) | 374.7 s / 23.7 s | passed |
+| 46387339886 | zc, mission probe | 207.4 s / 86.4 s | map 915 (`office_30_layout_04_01`) spawn to ready 70.3 s, request to arrival 136.7 s, 1 arrival, 1 return, exit code 0 |
+| 46394106591 (`f0576b03a`) | zc, base probe | 197.6 s / 86.4 s | map 915 `Base(supergroupid=1,userid=0)` `B:1:0`, spawn to ready 69.1 s, request to arrival 142.7 s, `bases` started 1 arrivals 1, returns 1 through `/exitbase`, `ended` [] |
+
+`f0576b03a` changes CI's base script only (`/exitbase`, i.e.
+`SCMD_MISSION_DEBUGEXIT` -> `leaveMission`, in place of `/mapmove 1`); the job
+log does not print typed commands, so `/exitbase` is known from the script at
+that commit and the recorded return. The probe's login is the name COHLOCAL
+with password "offline" and a fixed salt (the CI script types those), so the
+running client's PBKDF2 was matched against Python's; another name and the
+refusal are host tests of the patch's code (`test_single_player_login`, with a
+stand-in SHA-512) and of `ClientLogin` on a desktop JVM
+(`test_client_login_java`). The account run's `guest_failures` summary lists
+creation, reopen and second-hero; the delete-hero session is judged by
+`account_probe_validate`.
+
+Not shown: the Android "Game login" section; a name other than COHLOCAL and a
+refused password on the running client; the base editor, items, the entry
+portal, a second visit to an existing base, prestige against the reward check;
+a session ending inside a base; the base's server after the hero leaves (`ended`
+is empty in both passing base runs: `-idleExitTimeout` is not passed, so it may
+stay until the session ends).
+
+APK 46393050345 at `e8b94be5f`: 93,975,042 bytes, sha256
+`021464f9fe6f64ace74dc4acac778fc856ff5ee49142c9d7ac52e33ef8238cd7`, signer
+unchanged, downloaded and hashed; 53 guest files equal the commit; 18 of 105
+entries differ from 0.13.93; `classes.dex` holds `ClientLogin`, `HmacSHA512`,
+`COH_LOGIN_SALT`, `COH_QUICK_LOGIN`, `COH_SUPERGROUP_BASES`;
+`armport-client.zip` holds `CityOfHeroes.exe` (22,688,256 bytes) with `ArmPort
+login: quick login chose the server`, `launcher login accepted` and the refusal
+text. Sheet: `THOR-TEST-0.13.94.md`.
+
 ## 0.13.93 (108): the mission marker no longer leads into a lobby
 
 Thor test of 0.13.91, second export, 2026-11-28 23:27 CST (owner): "I tried
