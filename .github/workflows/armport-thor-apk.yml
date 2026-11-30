@@ -335,6 +335,9 @@ jobs:
           - A hero can be deleted in the game's character list. The session follows the
             deletion with the database server's own record of it. The last saved hero cannot
             be deleted (its delete button is off).
+          - Supergroup bases, as a test option (Options, Test: "Supergroup bases"). In the
+            game's chat: /sgcreate and a name makes your hero's own supergroup, /enterbase
+            enters its base. The base's server is started like a mission map's.
           From 0.13.93 (from the second Thor test of 0.13.91, 2026-11-28):
           - The mission marker no longer leads into a lobby. On the Thor, in front of an
             Arachnos office lobby on Mercy Island, the compass star for Ralakar's mission
