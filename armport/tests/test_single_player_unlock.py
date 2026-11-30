@@ -24,7 +24,7 @@ class SinglePlayerUnlock(unittest.TestCase):
         self.assertEqual(client, server)
         self.assertEqual([line[6:] for line in client.splitlines() if line.startswith('+++ b/')],
                          [producer.ACCOUNTDATA])
-        self.assertEqual((ROOT / 'armport/patches/series').read_text().split()[-2], CLIENT.name)   # 0137 follows it
+        self.assertEqual((ROOT / 'armport/patches/series').read_text().split()[-3], CLIENT.name)   # 0137 and 0138 follow it
         # Nothing is removed: with both switches unset every function runs its original lines.
         self.assertEqual([line for line in client.splitlines()
                           if line.startswith('-') and not line.startswith('---')], [])

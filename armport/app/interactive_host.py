@@ -1055,6 +1055,7 @@ def client_sound_scripts(text, limit=2):
 
 
 LOGOUT_KEY_MARKER = 'ARMPORT_LOGOUT_KEY_V1'
+IMMEDIATE_QUIT_MARKERS = ('ARMPORT_QUIT_V1 ', 'ARMPORT_WINDOWS_V1 ')
 
 
 def client_logout_keys(text, limit=2):
@@ -1063,7 +1064,13 @@ def client_logout_keys(text, limit=2):
     lines = text.splitlines()
     kept = [line[:120] for line in lines if line.startswith(LOGOUT_KEY_MARKER)]
     aborted = [line[:40] for line in lines if line.startswith('aborted by key: ')]
-    return {'kept': len(kept), 'aborted': len(aborted), 'kept_last': kept[-limit:], 'aborted_last': aborted[-limit:]}
+    result = {'kept': len(kept), 'aborted': len(aborted), 'kept_last': kept[-limit:], 'aborted_last': aborted[-limit:]}
+    # Patch 0138: a quit taken at once because the map server link was silent, and the window
+    # loop stopped behind it. Present only when the client printed either line.
+    immediate = [line[:120] for line in lines if line.startswith(IMMEDIATE_QUIT_MARKERS)]
+    if immediate:
+        result['immediate_quit'] = immediate[-2 * limit:]
+    return result
 
 
 ZONE_LINE = re.compile(r'ArmPort zone: (\d+) (\S+) (.*?) ?tid=\d+$')

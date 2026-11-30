@@ -1,0 +1,55 @@
+diff --git a/Game/src/UI/uiWindows.c b/Game/src/UI/uiWindows.c
+index 8140627..a71b617 100644
+--- a/Game/src/UI/uiWindows.c
++++ b/Game/src/UI/uiWindows.c
+@@ -3575,6 +3575,8 @@ void serveWindows()
+     int winFirst, winLast;
+     bool anyDisplaying = false;
+     bool forceModal = false;
++    // ArmPort: this call began in the game with a hero (see the loop below).
++    int armport_player_at_entry = 0;
+ 
+      if (!initWindows())
+     {
+@@ -3596,6 +3598,7 @@ void serveWindows()
+ 
+         if (!playerPtr())
+             return;
++        armport_player_at_entry = 1;
+     }
+     else if (isMenu(MENU_LOGIN))
+     {
+@@ -3659,6 +3662,18 @@ void serveWindows()
+                  PERFINFO_AUTO_STOP();
+                 return;
+             }
++            // ArmPort: a window's code can quit to the login screen at once: the chat
++            // window does when /quittologin finds the map server link silent
++            // (commSendQuitGame without CS_CONNECTED calls quitToLogin). The hero is
++            // gone then, and the windows after it read it without a check
++            // (recipeInventoryWindow: e->pl; CI run 46487856366, page fault at 0x38
++            // two seconds after /quittologin). Stop serving windows for this frame.
++            if (armport_player_at_entry && !playerPtr())
++            {
++                printf("ARMPORT_WINDOWS_V1 window=%d player_gone=1 rest_skipped=1\n", i);
++                PERFINFO_AUTO_STOP();
++                return;
++            }
+         }
+ 
+         switch( winDefs[i].loc.mode )
+diff --git a/Game/src/clientcomm/clientcomm.c b/Game/src/clientcomm/clientcomm.c
+index 4e0fcfb..2d1138a 100644
+--- a/Game/src/clientcomm/clientcomm.c
++++ b/Game/src/clientcomm/clientcomm.c
+@@ -206,6 +206,10 @@ void commSendQuitGame(int abort_quit)
+     }
+     else
+     {
++        // ArmPort: this branch quits at once, inside whatever asked (the chat window
++        // for /quittologin); say so, with how silent the link was.
++        printf("ARMPORT_QUIT_V1 immediate=1 abort=%d connected=%d seconds_since_receive=%d\n",
++            abort_quit, commConnected(), commTimeSinceLastReceive());
+         if( !playerPtr() || !playerPtr()->logout_login )
+             windowExit(0);
+         else // if 1 or 2, quit to login... if I don't have a connection, I can't quit to character select
