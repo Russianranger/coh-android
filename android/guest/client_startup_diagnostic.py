@@ -815,9 +815,17 @@ def current_client_title(title, launch):
     # window for gone and ended the session two seconds after the hero arrived. A name
     # part still begins with a letter, digit or underscore (no "..", no drive, no leading
     # slash) and holds no backslash or control character.
-    # 0.13.95: in a supergroup base the map has no file; its server names it by its owner
-    # (raidmapserver.c SGBaseSetInfoString).
-    if re.fullmatch(r"City of Heroes : supergroupid=[1-9][0-9]{0,8},userid=0  PID: " + pid, title) is not None:
+    # 0.13.94: in a supergroup base the map has no file; its server names it by its owner
+    # (raidmapserver.c SGBaseSetInfoString). CI's first base (run 46340903734) lost its
+    # window to this rule two seconds after the client connected, and the title it had was
+    # not recorded. With the base option on, any printable name is taken: the prefix, the
+    # two spaces and the launched PID are what identify the window (edit_cmd_file.c
+    # editShowTitle; a "*" follows when the client holds unsaved group changes).
+    if re.fullmatch(r"City of Heroes : supergroupid=[1-9][0-9]{0,8},userid=0  PID: " + pid + r"\*?", title) is not None:
+        return True
+    if (os.environ.get('COH_SUPERGROUP_BASES') == '1'
+            and re.fullmatch(r"City of Heroes : [\x21-\x7e](?:[\x20-\x7e]{0,258}[\x21-\x7e])?  PID: " + pid + r"\*?",
+                             title) is not None):
         return True
     return re.fullmatch(r"City of Heroes : (?:" + MAP_TITLE_PART + r"/)+" + MAP_TITLE_PART
                         + r"\.[Tt][Xx][Tt]  PID: " + pid, title) is not None

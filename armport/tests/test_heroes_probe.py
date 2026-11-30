@@ -96,18 +96,20 @@ class AccountProbe(unittest.TestCase):
     def test_the_delete_script_types_nothing_at_the_login_screen(self):
         script = host.DeleteHeroInteraction
         names = [action[2] for action in script.ACTIONS]
-        self.assertEqual(script.LOGIN_ACTIONS, ())
-        self.assertEqual(names[:11], ['wait_existing_character_list', 'clear_cursor_before_second_hero',
+        # One step before the list: a client that stops at "Select a server" gets its entry clicked.
+        self.assertEqual(script.LOGIN_ACTIONS, (host.QUICK_SERVER_ACTION,))
+        self.assertEqual(names[:12], ['choose_server_if_shown', 'wait_existing_character_list',
+            'clear_cursor_before_second_hero',
             'preposition_select_second_hero', 'select_second_hero', 'preposition_open_delete_dialog',
             'open_delete_dialog', 'type_deleted_hero_name', 'clear_cursor_before_delete_ok', 'find_delete_ok',
             'confirm_delete', 'clear_cursor_after_delete'])
-        self.assertEqual(names[11], 'verify_second_hero_deleted')
+        self.assertEqual(names[12], 'verify_second_hero_deleted')
         actions = dict((action[2], action) for action in script.ACTIONS)
         self.assertEqual((actions['select_second_hero'][1], actions['open_delete_dialog'][1]),
                          (host.SECOND_SLOT, host.DELETE_BUTTON))
         self.assertEqual(actions['type_deleted_hero_name'][:2], ('command', host.SECOND_HERO))
         # Then the ordinary reopen of the first hero, to its committed save.
-        self.assertEqual(tuple(script.ACTIONS[12:]), tuple(host.reopen.reopen_actions()[1:]))
+        self.assertEqual(tuple(script.ACTIONS[13:]), tuple(host.reopen.reopen_actions()[1:]))
         self.assertEqual(names[-1], 'wait_committed_save')
         for typed in ('replace_account', 'replace_dummy_password', 'submit_local_login'):
             self.assertNotIn(typed, names)
@@ -122,7 +124,7 @@ class AccountProbe(unittest.TestCase):
                             'deleted': [{'character_id': 2, 'name': host.SECOND_HERO, 'was_the_expected_hero': True}]}}
         login = {'launcher_login': False, 'quick_login': True,
                  'client': {'launcher_login_set': 0, 'launcher_login_malformed': 0, 'launcher_login_accepted': 0,
-                            'launcher_login_refused': 0, 'quick_login_submitted': 1}}
+                            'launcher_login_refused': 0, 'quick_login_submitted': 1, 'quick_login_chose_server': 1}}
         report = {'passed': True, 'character_reopen': proof, 'client_login': login}
         for key, value in changes.items():
             target = login if key in login else proof
@@ -135,6 +137,7 @@ class AccountProbe(unittest.TestCase):
         base = self.deleted()['character_reopen']['heroes']
         for change in ({'quick_login': False}, {'verified': False}, {'character_id': 2}, {'login_count': 2},
                        {'client': {'quick_login_submitted': 0}}, {'client': {'quick_login_submitted': 2}},
+                       {'client': {'quick_login_submitted': 1, 'quick_login_chose_server': 0}},
                        {'heroes': dict(base, deleted=[])}, {'heroes': dict(base, count=2)},
                        {'heroes': dict(base, choice=None, chosen_character_id=None)},
                        {'heroes': dict(base, deleted=[dict(base['deleted'][0], name='THORHERO')])},

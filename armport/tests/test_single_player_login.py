@@ -115,6 +115,16 @@ int main(int argc, char **argv)
         printf("%d %d %d\n", first, second, third);
         return 0;
     }
+    if (!strcmp(mode, "server"))
+    {
+        /* before a quick login, after it (looked at, other entry, chosen, afterwards) */
+        int before = armportQuickServer(0, 1), looked, other, chosen, after;
+        armportLoginAdmit(1, "", "");
+        looked = armportQuickServer(0, 0); other = armportQuickServer(1, 1);
+        chosen = armportQuickServer(0, 1); after = armportQuickServer(0, 0);
+        printf("%d %d %d %d %d\n", before, looked, other, chosen, after);
+        return 0;
+    }
     if (!strcmp(mode, "heroes"))
     {
         PlayerSlot slots[8]; int i, before;
@@ -209,6 +219,16 @@ class Login(unittest.TestCase):
                               ARMPORT_LOGIN_KEY=login_key('pw', salt))
         self.assertEqual(lines[1:], ['ArmPort login: quick login submitted',
                                      'result=1 account=COHLOCAL shown=Ranger password=offline stored=1 dialogs=0 sounds=0'])
+
+    def test_a_quick_login_chooses_the_first_server_once(self):
+        # CI run 46336130054: the quick login stopped at "Select a server".
+        self.assertEqual(self.run_mode('server', ARMPORT_QUICK_LOGIN='1'),
+                         ['ArmPort login: launcher login not set', 'ArmPort login: quick login submitted',
+                          'ArmPort login: quick login chose the server', '0 1 0 1 0'])
+        text = PATCH.read_text()
+        for line in ('+        if( mouseCollision( &box ) || (game_state.editnpc && idx==0) || armportQuickServer(idx, 0) )',
+                     '+            if( canClick && (mouseClickHit( &box, MS_LEFT) || (game_state.editnpc && idx==0) || armportQuickServer(idx, 1) ) )'):
+            self.assertEqual(text.count(line), 1, line)
 
     def test_saved_heroes_are_the_slots_that_are_not_empty(self):
         self.assertEqual(self.run_mode('heroes', 'Ralakar', 'EMPTY', 'Prima', 'empty', ''), ['0 2'])

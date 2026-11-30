@@ -439,7 +439,8 @@ LOGIN_LINES = {'launcher_login_set': b'ArmPort login: launcher login set\n',
                'launcher_login_malformed': b'ArmPort login: launcher login malformed\n',
                'launcher_login_accepted': b'ArmPort login: launcher login accepted\n',
                'launcher_login_refused': b'ArmPort login: launcher login refused\n',
-               'quick_login_submitted': b'ArmPort login: quick login submitted\n'}
+               'quick_login_submitted': b'ArmPort login: quick login submitted\n',
+               'quick_login_chose_server': b'ArmPort login: quick login chose the server\n'}
 
 
 def client_login_lines(log, tail=b''):

@@ -127,7 +127,7 @@ class ClientLoginJava(unittest.TestCase):
             log.write_bytes(text)
             self.assertEqual(guest.client_login_lines(log, text),
                              {'launcher_login_set': 1, 'launcher_login_malformed': 0, 'launcher_login_accepted': 1,
-                              'launcher_login_refused': 1, 'quick_login_submitted': 0})
+                              'launcher_login_refused': 1, 'quick_login_submitted': 0, 'quick_login_chose_server': 0})
             self.assertEqual(guest.client_login_lines(Path(directory) / 'missing',
                              b'ArmPort login: quick login submitted\n')['quick_login_submitted'], 1)
 

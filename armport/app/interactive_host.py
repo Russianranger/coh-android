@@ -416,8 +416,14 @@ def probe_login_settings():
     return ['COH_LOGIN_NAME=' + name, 'COH_LOGIN_SALT=' + salt, 'COH_LOGIN_KEY=' + key]
 
 
+# The login script's place for the one server of the list (login_host_smoke: select_local_server).
+SERVER_ENTRY = (644, 219)
+QUICK_SERVER_ACTION = ('quick_server', None, 'choose_server_if_shown')
+QUICK_SERVER_CHECKS = 14
+
+
 def delete_hero_actions(name):
-    actions = [('login', None, 'wait_existing_character_list'),
+    actions = [QUICK_SERVER_ACTION, ('login', None, 'wait_existing_character_list'),
                ('move', (600, 100), 'clear_cursor_before_second_hero')]
     actions += character.click_steps('select_second_hero', *SECOND_SLOT)
     actions += character.click_steps('open_delete_dialog', *DELETE_BUTTON)
@@ -433,12 +439,18 @@ def delete_hero_actions(name):
 
 class DeleteHeroInteraction(reopen.ReopenInteraction):
     """A session opened by quick login: the second hero is deleted in the character list, the first enters."""
-    LOGIN_ACTIONS = ()             # the client submits its login screen itself: nothing is typed
+    # The client submits its login screen itself: nothing is typed. A client built before the
+    # quick login chose the server too (build 46326544279) stops at "Select a server"; the
+    # script then clicks the one entry, and with a later client it finds nothing to click.
+    LOGIN_ACTIONS = (QUICK_SERVER_ACTION,)
     ACTIONS = delete_hero_actions(SECOND_HERO)
 
     def __init__(self, session, evidence, finish_path):
         super().__init__(session, evidence, finish_path)
         self.delete_attempts = self.deleted_checks = 0
+        self.server_checks = self.server_clicks = 0
+        self.server_pointer = False
+        self.result['server_checks'] = []
         self.delete_ok = None
         self.result['delete_checks'] = []
 
@@ -451,6 +463,27 @@ class DeleteHeroInteraction(reopen.ReopenInteraction):
             super().fixture_text(connection, value)
 
     def custom_action(self, kind, value, name, connection, frame, events, sequence, now):
+        if kind == 'quick_server':
+            if self.server_pointer:
+                reopen.host.pointer_click(connection, *SERVER_ENTRY)
+                self.server_pointer = False
+                self.server_clicks += 1
+                self.action -= 1
+                return True
+            self.server_checks += 1
+            tsv, stem = character.read_ocr(frame, self.evidence, name, self.server_checks, (0, 0, 800, 600))
+            words = {word.casefold() for word in screen_words(tsv, limit=200)}
+            listed = 'server' in words and self.server_clicks < 3
+            past = self.server_clicks > 0 or character.CHARACTER.casefold() in words
+            self.result['server_checks'].append({'attempt': self.server_checks, 'server_list_shown': listed,
+                'character_list_shown': character.CHARACTER.casefold() in words, 'evidence': stem,
+                'frame_sequence': sequence})
+            if listed:
+                reopen.host.pointer_move(connection, *SERVER_ENTRY)
+                self.server_pointer = True
+            if listed or not (past or self.server_checks >= QUICK_SERVER_CHECKS):
+                self.action -= 1               # look again on a later frame
+            return True
         if kind == 'delete_ok_move':
             self.delete_attempts += 1
             match, stem = character.read_button(frame, self.evidence, 'OK', name, self.delete_attempts,
@@ -506,9 +539,6 @@ def account_probe_validate(report, *, label):
             'Account probe: the session after the deletion did not end with a verified save')
     heroes = proof.get('heroes') if isinstance(proof.get('heroes'), dict) else {}
     deleted = heroes.get('deleted')
-    require(login.get('quick_login') is True and login.get('launcher_login') is False
-            and lines.get('quick_login_submitted') == 1,
-            'Account probe: the client did not log in by itself: ' + json.dumps(login)[:400])
     require(isinstance(deleted, list) and len(deleted) == 1 and deleted[0].get('name') == SECOND_HERO
             and type(deleted[0].get('character_id')) is int and deleted[0]['character_id'] > 1
             and deleted[0].get('was_the_expected_hero') is True
@@ -521,6 +551,9 @@ def account_probe_validate(report, *, label):
             'Account probe: the deletion was not followed, or the first hero was not saved: '
             + json.dumps({key: proof.get(key) for key in ('character_id', 'baseline_character_id', 'heroes',
                                                            'login_count', 'before_login_count')})[:700])
+    require(login.get('quick_login') is True and login.get('launcher_login') is False
+            and lines.get('quick_login_submitted') == 1 and lines.get('quick_login_chose_server') == 1,
+            'Account probe: the deletion was followed and the first hero saved, but the client did not log in and choose the server by itself: ' + json.dumps(login)[:400])
     return {'quick_login': True, 'client': lines, 'heroes': heroes, 'character_id': proof['character_id'],
             'name': proof.get('name'), 'map_id': proof.get('map_id')}
 
@@ -733,6 +766,9 @@ def guest_failure_summary(evidence):
             result['failures'] = [str(item)[:400] for item in report.get('failures', [])[:6]]
             result['failed_stages'] = [item.get('stage') for item in report.get('stages', [])
                                        if item.get('status') == 'failed'][:8]
+            # 0.13.94: what the client's window was called when the guest last looked.
+            result['window_titles'] = [str(row.get('title'))[:160] for row in report.get('observed_windows', [])
+                                       if isinstance(row, dict)][:8]
         path = evidence / 'report.zip'
         if path.is_file():
             with zipfile.ZipFile(path) as archive:

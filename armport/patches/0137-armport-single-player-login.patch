@@ -1,8 +1,8 @@
 diff --git a/Game/src/UI/uiLogin.c b/Game/src/UI/uiLogin.c
-index b6e7680..b71680f 100644
+index b6e7680..2366bca 100644
 --- a/Game/src/UI/uiLogin.c
 +++ b/Game/src/UI/uiLogin.c
-@@ -346,6 +346,186 @@ void createCharacter(void)
+@@ -346,6 +346,204 @@ void createCharacter(void)
      setupUIColors();
  }
  
@@ -14,8 +14,9 @@ index b6e7680..b71680f 100644
 +//       and nothing else; the game then continues as COHLOCAL. A lock on the login screen
 +//       only: the saved game is not encrypted.
 +//   ARMPORT_QUICK_LOGIN=1
-+//       the login screen submits by itself once per process, as COHLOCAL, and the character
-+//       list follows. A failed attempt leaves the ordinary login screen.
++//       the login screen submits by itself once per process, as COHLOCAL, and the first
++//       server of the list that follows is chosen by itself, so the character list comes
++//       next. A failed attempt leaves the ordinary login screen.
 +// Always: the last saved hero cannot be deleted in the character list (the launcher's reopen
 +// needs one saved hero).
 +#define ARMPORT_LOCAL_ACCOUNT "COHLOCAL"
@@ -131,6 +132,22 @@ index b6e7680..b71680f 100644
 +    return 1;
 +}
 +
++// After a quick login has submitted: the server list's first entry is chosen once, as a click
++// on it would (CI run 46336130054 showed the quick login waiting at "Select a server").
++static int armportQuickServerPending = 0;
++
++static int armportQuickServer(int idx, int consume)
++{
++    if (!armportQuickServerPending || idx != 0)
++        return 0;
++    if (consume)
++    {
++        armportQuickServerPending = 0;
++        printf("ArmPort login: quick login chose the server\n");
++    }
++    return 1;
++}
++
 +// What the login screen's account field starts with.
 +static char *armportShownAccount(void)
 +{
@@ -149,6 +166,7 @@ index b6e7680..b71680f 100644
 +        memset(g_achPassword, 0, sizeof(g_achPassword));
 +        strcpy((char *)g_achPassword, "offline");
 +        cryptStore(g_achPassword, g_achPassword, sizeof(g_achPassword));
++        armportQuickServerPending = 1;
 +        printf("ArmPort login: quick login submitted\n");
 +        return 1;
 +    }
@@ -189,7 +207,7 @@ index b6e7680..b71680f 100644
  static void deleteCharacterCancel(void * data)
  {
      selectCharacterState = SELECT_CHARACTER_CHOOSE;
-@@ -2434,7 +2614,8 @@ static void selectCharacter()
+@@ -2434,7 +2632,8 @@ static void selectCharacter()
  
      // Allow the character delete button to be clicked if we're on a
      // valid character and haven't started doing anything else.
@@ -199,7 +217,25 @@ index b6e7680..b71680f 100644
  
      legalCharacterFlags = bLegalCharacterSelected ? HB_DRAW_BACKING : (HB_DISABLED|HB_DRAW_BACKING);
      legalCharacterFlagsTransfer = bLegalCharacterSelectedTransfer ? HB_DRAW_BACKING : (HB_DISABLED|HB_DRAW_BACKING);
-@@ -3948,6 +4129,7 @@ static void loginFrame()
+@@ -2994,7 +3193,7 @@ static bool drawServerSlot( int idx, float y )
+             setToolTip( &gServerTips[idx], &box, "HeavyLoad", 0, MENU_LOGIN, 0 );
+         }
+         
+-        if( mouseCollision( &box ) || (game_state.editnpc && idx==0) )
++        if( mouseCollision( &box ) || (game_state.editnpc && idx==0) || armportQuickServer(idx, 0) )
+         {
+             if( isDown( MS_LEFT ) )
+             {
+@@ -3008,7 +3207,7 @@ static bool drawServerSlot( int idx, float y )
+                 drawFlatFrame( PIX3, R10, xPosition(screenScaleX, screenScaleY, SERVER_X + 20), y, 15, (SERVER_WD - 40) * UIScale, SERVER_LIST_ELEMENT_Y - 1, 1.f, 0x5e7d9bff, 0x5e7d9bff );
+             }
+ 
+-            if( canClick && (mouseClickHit( &box, MS_LEFT) || (game_state.editnpc && idx==0) ) )
++            if( canClick && (mouseClickHit( &box, MS_LEFT) || (game_state.editnpc && idx==0) || armportQuickServer(idx, 1) ) )
+             {
+                 sndPlay("N_Select", SOUND_GAME);
+                 s_loggedIn_serverSelected = loginToDbServer(idx,err_msg);
+@@ -3948,6 +4147,7 @@ static void loginFrame()
      int exitButtonX, loginButtonX;
      AtlasTex *typefield = atlasLoadTexture("loginscreen_typefield");
      int loginButtonFlags;
@@ -207,7 +243,7 @@ index b6e7680..b71680f 100644
      static HybridElement sButtonLogin = {0, "LoginString"};
      static HybridElement sButtonExit = {0, "ExitString"};
  
-@@ -4087,7 +4269,8 @@ static void loginFrame()
+@@ -4087,7 +4287,8 @@ static void loginFrame()
  
      if (D_MOUSEHIT == drawHybridBarButton(&sButtonLogin, loginButtonX, yPosition(screenScaleX, screenScaleY, LOGIN_BUTTON_Y), 20.0f, LOGIN_BUTTON_WD, UIScale*0.9f, 0x648d0cff, loginButtonFlags)
          || inpEdge( INP_RETURN )
@@ -217,7 +253,7 @@ index b6e7680..b71680f 100644
      {
          char *estr;
  
-@@ -4115,7 +4298,8 @@ static void loginFrame()
+@@ -4115,7 +4316,8 @@ static void loginFrame()
              cryptStore(g_achPassword, g_achPassword, sizeof(g_achPassword));
          }
  
@@ -227,7 +263,7 @@ index b6e7680..b71680f 100644
              s_loggedIn_serverSelected = LOGIN_STAGE_SERVER_SELECT;
          }
      }
-@@ -4310,8 +4494,8 @@ void loginMenu()
+@@ -4310,8 +4512,8 @@ void loginMenu()
                      SMAlignment_Left, 0, "LoginScreen", -1);
                  smf_SetCharacterInsertSounds(s_editAccount, "type2", "mouseover");
              }
