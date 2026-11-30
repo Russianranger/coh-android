@@ -1112,6 +1112,10 @@ class MissionMapTests(unittest.TestCase):
         import client_startup_diagnostic as startup
         launch = {'pid': 412}
         self.assertTrue(startup.current_client_title('City of Heroes : supergroupid=12,userid=0  PID: 412', launch))
+        # What CI's base showed (run 46350231354): no name at all between the prefix and the PID.
+        self.assertTrue(startup.current_client_title('City of Heroes :   PID: 412', launch))
+        self.assertTrue(startup.current_client_title('City of Heroes :   PID: 412*', launch))
+        self.assertFalse(startup.current_client_title('City of Heroes :   PID: 413', launch))
         for other in ('City of Heroes : supergroupid=12,userid=3  PID: 412',
                       'City of Heroes : supergroupid=12,userid=0  PID: 413',
                       'City of Heroes : supergroupid=0,userid=0  PID: 412',

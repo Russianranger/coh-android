@@ -817,10 +817,15 @@ def current_client_title(title, launch):
     # slash) and holds no backslash or control character.
     # 0.13.94: in a supergroup base the map has no file; its server names it by its owner
     # (raidmapserver.c SGBaseSetInfoString). CI's first base (run 46340903734) lost its
-    # window to this rule two seconds after the client connected, and the title it had was
-    # not recorded. With the base option on, any printable name is taken: the prefix, the
+    # window to this rule two seconds after the client connected. With the base option on,
+    # any printable name is taken as well: the prefix, the
     # two spaces and the launched PID are what identify the window (edit_cmd_file.c
     # editShowTitle; a "*" follows when the client holds unsaved group changes).
+    # Run 46350231354 recorded it: "City of Heroes :   PID: 720". The client of a base has no
+    # map name at all (its world arrives as base data, not as a named file), so the name
+    # between the prefix and the PID is empty.
+    if title == 'City of Heroes :   PID: ' + pid or title == 'City of Heroes :   PID: ' + pid + '*':
+        return True
     if re.fullmatch(r"City of Heroes : supergroupid=[1-9][0-9]{0,8},userid=0  PID: " + pid + r"\*?", title) is not None:
         return True
     if (os.environ.get('COH_SUPERGROUP_BASES') == '1'

@@ -420,6 +420,7 @@ def probe_login_settings():
 SERVER_ENTRY = (644, 219)
 QUICK_SERVER_ACTION = ('quick_server', None, 'choose_server_if_shown')
 QUICK_SERVER_CHECKS = 14
+SERVER_HEADING_REGION = (540, 175, 760, 205)
 
 
 def delete_hero_actions(name):
@@ -471,13 +472,15 @@ class DeleteHeroInteraction(reopen.ReopenInteraction):
                 self.action -= 1
                 return True
             self.server_checks += 1
-            tsv, stem = character.read_ocr(frame, self.evidence, name, self.server_checks, (0, 0, 800, 600))
-            words = {word.casefold() for word in screen_words(tsv, limit=200)}
+            # The heading "SELECT A SERVER", read as one line (run 46345102781: the whole frame's
+            # words did not hold it; this row of that run's frame reads SELECT A SERVER).
+            tsv, stem = character.read_ocr(frame, self.evidence, name, self.server_checks, SERVER_HEADING_REGION,
+                                           single_line=True)
+            words = {word.casefold() for word in screen_words(tsv, limit=20)}
             listed = 'server' in words and self.server_clicks < 3
-            past = self.server_clicks > 0 or character.CHARACTER.casefold() in words
+            past = self.server_clicks > 0
             self.result['server_checks'].append({'attempt': self.server_checks, 'server_list_shown': listed,
-                'character_list_shown': character.CHARACTER.casefold() in words, 'evidence': stem,
-                'frame_sequence': sequence})
+                'words': sorted(words)[:8], 'evidence': stem, 'frame_sequence': sequence})
             if listed:
                 reopen.host.pointer_move(connection, *SERVER_ENTRY)
                 self.server_pointer = True
