@@ -54,12 +54,14 @@ STOCK_TRAVEL_RESEND_SECONDS = (300, 450)
 MISSION_PROBE_ENV = 'COH_MISSION_PROBE'
 MISSION_PROBE_TASK = 'L1_P_Clockwork_Mission1'
 MISSION = 'mission'
-# 0.13.95, COH_BASE_PROBE=1 (with COH_SUPERGROUP_BASES=1 in the guest): the two trips are a
+# 0.13.94, COH_BASE_PROBE=1 (with COH_SUPERGROUP_BASES=1 in the guest): the two trips are a
 # supergroup base. "/sgcreate <name>" makes the hero's own supergroup (cmdchat.c
 # CMD_SUPERGROUP_DEBUG_CREATE: no level or registrar; CI's account has access level 9, as the
 # Thor's), "/enterbase" enters its base (cmdserver.c SCMD_BASE_DEBUGENTER -> SGBaseEnter: the
-# DbServer asks for the base's server exactly as for a base portal), and "/mapmove 1" leaves it
-# for Atlas Park. A new supergroup has no base yet: its server builds the default plot. The
+# DbServer asks for the base's server exactly as for a base portal), and "/exitbase" leaves it
+# (SCMD_MISSION_DEBUGEXIT -> leaveMission, as "/exitmission": back to the hero's zone, which is
+# what the test sheet tells the owner to type; until run 46353574165 the script left with
+# "/mapmove 1", which only suits a hero from Atlas Park). A new supergroup has no base yet: its server builds the default plot. The
 # base's map id is the DbServer's choice, so its arrival is known like a mission's.
 BASE_PROBE_ENV = 'COH_BASE_PROBE'
 BASE_PROBE_GROUP = 'ArmPortProbe'
@@ -70,7 +72,7 @@ def travel_trips():
     if os.environ.get(MISSION_PROBE_ENV) == '1':
         return ((MISSION, 'mission', '/startmission %s *' % MISSION_PROBE_TASK), (1, 'atlas', '/exitmission'))
     if os.environ.get(BASE_PROBE_ENV) == '1':
-        return ((MISSION, 'base', '/enterbase'), (1, 'atlas', '/mapmove 1'))
+        return ((MISSION, 'base', '/enterbase'), (1, 'atlas', '/exitbase'))
     return tuple((map_id, label, '/mapmove %d' % map_id) for map_id, label in STOCK_TRAVEL_MAPS)
 
 
@@ -155,7 +157,7 @@ class ReopenInteraction(character.CharacterInteraction):
         self.modal_position = None
 
     def fixture_text(self, connection, value):
-        if value in ('/stuck', '/enterbase') or value.startswith(('/mapmove ', '/startmission ', '/exitmission',
+        if value in ('/stuck', '/enterbase', '/exitbase') or value.startswith(('/mapmove ', '/startmission ', '/exitmission',
                                                                   '/sgcreate ')):
             for letter in value: character.key(connection, ord(letter))
         else:

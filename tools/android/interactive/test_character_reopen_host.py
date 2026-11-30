@@ -339,9 +339,9 @@ class CharacterReopenHostTests(unittest.TestCase):
                     with self.assertRaises(ValueError): reopen.StockTravelReopenEvents(path, SESSION).poll()
 
     def test_the_base_probe_makes_a_supergroup_enters_its_base_and_leaves(self):
-        # 0.13.95, COH_BASE_PROBE=1: "/sgcreate <name>", in through "/enterbase", out through "/mapmove 1".
+        # 0.13.94, COH_BASE_PROBE=1: "/sgcreate <name>", in through "/enterbase", out through "/exitbase".
         with mock.patch.dict('os.environ', {reopen.BASE_PROBE_ENV: '1'}):
-            self.assertEqual(reopen.travel_trips(), ((reopen.MISSION, 'base', '/enterbase'), (1, 'atlas', '/mapmove 1')))
+            self.assertEqual(reopen.travel_trips(), ((reopen.MISSION, 'base', '/enterbase'), (1, 'atlas', '/exitbase')))
             actions = reopen.stock_travel_actions()
             names = [action[2] for action in actions]
             self.assertEqual(names[:3], ['open_supergroup_chat', 'type_create_supergroup', 'submit_create_supergroup'])
@@ -349,7 +349,7 @@ class CharacterReopenHostTests(unittest.TestCase):
             self.assertLess(names.index('submit_create_supergroup'), names.index('type_stock_travel_base'))
             self.assertIn(('command', '/enterbase', 'type_stock_travel_base'), actions)
             self.assertIn(('arrived', reopen.MISSION, 'wait_stock_arrival_base'), actions)
-            self.assertIn(('command', '/mapmove 1', 'type_stock_travel_atlas'), actions)
+            self.assertIn(('command', '/exitbase', 'type_stock_travel_atlas'), actions)
             # The mission probe, when both are set, keeps its own script.
             with mock.patch.dict('os.environ', {reopen.MISSION_PROBE_ENV: '1'}):
                 self.assertNotIn('type_create_supergroup', [action[2] for action in reopen.stock_travel_actions()])
@@ -357,7 +357,7 @@ class CharacterReopenHostTests(unittest.TestCase):
         self.assertRegex(reopen.BASE_PROBE_GROUP, r'\A[A-Za-z]{4,20}\Z')
         # The commands are typed letter by letter, like the other chat commands.
         source = Path(reopen.__file__).read_text()
-        self.assertIn("if value in ('/stuck', '/enterbase') or value.startswith(('/mapmove ', '/startmission ', '/exitmission',", source)
+        self.assertIn("if value in ('/stuck', '/enterbase', '/exitbase') or value.startswith(('/mapmove ', '/startmission ', '/exitmission',", source)
 
     def test_stock_travel_script_types_mapmove_and_waits_for_each_arrival_with_a_bound(self):
         with tempfile.TemporaryDirectory() as temporary:
