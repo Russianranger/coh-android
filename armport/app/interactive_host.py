@@ -939,6 +939,15 @@ def failure_detail(evidence, work, observer):
                     result['client_stdio_tail'] = tail(unique, 6, 160)
                     dialogs = [l for l in stdio if l.startswith('ArmPort dialog:')]
                     result['client_dialogs'] = {'count': len(dialogs), 'last': [l[:120] for l in dialogs[-3:]]}
+                    # 0.13.96 (runs 46487856366 and 46560073691 ended at the logout with six lines to go on):
+                    # the client's last 60 lines other than its periodic ones, and each dialog text with its count.
+                    periodic = ('ARMPORT_FRAME_RATE_V1', 'ARMPORT_WORKER_V1', 'ArmPort dialog:')
+                    history = [l for i, l in enumerate(stdio) if not l.startswith(periodic) and (i == 0 or l != stdio[i - 1])]
+                    result['client_stdio_history'] = tail(history, 60, 170)
+                    texts = {}
+                    for line in dialogs:
+                        texts[line[16:96]] = texts.get(line[16:96], 0) + 1
+                    result['client_dialog_texts'] = dict(sorted(texts.items(), key=lambda item: -item[1])[:8])
                     result['client_logout_keys'] = client_logout_keys('\n'.join(stdio))
                 console = text('client-evidence/client-console.log')
                 if console is not None:
@@ -950,6 +959,8 @@ def failure_detail(evidence, work, observer):
                 if atlas is not None:
                     result['atlas_logout_lines'] = tail([l for l in atlas if FAILURE_LOGOUT_LINE.search(l)], 6)
                     result['atlas_console_tail'] = tail(atlas, 4)
+                    result['atlas_console_history'] = tail([l for l in atlas if '[DEBUG]' not in l
+                                                            and 'ARMPORT_SERVER_METRICS_V1' not in l], 40, 170)
                 dbserver = text('client-evidence/local-dbserver-console.txt')
                 if dbserver is not None:
                     # Skip the connect retries and Wine object dumps; keep its own last words.
@@ -1962,6 +1973,10 @@ def run_session(command, work, evidence, proot, session, runtime_manifest, clien
                         if key in detail}
                 if wide:
                     print('ARMPORT_FAILURE_WIDE_V1 ' + json.dumps(wide, separators=(',', ':')), flush=True)
+                for key in ('client_stdio_history', 'atlas_console_history', 'client_dialog_texts'):
+                    if key in detail:
+                        print('ARMPORT_FAILURE_HISTORY_V1 ' + json.dumps({key: detail.pop(key)}, separators=(',', ':')),
+                              flush=True)
                 for line in failure_frame_lines(evidence):
                     print(line, flush=True)
                 print(ci_notice(dict(detail, session='reopen' if reopening else 'creation'))
