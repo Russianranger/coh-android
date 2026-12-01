@@ -1228,6 +1228,63 @@ def require_early_zone_decision(report):
         require(early.get('failure') is None, 'The early zone start failed: ' + str(early.get('failure'))[:120])
 
 
+NAVIGATION_PROBE_ENV = 'COH_NAVIGATION_PROBE'      # set by this host when it binds navigation map objects
+
+
+def navigation_objects(descriptor_folder, parts, output):
+    """The pack's mission parts as the app keeps them after an import: objects named by SHA-256.
+
+    0.13.96 (owner, 2026-11-30: "The mission maps are missing beacon data"): CI's mission probe
+    binds them at /opt/coh-navigation, so the guest installs the probe mission's graph and the
+    mission's server loads it. Every member is checked against the descriptor the guest pins.
+    """
+    descriptor = json.loads((Path(descriptor_folder) / 'navigation-maps-manifest.json').read_bytes())
+    output = Path(output); output.mkdir(mode=0o700)
+    count = 0
+    for path in sorted(Path(parts).glob('*.zip')):
+        with zipfile.ZipFile(path) as archive:
+            require(json.loads(archive.read('asset-pack-manifest.json')) == descriptor,
+                    'A navigation map part carries another descriptor: ' + path.name)
+            for entry in archive.infolist():
+                if entry.filename == 'asset-pack-manifest.json':
+                    continue
+                require(entry.filename.startswith('payloads/') and entry.filename[9:] in descriptor['files'],
+                        'A navigation map part holds an unlisted member')
+                expected = descriptor['files'][entry.filename[9:]]
+                digest = hashlib.sha256(); size = 0
+                target = output / expected['sha256']
+                with archive.open(entry) as source, target.open('wb') as stream:
+                    while block := source.read(1024 * 1024):
+                        size += len(block); digest.update(block); stream.write(block)
+                require({'bytes': size, 'sha256': digest.hexdigest()} == expected, 'A navigation map part member differs')
+                target.chmod(0o400); count += 1
+    require(count > 0, 'No navigation map part to bind')
+    return {'objects': count, 'version': descriptor['version']}
+
+
+def require_mission_navigation(report):
+    """With bound navigation maps, the probe's mission must have had its graph installed and loaded.
+
+    The guest installs the graph before the mission's server gets its map; the server's own
+    console line ("loading beacons.. done", not "Beacon file not loaded for map") is the proof
+    that the x86 MapServer found and read it.
+    """
+    if os.environ.get(NAVIGATION_PROBE_ENV) != '1' or not mission_probe_requested():
+        return
+    zoning = report.get('character_zoning')
+    missions = ((zoning.get('stock_travel') or {}).get('mission_maps') or {}) if isinstance(zoning, dict) else {}
+    starts = [row for row in missions.get('starts', []) if isinstance(row, dict) and not row.get('base')]
+    require(starts, 'Navigation maps were bound but the probe started no mission')
+    navigation = starts[-1].get('navigation') or {}
+    print('MISSION_NAVIGATION_V1 ' + json.dumps({'map': starts[-1].get('map_name'), 'navigation': navigation,
+          'beacons': starts[-1].get('beacons'), 'counters': missions.get('navigation')}, sort_keys=True), flush=True)
+    require(navigation.get('status') in ('installed_verified_graph', 'reused_verified_graph') and navigation.get('verified') is True,
+            'The mission\'s navigation graph was not installed: ' + str(navigation.get('status'))[:60]
+            + ' ' + str(navigation.get('error'))[:160])
+    require(starts[-1].get('beacons') == 'loaded',
+            'The mission\'s server did not load its beacon file: ' + str(starts[-1].get('beacons')))
+
+
 NETLINK_DESCRIPTOR_FLOOR = 960      # SOCKET_FD_FLOOR in PRoot patch 0007 (socket_fd_filter.h)
 
 
@@ -1866,6 +1923,7 @@ def run_session(command, work, evidence, proot, session, runtime_manifest, clien
                 if stock_travel_requested():
                     print(travel_input_line(observer, 'reopen'), flush=True)
                 require_early_zone_decision(report)
+                require_mission_navigation(report)
             else:
                 armport_validate_observer(observer, report, PrimalistCharacterInteraction
                                           if primalist_creation_requested() else None)
@@ -1927,7 +1985,14 @@ def main():
                         help='armport-external-maps-dbserver package: added to the CI donor and enabled')
     parser.add_argument('--external-maps-run-json', type=Path,
                         help='GitHub API record of the run that built --external-maps-dbserver')
+    parser.add_argument('--navigation-maps', type=Path,
+                        help='A pack run\'s coh-navigation-maps artifact (descriptor and build report)')
+    parser.add_argument('--navigation-maps-run-json', type=Path, help='GitHub API record of that pack run')
+    parser.add_argument('--navigation-parts', type=Path,
+                        help='Folder of that pack\'s mission part ZIP(s); their objects are bound for the guest')
     args = parser.parse_args()
+    require((args.navigation_maps is None) == (args.navigation_maps_run_json is None) == (args.navigation_parts is None),
+            'Navigation map descriptor, pack run and parts must be provided together')
     require((args.server_archive is None) == (args.server_run_id is None) == (args.baseline_root is None),
             'Server archive, exact build run and pinned baseline must be provided together')
     require((args.external_maps_dbserver is None) == (args.external_maps_run_json is None),
@@ -1956,6 +2021,7 @@ def main():
             server_variant='retained_progress' if args.server_archive else None,
             server_run_id=args.server_run_id, upstream_root=baseline,
             dbserver=args.external_maps_dbserver, dbserver_ci_runtime=args.external_maps_dbserver is not None,
+            navigation=((args.navigation_maps, args.navigation_maps_run_json) if args.navigation_maps else None),
             zoning=stock_travel_requested())
         def staged_manifests(assets):
             """The staged folder's manifests with the host's own records added."""
@@ -2048,6 +2114,13 @@ def main():
             require(stock_travel_requested(), "The mission probe needs the game's own zone travel")
             command.insert(command.index('/usr/bin/python3'), 'COH_MISSION_MAPS=1')
             command.insert(command.index('/usr/bin/python3'), 'COH_MISSION_MAPS_TREE=atlas')
+        if args.navigation_parts is not None:
+            # As the app does for an imported pack (ClientRuntime): the objects, read-only, and their place.
+            result['navigation_maps'] = navigation_objects(args.navigation_maps, args.navigation_parts,
+                                                           args.work / 'navigation-objects')
+            command[command.index('-w'):command.index('-w')] = ['-b', str(args.work / 'navigation-objects') + ':/opt/coh-navigation']
+            command.insert(command.index('/usr/bin/python3'), 'COH_NAVIGATION_MAPS=/opt/coh-navigation')
+            os.environ[NAVIGATION_PROBE_ENV] = '1'
         if base_probe_requested():
             require(stock_travel_requested() and not mission_probe_requested(),
                     "The base probe needs the game's own zone travel and cannot run with the mission probe")

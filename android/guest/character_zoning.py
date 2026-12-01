@@ -13,9 +13,11 @@ import re
 import secrets
 import socket
 import stat
+import struct
 import threading
 import time
 from types import MappingProxyType
+import zipfile
 
 import local_character_server as character
 import character_session_budget as session_budget
@@ -933,7 +935,11 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         self.missions = self.stock['mission_maps'] = {'format': 1, 'policy': MISSION_MAPS_POLICY,
             'requested': self.mission_maps, 'started': 0, 'starts': [], 'refused': [], 'ended': [],
             'arrivals': 0, 'returns': 0,
-            'bases': {'policy': BASE_MAPS_POLICY, 'requested': self.base_maps, 'started': 0, 'arrivals': 0}}
+            'bases': {'policy': BASE_MAPS_POLICY, 'requested': self.base_maps, 'started': 0, 'arrivals': 0},
+            # 0.13.96: a mission map's navigation graph (mission_beacon_package), by install result,
+            # and what the mission's server then printed about its beacon file.
+            'navigation': {'installed': 0, 'reused': 0, 'no_graph': 0, 'not_installed': 0,
+                           'beacons_loaded': 0, 'beacons_not_loaded': 0}}
         self.stock_starts = {}
         self.spare = None
         self.spare_next = self.spare_room_next = 0
@@ -2432,9 +2438,12 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                 runtime = self.prepare_zone_runtime()['runtime']
                 # Its navigation graph, before its MapServer loads the map (pets and NPCs path).
                 self.install_zone_beacon_graph(map_id, runtime)
+                self.install_mission_beacon_graph(map_id, runtime)
                 return runtime
             if map_id != 5:
-                return self.prepare_atlas_runtime()
+                runtime = self.prepare_atlas_runtime()
+                self.install_mission_beacon_graph(map_id, runtime)     # CI's mission probe (Atlas tree)
+                return runtime
             self.wait_background_prestart()
             prepared = self.prepare_kings_row_runtime()
             require(prepared.get('graph', {}).get('verified') is True
@@ -3278,6 +3287,64 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
             return zone_travel.MISSION_TREE
         return 'atlas' if os.environ.get(MISSION_TREE_ENV) == 'atlas' else None
 
+    def install_mission_beacon_graph(self, map_id, runtime):
+        """A mission map's navigation graph, written into its server's tree before the server loads the map.
+
+        Thor 0.13.95 (20261201-005827): "Beacon file not loaded for map: MAPS/MISSIONS/UNIQUE/
+        I21_UNIQUE_MAPS/MERCY_ISLAND/OPERATIVE_KUZMIN/HIDDEN_LONGBOW_BASE.TXT"; owner, 2026-11-30:
+        "The mission maps are missing beacon data". The graph comes from the imported navigation
+        map pack and is installed only when the tree's map files are the ones it was made from.
+        Anything else leaves the mission as before: it starts, without pathing. A supergroup base
+        has no map file and no graph. The result is the mission's 'navigation' in the report.
+        """
+        if not mission_map(map_id) or base_map(map_id):
+            return None
+        import mission_beacon_package
+        started = time.monotonic()
+        name = MAPS[map_id]['map_name']
+        navigation = os.environ.get('COH_NAVIGATION_MAPS')
+        try:
+            require(navigation in (None, mission_beacon_package.NAVIGATION_ROOT), 'Unexpected navigation map location')
+            found = mission_beacon_package.source(self.owner.args.assets, navigation, name)
+            if found['status'] == 'found':
+                result = mission_beacon_package.install(found, runtime, name, context=self.ctx)
+            else:
+                result = {'format': 1, 'verified': False, 'map': name, 'status': found['status'],
+                          **{key: found[key] for key in ('version', 'bucket') if key in found}}
+        except base.Cancelled:
+            raise
+        except (base.DiagnosticError, OSError, ValueError, KeyError, TypeError, struct.error, zipfile.BadZipFile) as failure:
+            result = {'format': 1, 'verified': False, 'map': name, 'status': 'not_installed', 'error': str(failure)[:300]}
+        result['elapsed_seconds'] = round(time.monotonic() - started, 6)
+        counters = self.missions.setdefault('navigation', {})
+        key = {'installed_verified_graph': 'installed', 'reused_verified_graph': 'reused',
+               'not_installed': 'not_installed'}.get(result['status'], 'no_graph')
+        counters[key] = counters.get(key, 0) + 1
+        for row in reversed(self.missions['starts']):
+            if row['map_id'] == map_id and 'navigation' not in row:
+                row['navigation'] = {k: v for k, v in result.items() if k not in ('format', 'policy', 'map')}
+                break
+        return result
+
+    def note_mission_beacons(self, map_id):
+        """What a mission's server printed about its beacon file, once it is known (report only)."""
+        owned = self.maps.get(map_id)
+        row = next((r for r in reversed(self.missions['starts']) if r['map_id'] == map_id), None)
+        if owned is None or row is None or row.get('base') or 'beacons' in row:
+            return
+        try:
+            text = bytes(owned['process'].output[-262144:])
+        except (AttributeError, TypeError, KeyError):
+            return
+        if b'Beacon file not loaded for map' in text:
+            row['beacons'] = 'not_loaded'
+        elif re.search(rb'loading beacons\.\. *done', text) is not None:
+            row['beacons'] = 'loaded'
+        else:
+            return
+        counters = self.missions.setdefault('navigation', {})
+        counters['beacons_' + row['beacons']] = counters.get('beacons_' + row['beacons'], 0) + 1
+
     def owns_requested_map(self, map_id):
         """Whether a requested map is one this flow runs or is starting (never delinked, never started twice).
 
@@ -3580,8 +3647,10 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         if MAPS[map_id].get('shared_zone_tree'):
             # Before its MapServer loads the map (pets and NPCs path), as _spawn_map does.
             self.install_zone_beacon_graph(map_id, runtime)
+            self.install_mission_beacon_graph(map_id, runtime)
             MAPS[map_id]['port'] = spare['port']
         elif mission_map(map_id):
+            self.install_mission_beacon_graph(map_id, runtime)
             MAPS[map_id]['port'] = spare['port']       # CI's mission probe in the Atlas tree
         else:
             require(MAPS[map_id]['port'] == spare['port'], 'Spare zone server port differs from its zone')
@@ -3905,8 +3974,10 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                 if started['map_id'] == target and 'arrived_utc_ms' not in started:
                     started['arrived_utc_ms'] = now_ms
                     break
+            self.note_mission_beacons(target)
         elif mission_map(origin):
             self.missions['returns'] += 1
+            self.note_mission_beacons(origin)      # if its server had not loaded them at the arrival
         self.creation_report.update(connected_on_supported_map=True, map_id=target, zoning_epoch=self.epoch,
             monorail_enabled=False, recovery_requested=False, recovery_verified=False,
             ordinary_stuck_observed=False, on_atlas_safe_position=False, stable_ground_verified=False,

@@ -76,6 +76,9 @@ ADDED_RUNTIME = frozenset({'armport-client.zip', 'armport_client_package.py', 'a
                            'single_player_content.py', 'single-player-content.zip',
                            # 0.13.65: zone beacon graphs for the shared zone tree (inert without them).
                            'zone_beacon_package.py',
+                           # 0.13.96: a mission map's navigation graph from the navigation map pack
+                           # (inert without COH_MISSION_MAPS=1 and the pack's mission parts).
+                           'mission_beacon_package.py',
                            # 0.13.67: launch receipts (an unchanged install step is not re-checked leaf by leaf).
                            'launch_receipts.py'})
 CHANGED_RUNTIME = frozenset({'diagnostic.py', 'character_server_data_cache.py', 'client_login_diagnostic.py', 'character_creation_diagnostic.py', 'local_login_server.py', 'local_character_server.py', 'character_zoning.py',

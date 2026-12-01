@@ -224,6 +224,9 @@ class ApkNavigationMapAdmissionTests(unittest.TestCase):
         self.assertIn('navigationObjects.getPath() + ":/opt/coh-navigation"', runtime)
         self.assertIn('"COH_NAVIGATION_MAPS=/opt/coh-navigation"', runtime)
         self.assertIn('if (!maps.isAccepted()) {', runtime)
+        # 0.13.96: the parts already imported are bound while a new part (mission maps) is still to import.
+        self.assertIn('File imported = maps.objectsOfImportedParts();', runtime)
+        self.assertIn('navigationMapReport.put("bound", true).put("partial", true);', runtime)
         self.assertIn('AssetPackStore.NAVIGATION_MAPS.id.equals(selectedPackId(selected))', runtime)
         audit = (ROOT / 'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/StorageAudit.java').read_text()
         self.assertIn('||path.equals("navigation-packs")||path.startsWith("navigation-packs/"))return "asset_packs";', audit)

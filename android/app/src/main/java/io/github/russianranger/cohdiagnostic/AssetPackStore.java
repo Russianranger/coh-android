@@ -32,6 +32,7 @@ public final class AssetPackStore {
     private final AssetPackArchive archive;
     private final SetupMemoryGuard guard;
     private final File base;
+    private final int volumeCount;
     public final Kind kind;
     public final String version;
     public AssetPackStore(Context context,JSONObject runtime,AssetPackArchive.Check check,
@@ -70,6 +71,7 @@ public final class AssetPackStore {
             for(int i=0;i<array.length();i++)if(!members.add(array.getString(i)))throw new IOException("Duplicate asset volume member");
             volumes.put(name,members);
         }
+        volumeCount=volumes.size();
         ActivityManager manager=(ActivityManager)context.getSystemService(Context.ACTIVITY_SERVICE);
         ActivityManager.MemoryInfo memory=new ActivityManager.MemoryInfo();Runtime vm=Runtime.getRuntime();
         guard=new SetupMemoryGuard(()->{
@@ -89,6 +91,14 @@ public final class AssetPackStore {
     public boolean contains(String path){return archive.contains(path);}
     /** The verified objects, named by SHA-256 (the guest checks each against the APK's descriptor before use). */
     public File objects()throws IOException{if(!isAccepted())throw new IOException(status());return new File(base,"objects");}
+    /** 0.13.96: the objects of a pack some of whose parts are imported, or null when none is. A pack that
+     *  gains parts in a new version (mission maps beside the zones') keeps the parts of the version before:
+     *  objects are named by SHA-256 and were verified when they were imported. The guest checks every
+     *  object it uses against the APK's descriptor again, so a session may bind them before the rest arrives. */
+    public File objectsOfImportedParts()throws IOException{
+        if(isAccepted())return new File(base,"objects");
+        return archive.missingVolumes().size()<volumeCount?new File(base,"objects"):null;
+    }
     public boolean isAccepted()throws IOException{return archive.isAccepted();}
     public List<String> missingVolumes()throws IOException{return archive.missingVolumes();}
     public File resolve(String path)throws IOException{return archive.resolve(path);}
@@ -130,9 +140,20 @@ public final class AssetPackStore {
             boolean accepted=false;
             if(missing.isEmpty()&&receipt.getCanonicalFile().equals(receipt.getAbsoluteFile())&&Files.isRegularFile(receipt.toPath(),LinkOption.NOFOLLOW_LINKS)&&receipt.length()==raw.length)
                 try(InputStream in=Files.newInputStream(receipt.toPath(),LinkOption.NOFOLLOW_LINKS)){accepted=Arrays.equals(raw,bounded(in,1024*1024));}
+            if(!accepted&&!missing.isEmpty()&&missing.size()<volumes.length()){
+                // 0.13.96: a pack that gained parts keeps the ones already imported (the zone maps) in use.
+                List<String> parts=new ArrayList<>();for(String name:missing)parts.add(partFile(kind,version,name));
+                return kind.label+" "+version+" · imported parts are in use; still to import: "+String.join(", ",parts);
+            }
             return kind.label+" "+version+(accepted?" · verified; reusable with this APK":missing.isEmpty()?" · import a compatible part to finish verification":" · import "+String.join(", ",missing)+" part(s)");
         } catch(FileNotFoundException absent){return kind==ASSETS?"Assets are bundled in this APK":kind.label+": none in this APK";}
         catch(Exception failure){return "Asset pack status unavailable: "+failure.getMessage();}
+    }
+    /** A navigation map volume's release file name (package_navigation_maps.volume_filename); any other volume's own name. */
+    static String partFile(Kind kind,String version,String volume){
+        if(kind!=NAVIGATION_MAPS)return volume;
+        if(volume.equals("maps"))return "COH-Navigation-Maps-"+version+".zip";
+        return volume.matches("maps-[1-9][0-9]?")?"COH-Navigation-Maps-"+version+"-Part-"+volume.substring(5)+".zip":volume;
     }
     private static byte[] bounded(InputStream in,int limit)throws IOException {
         ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] buffer=new byte[8192];int n;

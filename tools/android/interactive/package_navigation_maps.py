@@ -13,6 +13,16 @@ via generate_zone_beacons.manifest_validator) before it enters the pack.
 Layout of --runs: one folder per run id holding run.json and jobs.json (GitHub's
 run and jobs API answers) and the run's coh-zone-beacons-<map> artifact folders.
 A later run listed in --order replaces an earlier run's graph for the same map.
+
+Owner, 2026-11-30: "The mission maps are missing beacon data, please work on adding that
+for all." Mission graphs come from the same workflow's `missions` jobs (--mission-runs,
+--mission-order: the run folders hold coh-mission-beacons-<select>-<batch> artifact
+folders). They enter the pack as 32 archives ("buckets", android/guest/
+mission_beacon_package.py), each with a manifest that pins every map's graph, date file
+and map files. --base takes the zone graphs of a published pack (its descriptor, build
+report and volumes), so a pack with mission graphs keeps every zone file byte for byte:
+a phone that imported the earlier pack already holds those objects and imports only the
+new parts.
 """
 from __future__ import annotations
 import argparse
@@ -24,6 +34,8 @@ import shutil
 import stat
 import zipfile
 import generate_zone_beacons as zone_graphs
+import generate_mission_beacons as mission_batches
+import mission_beacon_package as mission_graphs
 import package_external_assets as assets
 
 FORMAT = 1
@@ -52,6 +64,11 @@ def validate_descriptor(value):
             'Bounded navigation map inventory required')
     graph = zone_graphs.manifest_validator()
     allowed = {'runtime/' + graph.names(m)[key] for m in graph.WORLDS for key in ('archive', 'manifest')}
+    allowed |= {mission_graphs.pack_member(index, key) for index in range(mission_graphs.BUCKETS)
+                for key in ('archive', 'manifest')}
+    for index in range(mission_graphs.BUCKETS):
+        present = {mission_graphs.pack_member(index, key) in files for key in ('archive', 'manifest')}
+        require(len(present) == 1, 'A mission bucket needs its archive and manifest together: %d' % index)
     for name, expected in files.items():
         require(name in allowed and type(expected) is dict and set(expected) == {'bytes', 'sha256'}
                 and type(expected['bytes']) is int and 0 < expected['bytes'] < MAX_VOLUME_BYTES
@@ -132,19 +149,164 @@ def collect(runs_root, order):
     return chosen
 
 
+def is_mission_file(name):
+    return name.startswith('runtime/mission-beacons-')
+
+
 def plan_volumes(files):
-    """The fewest volumes within the budget (largest first), named maps or maps-1, maps-2..."""
+    """The fewest volumes within the budget (largest first), named maps or maps-1, maps-2...
+
+    Zone graphs and mission graphs never share a volume, zones first: a phone that holds the
+    zone objects of an earlier pack imports only the mission parts.
+    """
     bins = []
-    for name in sorted(files, key=lambda n: (-files[n]['bytes'], n)):
-        size = files[name]['bytes']; require(size <= VOLUME_BUDGET, 'A single navigation map file exceeds a volume')
-        for members in bins:
-            if sum(files[m]['bytes'] for m in members) + size <= VOLUME_BUDGET:
-                members.append(name); break
-        else:
-            bins.append([name])
+    for mission in (False, True):
+        own = []
+        for name in sorted((n for n in files if is_mission_file(n) == mission), key=lambda n: (-files[n]['bytes'], n)):
+            size = files[name]['bytes']; require(size <= VOLUME_BUDGET, 'A single navigation map file exceeds a volume')
+            for members in own:
+                if sum(files[m]['bytes'] for m in members) + size <= VOLUME_BUDGET:
+                    members.append(name); break
+            else:
+                own.append([name])
+        bins += own
     if len(bins) == 1:
         return {'maps': sorted(bins[0])}
     return {'maps-%d' % (i + 1): sorted(members) for i, members in enumerate(bins)}
+
+
+def base_pack(directory, work):
+    """The zone graphs of a published pack: every member verified against its descriptor and extracted.
+
+    `directory` holds that pack's navigation-maps-manifest.json, navigation-maps-build-report.json and
+    volume ZIP(s), as its release carries them. Returns (files, inputs, report rows by map id).
+    """
+    directory, work = Path(directory), Path(work)
+    raw = (directory / DESCRIPTOR).read_bytes()
+    descriptor = validate_descriptor(json.loads(raw))
+    require(raw == encoded(descriptor), 'The base pack descriptor is not canonical')
+    report = json.loads((directory / 'navigation-maps-build-report.json').read_bytes())
+    require(report.get('id') == PACK_ID and report.get('version') == descriptor['version']
+            and report.get('descriptor') == file_pin_bytes(raw) and type(report.get('maps')) is dict,
+            'The base pack report differs from its descriptor')
+    graph = zone_graphs.manifest_validator()
+    files, inputs = {}, {}
+    work.mkdir(parents=True, exist_ok=False)
+    for volume in sorted(descriptor['volumes']):
+        path = directory / volume_filename(descriptor['version'], volume)
+        require(file_pin(path) == {k: report['volumes'][path.name][k] for k in ('bytes', 'sha256')},
+                'The base pack volume differs from its build report: ' + path.name)
+        verify_volume(path, descriptor, volume)
+        with zipfile.ZipFile(path) as archive:
+            for name in descriptor['volumes'][volume]:
+                if is_mission_file(name):
+                    continue            # mission graphs are always rebuilt from their batches
+                target = work / name.replace('/', '_')
+                with archive.open('payloads/' + name) as source, target.open('xb') as output:
+                    shutil.copyfileobj(source, output, 1024 * 1024)
+                require(file_pin(target) == descriptor['files'][name], 'Base pack member differs: ' + name)
+                files[name] = descriptor['files'][name]; inputs[name] = target
+    rows = {}
+    for key, row in report['maps'].items():
+        map_id = int(key)
+        require(map_id in graph.WORLDS and all(files.get('runtime/' + graph.names(map_id)[k]) == row[k]
+                for k in ('archive', 'manifest')), 'The base pack report names another graph for map %d' % map_id)
+        rows[map_id] = dict(row, from_pack=descriptor['version'])
+    require(len(files) == 2 * len(rows), 'The base pack holds a zone file its report does not name')
+    return files, inputs, rows
+
+
+def collect_missions(runs_root, order):
+    """Every mission map that passed in the listed runs' batch jobs; a later run replaces an earlier map.
+
+    All batches must come from one generator and one collision world. Returns the chosen maps
+    (their record, run, batch and artifact folder), the world identity, and why each planned map
+    without a graph has none.
+    """
+    chosen, world, reasons, batches = {}, None, {}, []
+    for run_id in order:
+        folder = Path(runs_root) / str(run_id)
+        run = json.loads((folder / 'run.json').read_bytes()); jobs = json.loads((folder / 'jobs.json').read_bytes())
+        require(run.get('id') == run_id and run.get('path') == WORKFLOW and run.get('status') == 'completed'
+                and re.fullmatch('[0-9a-f]{40}', str(run.get('head_sha', ''))), 'Run %s is not a completed zone graph run' % run_id)
+        passed = {}
+        for job in jobs.get('jobs', []):
+            match = re.fullmatch(r'missions \(([0-9]+)\)', str(job.get('name', '')))
+            if match and job.get('conclusion') == 'success':
+                passed[int(match.group(1))] = job.get('id')
+        artifacts = {}
+        for artifact in sorted(folder.glob('coh-mission-beacons-*')):
+            match = re.fullmatch(r'coh-mission-beacons-([a-z]+)-([0-9]+)', artifact.name)
+            if match and artifact.is_dir() and int(match.group(2)) in passed:
+                artifacts[int(match.group(2))] = artifact
+        require(set(artifacts) == set(passed), 'A passed mission batch of run %s has no artifact' % run_id)
+        for batch, artifact in sorted(artifacts.items()):
+            value = mission_batches.validate_batch(artifact, run['head_sha'])
+            require(value['batch'] == batch, 'Mission batch artifact of another batch')
+            identity = {key: value[key] for key in ('source_commit', 'data_commit', 'shared_input_files_sha256')}
+            identity['collision'] = {key: value['collision'][key] for key in ('zone_files_sha256', 'mission_files_sha256')}
+            identity['generator'] = value['generator']
+            require(world in (None, identity), 'Mission batches come from different generators or collision worlds')
+            world = identity
+            batches.append({'run_id': run_id, 'batch': batch, 'select': value['select'], 'job_id': passed[batch],
+                            'planned': len(value['planned']), 'passed': len(value['maps']), 'failed': len(value['failed']),
+                            'not_attempted': len(value['not_attempted']), 'elapsed_seconds': value.get('elapsed_seconds')})
+            for name, row in value['maps'].items():
+                chosen[name] = {'record': {key: row[key] for key in ('files', 'inputs', 'native')},
+                                'run_id': run_id, 'batch': batch, 'folder': artifact,
+                                'generation_seconds': row.get('generation_seconds')}
+                reasons.pop(name, None)
+            for name, row in value['failed'].items():
+                if name not in chosen:
+                    reasons[name] = {'reason': str(row.get('reason'))[:160], 'native_line': str(row.get('native_line'))[:200],
+                                     'run_id': run_id}
+            for name in value['not_attempted']:
+                if name not in chosen:
+                    reasons.setdefault(name, {'reason': 'not attempted (the job ran out of time)', 'run_id': run_id})
+    require(chosen, 'No passed mission map to pack')
+    return chosen, world, reasons, batches
+
+
+def build_buckets(chosen, world, work):
+    """The 32 mission archives and their manifests, checked as the guest checks them."""
+    work = Path(work); work.mkdir(parents=True, exist_ok=False)
+    files, inputs, summary = {}, {}, {}
+    sources = {}
+    for index in range(mission_graphs.BUCKETS):
+        members = {name: row for name, row in sorted(chosen.items()) if mission_graphs.bucket(name) == index}
+        if not members:
+            continue
+        names = mission_graphs.bucket_names(index)
+        manifest = mission_graphs.check_manifest({'format': 1, 'role': mission_graphs.ROLE, 'bucket': index,
+            'buckets': mission_graphs.BUCKETS, 'source_commit': world['source_commit'], 'data_commit': world['data_commit'],
+            'collision': world['collision'], 'shared_input_files_sha256': world['shared_input_files_sha256'],
+            'generator': world['generator'],
+            'maps': {name: dict(row['record'], run_id=row['run_id'], batch=row['batch']) for name, row in members.items()}}, index)
+        raw = encoded(manifest)
+        require(len(raw) <= mission_graphs.MAX_MANIFEST, 'Mission bucket manifest exceeds its bound')
+        (work / names['manifest']).write_bytes(raw)
+        with zipfile.ZipFile(work / names['archive'], 'x', zipfile.ZIP_DEFLATED, compresslevel=6, allowZip64=False) as archive:
+            for name, row in members.items():
+                folder = row['folder']
+                if folder not in sources:
+                    sources[folder] = zipfile.ZipFile(folder / mission_batches.ARCHIVE)
+                for member, expected in sorted(row['record']['files'].items()):
+                    data = sources[folder].read(member)
+                    require(file_pin_bytes(data) == expected, 'Mission graph changed after its batch was checked: ' + member)
+                    info = zipfile.ZipInfo(member, (2026, 1, 1, 0, 0, 0)); info.compress_type = zipfile.ZIP_DEFLATED
+                    info.external_attr = 0o100444 << 16; info.create_system = 3
+                    archive.writestr(info, data, compresslevel=6)
+        for key in ('archive', 'manifest'):
+            member = mission_graphs.pack_member(index, key)
+            files[member] = file_pin(work / names[key]); inputs[member] = work / names[key]
+        summary[str(index)] = {'maps': len(members), 'archive': files[mission_graphs.pack_member(index, 'archive')],
+                               'manifest': files[mission_graphs.pack_member(index, 'manifest')],
+                               'graph_bytes': sum(r['record']['files'][mission_graphs.names(n)['graph']]['bytes']
+                                                  for n, r in members.items()),
+                               'combat_beacons': sum(r['record']['native']['combat_beacons'] for r in members.values())}
+    for source in sources.values():
+        source.close()
+    return files, inputs, summary
 
 
 def write_volume(path, descriptor, volume, inputs):
@@ -190,16 +352,35 @@ def file_pin_bytes(raw):
     return {'bytes': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()}
 
 
-def build(runs_root, order, output, version):
+def build(runs_root, order, output, version, *, base=None, mission_runs=None, mission_order=(), work=None):
     require(re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version), 'Navigation map pack version required')
-    maps = collect(runs_root, order); output = Path(output)
+    require(order or base is not None, 'Zone graphs come from runs, a base pack, or both')
+    output = Path(output)
+    # Everything is collected and checked before the output folder exists.
+    from_runs = collect(runs_root, order) if order else {}
+    collected = collect_missions(mission_runs, mission_order) if mission_order else None
     output.mkdir(parents=True, exist_ok=False)
-    inputs, files = {}, {}
+    work = Path(work) if work is not None else output / '.work'
+    inputs, files, maps = {}, {}, {}
     graph = zone_graphs.manifest_validator()
-    for map_id, row in sorted(maps.items()):
+    if base is not None:
+        files, inputs, maps = base_pack(base, work / 'base')
+    for map_id, row in sorted(from_runs.items()):
+        maps[map_id] = row
         for key in ('archive', 'manifest'):
             name = 'runtime/' + graph.names(map_id)[key]
             inputs[name] = row['paths'][key]; files[name] = row[key]
+    missions = None
+    if collected is not None:
+        chosen, world, reasons, batches = collected
+        mission_files, mission_inputs, buckets = build_buckets(chosen, world, work / 'missions')
+        files.update(mission_files); inputs.update(mission_inputs)
+        missions = {'policy': mission_graphs.POLICY, 'map_count': len(chosen), 'world': world, 'buckets': buckets,
+                    'graph_bytes': sum(row['graph_bytes'] for row in buckets.values()),
+                    'combat_beacons': sum(row['combat_beacons'] for row in buckets.values()),
+                    'batches': batches, 'runs': list(mission_order),
+                    'maps_without_graph': dict(sorted(reasons.items())), 'maps_without_graph_count': len(reasons),
+                    'supergroup_bases': 'none: a base is built from the database, not from a map file'}
     descriptor = validate_descriptor({'format': FORMAT, 'id': PACK_ID, 'version': version,
                                       'files': dict(sorted(files.items())), 'volumes': plan_volumes(files)})
     (output / DESCRIPTOR).write_bytes(encoded(descriptor))
@@ -214,21 +395,38 @@ def build(runs_root, order, output, version):
               'map_count': len(maps), 'maps_without_graph': missing,
               'zones_without_shared_tree_graph_slot': ['Atlas Park (1) and King\'s Row (5) keep their own graphs'],
               'all_members_streamed_and_verified': True, 'device_validated': False}
+    if missions is not None:
+        report['mission_maps'] = missions
+        report['mission_volumes'] = sorted(volume for volume, names in descriptor['volumes'].items()
+                                           if any(is_mission_file(name) for name in names))
     (output / 'navigation-maps-build-report.json').write_bytes(encoded(report))
+    if work.is_dir() and work.parent == output:
+        shutil.rmtree(work)
     return report
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--runs', required=True, type=Path, help='Folder of run-id folders (run.json, jobs.json, artifacts)')
-    parser.add_argument('--order', required=True, help='Run ids, comma separated; a later run replaces an earlier map')
+    parser.add_argument('--runs', type=Path, help='Folder of run-id folders (run.json, jobs.json, artifacts)')
+    parser.add_argument('--order', default='', help='Zone run ids, comma separated; a later run replaces an earlier map')
+    parser.add_argument('--base', type=Path, help='A published pack (descriptor, build report, volumes) whose zone graphs to keep')
+    parser.add_argument('--mission-runs', type=Path, help='Folder of run-id folders holding mission batch artifacts')
+    parser.add_argument('--mission-order', default='', help='Mission run ids, comma separated; a later run replaces an earlier map')
     parser.add_argument('--version', required=True)
     parser.add_argument('--output', required=True, type=Path)
     args = parser.parse_args()
-    order = [int(value) for value in args.order.split(',')]
-    require(len(order) == len(set(order)) and all(value > 0 for value in order), 'Distinct run ids required')
-    result = build(args.runs, order, args.output, args.version)
+    def run_ids(text):
+        values = [int(value) for value in text.split(',')] if text.strip() else []
+        require(len(values) == len(set(values)) and all(value > 0 for value in values), 'Distinct run ids required')
+        return values
+    order, mission_order = run_ids(args.order), run_ids(args.mission_order)
+    require(not order or args.runs is not None, '--order needs --runs')
+    require(not mission_order or args.mission_runs is not None, '--mission-order needs --mission-runs')
+    result = build(args.runs, order, args.output, args.version, base=args.base, mission_runs=args.mission_runs,
+                   mission_order=mission_order)
     print(json.dumps({'status': 'built', 'version': result['version'], 'maps': result['map_count'],
+                      'mission_maps': result.get('mission_maps', {}).get('map_count', 0),
+                      'mission_maps_without_graph': result.get('mission_maps', {}).get('maps_without_graph_count', 0),
                       'maps_without_graph': result['maps_without_graph'],
                       'volumes': {name: {k: v for k, v in row.items()} for name, row in result['volumes'].items()},
                       'descriptor': result['descriptor']}, sort_keys=True))

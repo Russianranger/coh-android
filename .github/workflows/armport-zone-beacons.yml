@@ -52,6 +52,14 @@ on:
         required: false
         type: boolean
         default: false
+      pack_base_version:
+        description: Pack mode - take the zone graphs from this published pack version (e.g. 1.0.0) instead of zone runs
+        required: false
+        default: ''
+      pack_mission_runs:
+        description: Pack mode - add the passed mission batches of these runs (comma separated; a later run wins)
+        required: false
+        default: ''
       mission_select:
         description: Mission maps instead of zones - pilot, small, large or all (tools/android/interactive/mission_maps.py)
         required: false
@@ -92,7 +100,7 @@ jobs:
         env:
           MAP_IDS: ${{ inputs.map_ids }}
           WORKERS: ${{ inputs.workers }}
-          PACK_RUNS: ${{ inputs.pack_runs }}
+          PACK_RUNS: ${{ inputs.pack_runs }}${{ inputs.pack_mission_runs }}
           MISSION_SELECT: ${{ inputs.mission_select }}
           MISSION_BATCHES: ${{ inputs.mission_batches }}
           MISSION_ONLY: ${{ inputs.mission_only }}
@@ -452,14 +460,16 @@ jobs:
   # asset pack. Only maps whose own map job passed enter it (package_navigation_maps.py).
   pack:
     needs: plan
-    if: inputs.pack_runs != ''
+    if: inputs.pack_runs != '' || inputs.pack_mission_runs != ''
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     permissions:
       contents: write
       actions: read
     env:
       PACK_RUNS: ${{ inputs.pack_runs }}
+      PACK_BASE_VERSION: ${{ inputs.pack_base_version }}
+      PACK_MISSION_RUNS: ${{ inputs.pack_mission_runs }}
       PACK_VERSION: ${{ inputs.pack_version }}
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -468,12 +478,35 @@ jobs:
           persist-credentials: false
       - name: Prove the pack builder and the app's importer on fixtures
         working-directory: tools/android/interactive
-        run: python3 -m unittest test_navigation_maps test_zone_beacons
+        run: python3 -m unittest test_navigation_maps test_zone_beacons test_mission_beacons test_mission_beacon_guest test_mission_pack
+      - name: Make room for the pack (the base part, its copy and the mission archives)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h . | tail -1
       - name: Collect each listed run's record, map jobs and map artifacts
         run: |
           set -euo pipefail
           order=$(echo "$PACK_RUNS" | tr -d ' ')
           echo "PACK_ORDER=$order" >> "$GITHUB_ENV"
+          mission_order=$(echo "$PACK_MISSION_RUNS" | tr -d ' ')
+          echo "PACK_MISSION_ORDER=$mission_order" >> "$GITHUB_ENV"
+          [[ "$mission_order" =~ ^([0-9]+(,[0-9]+)*)?$ ]] || { echo 'pack_mission_runs: run ids'; exit 1; }
+          if [ -n "$PACK_BASE_VERSION" ]; then
+            [[ "$PACK_BASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'pack_base_version: a version'; exit 1; }
+            mkdir -p out/pack-base
+            gh release download "coh-navigation-maps-v${PACK_BASE_VERSION}" --repo "$GITHUB_REPOSITORY" --dir out/pack-base \
+              --pattern 'COH-Navigation-Maps-*.zip' --pattern navigation-maps-manifest.json --pattern navigation-maps-build-report.json
+            ls -l out/pack-base
+          fi
+          for run in ${mission_order//,/ }; do
+            mkdir -p "out/mission-runs/$run"
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" > "out/mission-runs/$run/run.json"
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" --jq '.jobs[]' \
+              | jq -s '{jobs: .}' > "out/mission-runs/$run/jobs.json"
+            # Only batches whose job passed are packed; a failed job may have left no artifact.
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" --pattern 'coh-mission-beacons-*' --dir "out/mission-runs/$run" || true
+            ls "out/mission-runs/$run" | head -80
+          done
           for run in ${order//,/ }; do
             mkdir -p "out/pack-runs/$run"
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" > "out/pack-runs/$run/run.json"
@@ -486,15 +519,30 @@ jobs:
       - name: Build the navigation map pack from passed maps only
         run: |
           set -euo pipefail
-          python3 tools/android/interactive/package_navigation_maps.py --runs out/pack-runs --order "$PACK_ORDER" \
-            --version "$PACK_VERSION" --output out/navigation-maps | tee out/navigation-maps-build.json
+          arguments=(--version "$PACK_VERSION" --output out/navigation-maps)
+          if [ -n "$PACK_ORDER" ]; then arguments+=(--runs out/pack-runs --order "$PACK_ORDER"); fi
+          if [ -n "$PACK_BASE_VERSION" ]; then arguments+=(--base out/pack-base); fi
+          if [ -n "$PACK_MISSION_ORDER" ]; then arguments+=(--mission-runs out/mission-runs --mission-order "$PACK_MISSION_ORDER"); fi
+          python3 tools/android/interactive/package_navigation_maps.py "${arguments[@]}" | tee out/navigation-maps-build.json
           python3 - <<'PYCONTROL'
-          import json, pathlib
+          import json, os, pathlib
           report = json.loads(pathlib.Path('out/navigation-maps/navigation-maps-build-report.json').read_bytes())
           summary = {'version': report['version'], 'maps': report['map_count'], 'maps_without_graph': report['maps_without_graph'],
                      'descriptor': report['descriptor'], 'volumes': report['volumes']}
+          missions = report.get('mission_maps')
+          parts = []
+          if missions:
+              summary['mission_maps'] = {key: missions[key] for key in ('map_count', 'maps_without_graph_count', 'graph_bytes',
+                                         'combat_beacons', 'runs')}
+              summary['mission_maps']['buckets'] = len(missions['buckets'])
+              summary['mission_volumes'] = report['mission_volumes']
+              parts = [name for name, row in sorted(report['volumes'].items()) if row['volume'] in report['mission_volumes']]
           print('::notice title=ArmPort navigation map pack::' + json.dumps(summary, sort_keys=True))
+          with open(os.environ['GITHUB_ENV'], 'a') as stream:
+              stream.write('MISSION_PARTS<<PARTS\n' + ''.join('out/navigation-maps/%s\n' % name for name in parts) + 'PARTS\n')
+              stream.write('MISSION_MAPS=%d\n' % (missions['map_count'] if missions else 0))
           PYCONTROL
+          df -h . | tail -1
       - uses: actions/upload-artifact@v4
         with:
           # The APK pins this descriptor; the volumes go to the release.
@@ -504,6 +552,15 @@ jobs:
             out/navigation-maps/navigation-maps-build-report.json
           if-no-files-found: error
           retention-days: 90
+      - uses: actions/upload-artifact@v4
+        if: env.MISSION_PARTS != ''
+        with:
+          # For CI's mission probe (armport-app-runtime navigation_maps_run_id): the mission parts only.
+          name: coh-navigation-maps-mission-parts
+          path: ${{ env.MISSION_PARTS }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
       - name: Publish the navigation map pack as a pre-release
         if: inputs.publish_pack
         run: |
@@ -511,10 +568,12 @@ jobs:
           cd out/navigation-maps
           maps=$(python3 -c "import json; print(json.load(open('navigation-maps-build-report.json'))['map_count'])")
           cat > notes.md <<EOF
-          COH Navigation Maps ${PACK_VERSION}: native navigation graphs (beacons) for ${maps} zones, so pets and NPCs can walk to a target there.
+          COH Navigation Maps ${PACK_VERSION}: native navigation graphs (beacons) for ${maps} zones and ${MISSION_MAPS} mission maps, so pets and NPCs can walk to a target there.
+
+          Parts: with mission maps the pack has several files. Part-1 holds the zones (the same files as pack 1.0.0: a phone that imported 1.0.0 does not need it again); the later parts hold the mission maps. The app names the files it still needs.
 
           Import it in COH Atlas Gameplay with the asset import button, like the asset pack. Each map is checked against your phone's zone world before that zone starts; a map that does not match is skipped and the zone starts without it.
-          Atlas Park and King's Row keep their own graphs (in the asset pack). Source ${GITHUB_SHA}; pack run ${GITHUB_RUN_ID}; generation runs ${PACK_ORDER}.
+          Atlas Park and King's Row keep their own graphs (in the asset pack). Source ${GITHUB_SHA}; pack run ${GITHUB_RUN_ID}; zone generation runs ${PACK_ORDER:-those of pack ${PACK_BASE_VERSION}}; mission generation runs ${PACK_MISSION_ORDER:-none}.
           EOF
           gh release create "coh-navigation-maps-v${PACK_VERSION}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --prerelease --title "COH Navigation Maps ${PACK_VERSION}" --notes-file notes.md \

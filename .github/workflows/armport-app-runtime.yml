@@ -79,10 +79,11 @@ on:
         required: false
         default: false
       mission_probe:
-        description: With stock_travel - the two CI trips are a mission ("/startmission", "/exitmission"), mission maps on (0.13.84)
-        type: boolean
+        # A text input since 0.13.96 (this workflow is at GitHub's limit of 25 inputs): "true" as before,
+        # or the id of a navigation map pack run, whose mission parts the guest then installs from.
+        description: With stock_travel - the two CI trips are a mission (true), or a pack run id - the same with that navigation map pack's mission graphs bound
         required: false
-        default: false
+        default: ''
       base_probe:
         description: With stock_travel - the two CI trips are a supergroup base ("/sgcreate", "/enterbase", "/mapmove 1"), base maps on (0.13.95)
         type: boolean
@@ -152,7 +153,8 @@ env:
   COH_CLIENT_LIBRARY_BOUNDS: ${{ inputs.client_library_bounds && '1' || '' }}
   COH_CLIENT_GROUP_BINS: ${{ inputs.client_group_bins && '1' || '' }}
   COH_KEEP_PREVIOUS_ZONE: ${{ inputs.keep_previous_zone && '1' || '' }}
-  COH_MISSION_PROBE: ${{ inputs.mission_probe && '1' || '' }}
+  COH_MISSION_PROBE: ${{ (inputs.mission_probe != '' && inputs.mission_probe != 'false') && '1' || '' }}
+  NAVIGATION_MAPS_RUN_ID: ${{ (inputs.mission_probe != 'true' && inputs.mission_probe != 'false') && inputs.mission_probe || '' }}
   COH_BASE_PROBE: ${{ inputs.base_probe && '1' || '' }}
   COH_SINGLE_PLAYER_PROBE: ${{ (inputs.single_player_probe == 'true' || inputs.single_player_probe == 'unlock' || inputs.single_player_probe == 'primalist' || inputs.single_player_probe == 'update') && '1' || '' }}
   COH_UPDATE_PROBE: ${{ inputs.single_player_probe == 'update' && '1' || '' }}
@@ -421,6 +423,26 @@ jobs:
           path: ${{ runner.temp }}/external-maps-dbserver
           run-id: ${{ env.EXTERNAL_MAPS_RUN_ID }}
           github-token: ${{ github.token }}
+      - name: Record the navigation map pack run (mission probe with mission graphs)
+        if: env.NAVIGATION_MAPS_RUN_ID != ''
+        env: {GH_TOKEN: '${{ github.token }}'}
+        run: |
+          [[ "$NAVIGATION_MAPS_RUN_ID" =~ ^[0-9]+$ ]] || { echo 'mission_probe: true or a pack run id'; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$NAVIGATION_MAPS_RUN_ID" > "$RUNNER_TEMP/navigation-maps-run.json"
+      - uses: actions/download-artifact@v4
+        if: env.NAVIGATION_MAPS_RUN_ID != ''
+        with:
+          name: coh-navigation-maps
+          path: ${{ runner.temp }}/navigation-maps
+          run-id: ${{ env.NAVIGATION_MAPS_RUN_ID }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        if: env.NAVIGATION_MAPS_RUN_ID != ''
+        with:
+          name: coh-navigation-maps-mission-parts
+          path: ${{ runner.temp }}/navigation-parts
+          run-id: ${{ env.NAVIGATION_MAPS_RUN_ID }}
+          github-token: ${{ github.token }}
       - uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/reference-assets.zip
@@ -434,6 +456,9 @@ jobs:
           fi
           if [ -n "$EXTERNAL_MAPS_RUN_ID" ]; then
             server_args+=(--external-maps-dbserver "$RUNNER_TEMP/external-maps-dbserver" --external-maps-run-json "$RUNNER_TEMP/external-maps-run.json")
+          fi
+          if [ -n "$NAVIGATION_MAPS_RUN_ID" ]; then
+            server_args+=(--navigation-maps "$RUNNER_TEMP/navigation-maps" --navigation-maps-run-json "$RUNNER_TEMP/navigation-maps-run.json" --navigation-parts "$RUNNER_TEMP/navigation-parts")
           fi
           armport/scripts/step.sh "ArmPort app interactive guest" python3 armport/app/interactive_host.py \
             --apk "$RUNNER_TEMP/retained-app/COH-Character-Reopen-0.10.0.apk" \

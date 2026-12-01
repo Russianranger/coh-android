@@ -53,6 +53,9 @@ GUEST_DEPENDENCIES = (
     # Zone beacon graphs for the shared zone tree (0.13.65); installs nothing
     # unless the graph's archive, manifest and lock are all present.
     'zone_beacon_package.py',
+    # 0.13.96: a mission map's navigation graph (navigation map pack); imported by
+    # character_zoning when a mission's server starts.
+    'mission_beacon_package.py',
     # 0.13.67: an unchanged install step is skipped by its launch receipt; imported
     # by character_creation_diagnostic.
     'launch_receipts.py',
@@ -300,13 +303,29 @@ def navigation_maps(directory, run_json):
                     == sorted(descriptor['volumes']), 'The navigation map report differs from its descriptor')
     maps = sorted(int(m) for m in report['maps'])
     guest = maps_pack.zone_graphs.manifest_validator()
+    # 0.13.96 (owner, 2026-11-30): mission maps' graphs, in 32 archives beside the zones' (mission_beacon_package).
+    mission_files = sorted(name for name in descriptor['files'] if maps_pack.is_mission_file(name))
+    missions = report.get('mission_maps')
     package.require(maps and all(('runtime/' + guest.names(m)['archive']) in descriptor['files'] for m in maps)
-                    and len(descriptor['files']) == 2 * len(maps), 'The navigation map report names other maps')
+                    and len(descriptor['files']) == 2 * len(maps) + len(mission_files),
+                    'The navigation map report names other maps')
+    package.require((missions is None) == (not mission_files), 'The navigation map report and descriptor differ on mission maps')
     record = {'format': 1, 'id': descriptor['id'], 'version': descriptor['version'], 'manifest_bytes': len(raw),
               'manifest_sha256': digest, 'release_tag': 'coh-navigation-maps-v' + descriptor['version'],
               'volumes': {name: row['volume'] for name, row in sorted(report['volumes'].items())},
               'pack_run_id': run.get('id'), 'pack_head_sha': run['head_sha'], 'maps': maps,
               'maps_without_graph': report.get('maps_without_graph', []), 'device_validated': False}
+    if missions is not None:
+        buckets = missions.get('buckets', {})
+        package.require(type(missions.get('map_count')) is int and missions['map_count'] > 0 and isinstance(buckets, dict)
+                        and len(mission_files) == 2 * len(buckets)
+                        and all(descriptor['files'].get(maps_pack.mission_graphs.pack_member(int(index), key)) == row.get(key)
+                                for index, row in buckets.items() for key in ('archive', 'manifest'))
+                        and sum(row.get('maps', 0) for row in buckets.values()) == missions['map_count'],
+                        'The navigation map report names other mission archives')
+        record['mission_maps'] = {'maps': missions['map_count'], 'buckets': len(buckets),
+                                  'maps_without_graph': missions.get('maps_without_graph_count'),
+                                  'volumes': report.get('mission_volumes', []), 'runs': missions.get('runs', [])}
     return {maps_pack.DESCRIPTOR: raw}, record
 
 

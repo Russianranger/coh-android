@@ -69,13 +69,13 @@ def map_name(value):
 
 def names(name):
     """The MapServer's own beacon file name for a map (beaconGetBeaconFileName) and its date file."""
-    require(map_name(name) == name, 'Not a mission map name')
+    require(type(name) is str and map_name(name) == name, 'Not a mission map name')
     graph = 'data/server/' + name + '.v8.bcn'
     return {'map': name, 'graph': graph, 'date': graph + '.date'}
 
 
 def bucket(name):
-    require(map_name(name) == name, 'Not a mission map name')
+    require(type(name) is str and map_name(name) == name, 'Not a mission map name')
     return int(hashlib.sha256(name.encode('ascii')).hexdigest()[:8], 16) % BUCKETS
 
 
@@ -196,22 +196,38 @@ def source(assets, navigation, name):
     return {'status': 'found', 'version': descriptor['version'], 'bucket': index, 'pins': pins, **paths}
 
 
-def _target(runtime, name, context):
-    """A file of the server tree under data/, in the tree's own letter case; its folders are made real."""
+def _resolve(runtime, name, context, *, create=False):
+    """runtime/name with every folder and the file itself in the tree's own letter case.
+
+    The names here are lower case (the host's map list); the tree keeps the game data's
+    spelling ("maps/Missions/Office/Office_30/Office_30_Layout_02_01.txt"). Folders must be
+    real directories of the tree; with `create`, missing ones are made (a graph's own) and
+    the file itself may not be a link. A map file is a link to the imported game data, as
+    every immutable input of a server tree is.
+    """
     import atlas_beacon_package as atlas
-    current = Path(runtime); atlas.world.real_directory(current)
-    target = atlas.actual_targets(current, [name], context)[name]
-    for part in target.relative_to(current).parts[:-1]:
+    runtime = Path(runtime); atlas.world.real_directory(runtime)
+    folder, leaf = name.rsplit('/', 1)
+    sentinel = folder + '/.mission-graph'
+    parent = atlas.actual_targets(runtime, [sentinel], context)[sentinel].parent
+    current = runtime
+    for part in parent.relative_to(runtime).parts:
         current /= part
-        if not current.exists(): current.mkdir(mode=0o700)
+        if not current.exists():
+            require(create, 'The tree lacks a folder of ' + name)
+            current.mkdir(mode=0o700)
         atlas.world.real_directory(current)
-    require(not target.is_symlink(), 'Linked mission graph target')
+    with os.scandir(parent) as entries:
+        matches = [entry.name for entry in entries if entry.name.casefold() == leaf.casefold()]
+    require(len(matches) <= 1, 'The tree spells a file in two letter cases: ' + name)
+    target = parent / (matches[0] if matches else leaf)
+    require(not create or not target.is_symlink(), 'Linked mission graph target: ' + name)
     return target
 
 
-def _hash(path, limit, context):
-    """bytes and SHA-256 of a regular file that is not a link itself (a hard-linked read-only source is fine)."""
-    descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+def _hash(path, limit, context, *, follow=False):
+    """bytes and SHA-256 of a bounded regular file; a link is followed only for a map file of the tree."""
+    descriptor = os.open(path, os.O_RDONLY | (0 if follow else getattr(os, 'O_NOFOLLOW', 0)))
     try:
         info = os.fstat(descriptor)
         require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= limit, 'Mission map file is not a bounded regular file')
@@ -245,9 +261,10 @@ def install(found, runtime, name, *, context):
                     elapsed_seconds=round(time.monotonic() - started, 6))
     for key, expected in row['inputs'].items():
         context.check()
-        path = atlas.actual_targets(runtime, [key], context)[key]
-        require(_hash(path, MAX_INPUT_BYTES, context) == expected, 'The tree\'s map file differs from the graph\'s: ' + key)
-    targets = {key: _target(runtime, key, context) for key in row['files']}
+        path = _resolve(runtime, key, context)
+        require(_hash(path, MAX_INPUT_BYTES, context, follow=True) == expected,
+                'The tree\'s map file differs from the graph\'s: ' + key)
+    targets = {key: _resolve(runtime, key, context, create=True) for key in row['files']}
     payloads = {}
     with zipfile.ZipFile(found['archive']) as packed:
         for key, expected in row['files'].items():

@@ -1255,9 +1255,17 @@ public final class ClientRuntime {
             AssetPackStore maps = navigationMaps();
             navigationMapReport = maps.receipt().put("bound", maps.isAccepted());
             if (!maps.isAccepted()) {
-                navigationMapReport.put("reason", "not_imported");
-                line("Navigation maps not imported: zones other than Atlas Park and King's Row start without pathing");
-                return null;
+                // 0.13.96: the pack gained parts (mission maps). The parts already imported, such as the
+                // zone maps of the pack before, are bound; the guest checks each object it uses.
+                File imported = maps.objectsOfImportedParts();
+                if (imported == null) {
+                    navigationMapReport.put("reason", "not_imported");
+                    line("Navigation maps not imported: zones other than Atlas Park and King's Row start without pathing");
+                    return null;
+                }
+                navigationMapReport.put("bound", true).put("partial", true);
+                line("Navigation maps partly imported; missing part(s): " + String.join(", ", maps.missingVolumes()));
+                return imported;
             }
             return maps.objects();
         } catch (Exception unavailable) {
