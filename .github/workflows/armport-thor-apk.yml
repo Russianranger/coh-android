@@ -1,7 +1,7 @@
 name: ArmPort Thor APK (M5 candidate)
 
 # User-authorized M5 development: build and sign COH Atlas
-# Gameplay 0.13.95, the 0.13.36 app plus the ARM64 client option, for the M5
+# Gameplay 0.13.96, the 0.13.36 app plus the ARM64 client option, for the M5
 # Thor play test. Uploads a workflow artifact; publish_release=true (only for a
 # user-approved candidate) also publishes it as a GitHub pre-release.
 on:
@@ -238,7 +238,7 @@ jobs:
               'target', 'status', 'source_commit', 'ndk_version', 'compiler', 'files', 'patches',
               'ioctl_command_filter_patch', 'corresponding_sources')}))
           EOF
-      - name: Build and sign COH Atlas Gameplay 0.13.95
+      - name: Build and sign COH Atlas Gameplay 0.13.96
         env: {COH_INTERACTIVE_KEYSTORE_PASSWORD: android}
         run: |
           mkdir -p out/thor
@@ -265,7 +265,7 @@ jobs:
             --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
             --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --keystore "$RUNNER_TEMP/coh-retained-signing/coh-client-interactive.jks" \
-            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-0.13.95.apk "${server_args[@]}"
+            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-0.13.96.apk "${server_args[@]}"
       - name: Remove retained signing material
         if: always()
         run: rm -rf "$RUNNER_TEMP/coh-retained-signing"
@@ -293,7 +293,7 @@ jobs:
           EOF
       - uses: actions/upload-artifact@v4
         with:
-          name: coh-atlas-gameplay-0.13.95-apk
+          name: coh-atlas-gameplay-0.13.96-apk
           path: out/thor/
           retention-days: 30
           if-no-files-found: error
@@ -308,24 +308,34 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: coh-atlas-gameplay-0.13.95-apk
+          name: coh-atlas-gameplay-0.13.96-apk
           path: apk
-      - name: Publish the 0.13.95 pre-release
+      - name: Publish the 0.13.96 pre-release
         env: {GH_TOKEN: '${{ github.token }}'}
         run: |
           set -euo pipefail
           cd apk
-          test -f COH-Atlas-Gameplay-0.13.95.apk
-          sha256sum COH-Atlas-Gameplay-0.13.95.apk > COH-Atlas-Gameplay-0.13.95.apk.sha256
+          test -f COH-Atlas-Gameplay-0.13.96.apk
+          sha256sum COH-Atlas-Gameplay-0.13.96.apk > COH-Atlas-Gameplay-0.13.96.apk.sha256
           # The pack this APK pins (its build report's record names the pack's release).
           pack=$(python3 -c "import json, sys; r = json.load(open('thor-apk-build-report.json')).get('navigation_map_pack'); print('https://github.com/' + sys.argv[1] + '/releases/tag/' + r['release_tag'] if r else 'its release (see the test sheet)')" "$GITHUB_REPOSITORY")
           cat > notes.md <<EOF
-          COH Atlas Gameplay 0.13.95 (x86 track performance candidate) for the Thor play test.
+          COH Atlas Gameplay 0.13.96 (x86 track performance candidate) for the Thor play test.
 
           Source ${GITHUB_SHA} on ${GITHUB_REF_NAME}; APK run ${GITHUB_RUN_ID}; qualified app runtime ${M4_RUN_ID}.
           In-place update over the installed app; it keeps app data, the saved hero and imported assets.
 
-          New in 0.13.95 (owner's request of 2026-11-30):
+          New in 0.13.96 (owner's request of 2026-11-30, from the Thor test of 0.13.95):
+          - Navigation data for mission maps. In 0.13.95 a mission's server said "Beacon file
+            not loaded", so its enemies and your pets could not walk to a target. The
+            navigation map pack now has a part for mission maps (${pack}); the app installs
+            a mission's map when that mission starts, after checking it against your game
+            data. Needs the Test option "Start mission maps" and the pack's new part, imported
+            once with "Import asset or map pack part". The zone part you already imported
+            stays in use; the app names the file it still needs.
+          - A supergroup base has no navigation data: a base is built from the database, not
+            from a map file.
+          From 0.13.95 (owner's request of 2026-11-30):
           - A fourth tab, Commands. Its buttons type a chat command into the game for you, as
             "Save character / log out" does. The first three: "Create supergroup" (asks for a
             name, then types /sgcreate with it), "Enter base" (/enterbase) and "Exit base"
@@ -377,8 +387,7 @@ jobs:
             taken every two seconds while a zone's files are laid out.
           - "Runtime cleanup needs attention": the process that the cleanup could not inspect
             is looked at again for two seconds and named in the report.
-          Still open in missions: a mission map has no navigation data yet, so enemies inside do
-          not find their way around obstacles.
+          Missions had no navigation data in that version (0.13.96 adds it, with the pack's new part).
           From 0.13.90: a recovered export carries android-interruption.json and operation.log;
           every export holds Android's last 16 exit records.
           From 0.13.89 (seen on the Thor 2026-11-27: the saved game opened, the Primalist was played
@@ -463,8 +472,8 @@ jobs:
             Shown in CI: the game asked for a level 1 office mission's map, the map was started,
             the game loaded it, and the hero left it for the zone and saved. Not known before
             the Thor: enemies and objectives, a mission entered by its door, and the mission
-            files in the shared zone data (CI has no zone asset pack). Mission maps have no
-            navigation data yet, so enemies may stand still. The first session with the option
+            files in the shared zone data (CI has no zone asset pack). Mission maps had no
+            navigation data then (0.13.96 adds it), so enemies stood still. The first session with the option
             prepares the shared zone data once more (a few minutes).
             Leave the mission before you save. A hero saved inside a mission is kept and
             reopens in the zone it entered from, but that launch is reported as failed.
@@ -537,11 +546,12 @@ jobs:
           assets/proot-ioctl/ (PRoot: GPL-2.0-or-later; talloc: LGPL-3.0-or-later). The 0.13.36
           PRoot program is still in the APK, byte for byte.
           Other experiment, off by default: "Draw on the game's own thread (frame rate experiment)".
-          The navigation map pack is unchanged (${pack}); an imported pack stays imported.
+          The navigation map pack has a new part for mission maps (${pack}); the zone part of
+          pack 1.0.0 is unchanged and stays imported.
           Unchanged: any character name the game accepts, one hero per saved game; every zone can
           start; at most two zone servers (three with the optional one); supergroup bases are not served; the full-window view, gear button
           and controller.
-          Test sheet: THOR-TEST-0.13.95.md.
+          Test sheet: THOR-TEST-0.13.96.md.
           EOF
           if [ "$SERVER_OPTION" = true ]; then
             echo "Servers: the CI-built MapServer with trusted prepared data by default (device-run in 0.13.69); unticking Fast server runs the 0.13.36 MapServer." >> notes.md
@@ -550,7 +560,7 @@ jobs:
           else
             echo "Servers: shipping MapServer, so the prepared server caches still load. The Fast server option has no effect in this build." >> notes.md
           fi
-          gh release create "coh-atlas-gameplay-v0.13.95" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --prerelease --title "COH Atlas Gameplay 0.13.95 (performance candidate)" --notes-file notes.md \
-            COH-Atlas-Gameplay-0.13.95.apk COH-Atlas-Gameplay-0.13.95.apk.sha256
-          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v0.13.95"
+          gh release create "coh-atlas-gameplay-v0.13.96" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --title "COH Atlas Gameplay 0.13.96 (performance candidate)" --notes-file notes.md \
+            COH-Atlas-Gameplay-0.13.96.apk COH-Atlas-Gameplay-0.13.96.apk.sha256
+          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v0.13.96"

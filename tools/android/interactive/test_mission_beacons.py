@@ -143,6 +143,17 @@ class Artifact(unittest.TestCase):
         self.assertEqual(batch.validate_batch(self.directory, 'a' * 40), value)
         with self.assertRaises(ValueError): batch.validate_batch(self.directory, 'c' * 40)
 
+    def test_the_jobs_notice_counts_the_batch(self):
+        def timed(value): value.update(setup_seconds=379.0, elapsed_seconds=1577.4)
+        self.write(timed)
+        line = batch.summary(self.directory)
+        self.assertEqual((line['planned'], line['passed'], line['failed'], line['not_attempted'], line['beacons'],
+                          line['graph_bytes'], line['generation_seconds_median'], line['setup_seconds']),
+                         (3, 1, 1, 1, 412, 76, 12.5, 379.0))
+        self.assertEqual(line['failed_sample'], {THOR: 'Native zone graph producer failed'})
+        workflow = (ROOT / '.github/workflows/armport-zone-beacons.yml').read_text()
+        self.assertIn('run: python tools/android/interactive/generate_mission_beacons.py --summary out/mission-beacons', workflow)
+
     def test_refused_batches(self):
         def other_generator(value): value['build_input'] = dict(value['build_input'], patch_sha256='0' * 64)
         def other_world(value): value['collision']['mission_files_sha256'] = '0' * 64

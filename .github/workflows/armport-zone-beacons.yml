@@ -444,10 +444,7 @@ jobs:
       - name: Summarize the batch
         if: always()
         shell: pwsh
-        run: |
-          if (Test-Path out/mission-beacons/mission-beacons-batch-manifest.json) {
-            python -c "import json; v=json.load(open('out/mission-beacons/mission-beacons-batch-manifest.json')); m=v['maps']; g=sorted(r['generation_seconds'] for r in m.values()) or [0]; print('::notice title=ArmPort mission beacon batch '+str(v['batch'])+'::'+json.dumps({'select':v['select'],'batch':v['batch'],'planned':len(v['planned']),'passed':len(m),'failed':len(v['failed']),'not_attempted':len(v['not_attempted']),'beacons':sum(r['native']['combat_beacons'] for r in m.values()),'graph_bytes':sum(sum(f['bytes'] for f in r['files'].values()) for r in m.values()),'generation_seconds_sum':round(sum(g)),'generation_seconds_median':g[len(g)//2],'generation_seconds_max':g[-1],'setup_seconds':v['setup_seconds'],'elapsed_seconds':v['elapsed_seconds'],'failed_sample':dict(list(v['failed'].items())[:6])}))"
-          }
+        run: python tools/android/interactive/generate_mission_beacons.py --summary out/mission-beacons
       - uses: actions/upload-artifact@v4
         if: always()
         with:

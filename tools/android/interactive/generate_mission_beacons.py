@@ -372,7 +372,27 @@ def generate(args):
                       'archive': pin(archive_path), 'elapsed_seconds': manifest['elapsed_seconds']}))
 
 
+def summary(directory):
+    """One line about a batch for the job's notices (any state the manifest was written in)."""
+    value = json.loads((Path(directory) / MANIFEST).read_bytes()); maps = value['maps']
+    seconds = sorted(row['generation_seconds'] for row in maps.values()) or [0]
+    return {'select': value['select'], 'batch': value['batch'], 'planned': len(value['planned']), 'passed': len(maps),
+            'failed': len(value['failed']), 'not_attempted': len(value['not_attempted']),
+            'beacons': sum(row['native']['combat_beacons'] for row in maps.values()),
+            'graph_bytes': sum(sum(pinned['bytes'] for pinned in row['files'].values()) for row in maps.values()),
+            'generation_seconds_sum': round(sum(seconds)), 'generation_seconds_median': seconds[len(seconds) // 2],
+            'generation_seconds_max': seconds[-1], 'setup_seconds': value['setup_seconds'],
+            'elapsed_seconds': value['elapsed_seconds'],
+            'failed_sample': {name: str(row.get('native_line') or row.get('reason'))[:120]
+                              for name, row in list(value['failed'].items())[:6]}}
+
+
 if __name__ == '__main__':
+    if len(sys.argv) == 3 and sys.argv[1] == '--summary':
+        if (Path(sys.argv[2]) / MANIFEST).is_file():
+            value = summary(sys.argv[2])
+            print('::notice title=ArmPort mission beacon batch %d::%s' % (value['batch'], json.dumps(value)))
+        sys.exit(0)
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('donor-apk', 'asset-archive', 'zones-archive', 'zones-manifest', 'generator', 'build-input', 'work', 'output'):
         parser.add_argument('--' + name, required=True, type=Path)
