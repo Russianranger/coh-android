@@ -52,6 +52,22 @@ on:
         required: false
         type: boolean
         default: false
+      mission_select:
+        description: Mission maps instead of zones - pilot, small, large or all (tools/android/interactive/mission_maps.py)
+        required: false
+        default: ''
+      mission_batches:
+        description: Mission map jobs the selection is divided into (1-64; the pilot is 2)
+        required: false
+        default: '8'
+      mission_only:
+        description: Optional batch numbers to run, comma separated (a rerun of some batches)
+        required: false
+        default: ''
+      mission_map_timeout:
+        description: Seconds one mission map's generation may take (120-14400)
+        required: false
+        default: '5400'
 permissions:
   contents: read
   actions: read
@@ -65,6 +81,7 @@ jobs:
     outputs:
       maps: ${{ steps.maps.outputs.maps }}
       workers: ${{ steps.maps.outputs.workers }}
+      mission: ${{ steps.maps.outputs.mission }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -76,12 +93,36 @@ jobs:
           MAP_IDS: ${{ inputs.map_ids }}
           WORKERS: ${{ inputs.workers }}
           PACK_RUNS: ${{ inputs.pack_runs }}
+          MISSION_SELECT: ${{ inputs.mission_select }}
+          MISSION_BATCHES: ${{ inputs.mission_batches }}
+          MISSION_ONLY: ${{ inputs.mission_only }}
+          MISSION_MAP_TIMEOUT: ${{ inputs.mission_map_timeout }}
         run: |
           python3 - <<'PYCONTROL' >> "$GITHUB_OUTPUT"
-          import json, os, re
+          import json, os, re, sys
           import generate_zone_beacons as g
           slots = sorted(g.manifest_validator().WORLDS)
           text = os.environ['MAP_IDS'].strip()
+          mission = []
+          select = os.environ['MISSION_SELECT'].strip()
+          if select and not os.environ['PACK_RUNS'].strip():
+              # Mission maps (owner, 2026-11-30): batches of maps, no zone job.
+              import mission_maps
+              assert re.fullmatch('[1-9][0-9]?', os.environ['MISSION_BATCHES'].strip()), 'mission_batches: 1-64'
+              assert re.fullmatch('[1-9][0-9]{2,4}', os.environ['MISSION_MAP_TIMEOUT'].strip()), 'mission_map_timeout: seconds'
+              plan = mission_maps.plan(select, int(os.environ['MISSION_BATCHES']))
+              mission = [index for index, group in enumerate(plan['groups']) if group]
+              only = os.environ['MISSION_ONLY'].strip()
+              if only:
+                  assert re.fullmatch(r'[0-9]+( *, *[0-9]+)*', only), 'mission_only: batch numbers'
+                  wanted = {int(value) for value in only.split(',')}
+                  assert wanted <= set(mission), 'mission_only names a batch outside the plan'
+                  mission = sorted(wanted)
+              print('::notice title=ArmPort mission beacon plan::' + json.dumps({key: plan[key] for key in
+                    ('select', 'batches', 'maps_total', 'maps_selected', 'maps_sha256')} | {'jobs': mission,
+                    'maps_per_batch': [len(group) for group in plan['groups']]}), file=sys.stderr)
+              text = 'none'
+          print('mission=' + json.dumps(mission, separators=(',', ':')))
           if os.environ['PACK_RUNS'].strip():
               # Pack mode generates nothing.
               assert re.fullmatch(r'[0-9]+( *, *[0-9]+)*', os.environ['PACK_RUNS'].strip()), 'pack_runs: run ids'
@@ -106,7 +147,7 @@ jobs:
 
   generator:
     needs: plan
-    if: needs.plan.outputs.maps != '[]'
+    if: needs.plan.outputs.maps != '[]' || needs.plan.outputs.mission != '[]'
     runs-on: windows-2025-vs2026
     # The two-process compile took about 6-7 minutes (runs 39365299854, 42678203754).
     timeout-minutes: 90
@@ -126,6 +167,8 @@ jobs:
         run: |
           python test_zone_beacons.py -v
           if ($LASTEXITCODE -ne 0) { throw 'Windows zone package validation fixtures failed' }
+          python test_mission_beacons.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'Windows mission batch fixtures failed' }
           python ../../test_pinned_lua_source.py -v
           if ($LASTEXITCODE -ne 0) { throw 'Pinned Lua source fixtures failed' }
       - name: Recover the exact completed zone generator compile
@@ -317,6 +360,93 @@ jobs:
             out/zone-beacons/native-build/
           if-no-files-found: warn
           retention-days: 90
+
+  # Owner, 2026-11-30: "The mission maps are missing beacon data, please work on adding that
+  # for all." One job builds the generator world once and makes its batch of mission maps one
+  # after another (generate_mission_beacons.py); a map that fails is recorded and the job goes on.
+  missions:
+    needs: [plan, generator]
+    if: needs.plan.outputs.mission != '[]'
+    runs-on: windows-2025-vs2026
+    name: missions (${{ matrix.batch }})
+    # The script stops starting maps 5 h 10 min after its own start. Hosted jobs stop at 360.
+    timeout-minutes: 355
+    strategy:
+      # As for the zones (owner, 2026-11-09): up to 8 jobs at once; a failed job does not stop the others.
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        batch: ${{ fromJSON(needs.plan.outputs.mission) }}
+    env:
+      BATCH: ${{ matrix.batch }}
+      WORKERS: ${{ needs.plan.outputs.workers }}
+      RESOURCE_RUN_ID: ${{ inputs.resource_run_id || '38112251836' }}
+      MISSION_SELECT: ${{ inputs.mission_select }}
+      MISSION_BATCHES: ${{ inputs.mission_batches }}
+      MISSION_MAP_TIMEOUT: ${{ inputs.mission_map_timeout }}
+    steps:
+      - name: Preserve exact source bytes
+        shell: pwsh
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: coh-assets-resource-inputs
+          path: out/resources
+          run-id: ${{ env.RESOURCE_RUN_ID }}
+          github-token: ${{ github.token }}
+      - name: Take this run's compiled generator
+        uses: actions/download-artifact@v4
+        with:
+          name: coh-zone-host-generator
+          path: C:/zone-bcn-src
+      - name: Verify the generator's source receipt before execution
+        shell: pwsh
+        run: |
+          python -c "import json,sys; sys.path.insert(0,'tools'); import prepare_zone_beacon_generator_source as p; v=json.load(open('C:/zone-bcn-src/'+p.RECEIPT)); assert v==p.expected(), 'Zone generator receipt differs'; print('zone generator receipt verified')"
+          if ($LASTEXITCODE -ne 0) { throw 'Zone generator receipt differs' }
+      - name: Generate this batch's mission graphs, each with a fresh native CRC/readback/route proof
+        shell: pwsh
+        run: >-
+          python tools/android/interactive/generate_mission_beacons.py --select $env:MISSION_SELECT
+          --batches $env:MISSION_BATCHES --batch $env:BATCH --workers $env:WORKERS
+          --donor-apk out/resources/donor.apk --asset-archive out/resources/reference.zip
+          --zones-archive out/resources/zones-world-supplement.zip
+          --zones-manifest out/resources/zones-world-supplement-manifest.json
+          --generator C:/zone-bcn-src/out/build/vs2026/bin/OptDebug/MapServer.exe
+          --build-input C:/zone-bcn-src/zone-beacon-generator-build-input.json
+          --repository-commit "${{ github.sha }}" --work C:/mission-bcn-run
+          --output out/mission-beacons --map-timeout-seconds $env:MISSION_MAP_TIMEOUT
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coh-mission-beacons-${{ env.MISSION_SELECT }}-${{ env.BATCH }}
+          path: |
+            out/mission-beacons/mission-beacons-batch.zip
+            out/mission-beacons/mission-beacons-batch-manifest.json
+            out/mission-beacons/shared-inputs.json
+          if-no-files-found: warn
+          retention-days: 90
+      - name: Summarize the batch
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path out/mission-beacons/mission-beacons-batch-manifest.json) {
+            python -c "import json; v=json.load(open('out/mission-beacons/mission-beacons-batch-manifest.json')); m=v['maps']; g=sorted(r['generation_seconds'] for r in m.values()) or [0]; print('::notice title=ArmPort mission beacon batch '+str(v['batch'])+'::'+json.dumps({'select':v['select'],'batch':v['batch'],'planned':len(v['planned']),'passed':len(m),'failed':len(v['failed']),'not_attempted':len(v['not_attempted']),'beacons':sum(r['native']['combat_beacons'] for r in m.values()),'graph_bytes':sum(sum(f['bytes'] for f in r['files'].values()) for r in m.values()),'generation_seconds_sum':round(sum(g)),'generation_seconds_median':g[len(g)//2],'generation_seconds_max':g[-1],'setup_seconds':v['setup_seconds'],'elapsed_seconds':v['elapsed_seconds'],'failed_sample':dict(list(v['failed'].items())[:6])}))"
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coh-mission-beacon-evidence-${{ env.MISSION_SELECT }}-${{ env.BATCH }}
+          path: out/mission-beacons/evidence/
+          if-no-files-found: warn
+          retention-days: 30
 
   # Owner, 2026-11-09: the maps reach the phone as a separate pack to import, like the
   # asset pack. Only maps whose own map job passed enter it (package_navigation_maps.py).
