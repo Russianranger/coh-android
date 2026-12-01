@@ -279,7 +279,10 @@ class Install(unittest.TestCase):
                              'no_graph_for_this_map')
         elsewhere = next(name for name in (THOR, 'maps/missions/caves/caves_15/caves_15_layout_01.txt')
                          if package.bucket(name) != self.index)
-        self.assertEqual(package.source(self.assets, self.objects, elsewhere)['status'], 'no_mission_graphs_in_pack')
+        # The pack holds mission graphs, but no bucket for this map: no graph for it (0.13.97; before, this
+        # read 'no_mission_graphs_in_pack', which a full pack never gives).
+        self.assertEqual(package.source(self.assets, self.objects, elsewhere),
+                         {'status': 'no_graph_for_this_map', 'version': '1.1.0'})
         (self.objects / self.pins['archive']['sha256']).unlink()
         self.assertEqual(package.source(self.assets, self.objects, OFFICE),
                          {'status': 'part_not_imported', 'version': '1.1.0', 'bucket': self.index})

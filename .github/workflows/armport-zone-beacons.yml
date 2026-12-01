@@ -459,7 +459,7 @@ jobs:
     needs: plan
     if: inputs.pack_runs != '' || inputs.pack_mission_runs != ''
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 300
     permissions:
       contents: write
       actions: read
@@ -531,9 +531,21 @@ jobs:
           if missions:
               summary['mission_maps'] = {key: missions[key] for key in ('map_count', 'maps_without_graph_count', 'graph_bytes',
                                          'combat_beacons', 'runs')}
-              summary['mission_maps']['buckets'] = len(missions['buckets'])
+              summary['mission_maps']['series'] = {name: {'maps': row['map_count'], 'buckets': len(row['buckets'])}
+                                                   for name, row in missions['series'].items()}
               summary['mission_volumes'] = report['mission_volumes']
-              parts = [name for name, row in sorted(report['volumes'].items()) if row['volume'] in report['mission_volumes']]
+              # For CI's probe: the first series' part(s), and of each later series only its smallest part
+              # (pack 1.2.0's large maps are several GB; the probe's office mission is in the first series).
+              import re
+              descriptor = json.loads(pathlib.Path('out/navigation-maps/navigation-maps-manifest.json').read_bytes())
+              by_series = {}
+              for name, row in sorted(report['volumes'].items()):
+                  if row['volume'] in report['mission_volumes']:
+                      series = re.match(r'runtime/mission-beacons-(?:([a-z])-)?', descriptor['volumes'][row['volume']][0]).group(1) or ''
+                      by_series.setdefault(series, []).append((row['bytes'], name))
+              for series, rows in sorted(by_series.items()):
+                  parts += [name for _, name in (rows if series == '' else [min(rows)])]
+              summary['probe_parts'] = parts
           print('::notice title=ArmPort navigation map pack::' + json.dumps(summary, sort_keys=True))
           with open(os.environ['GITHUB_ENV'], 'a') as stream:
               stream.write('MISSION_PARTS<<PARTS\n' + ''.join('out/navigation-maps/%s\n' % name for name in parts) + 'PARTS\n')
@@ -552,7 +564,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: env.MISSION_PARTS != ''
         with:
-          # For CI's mission probe (armport-app-runtime navigation_maps_run_id): the mission parts only.
+          # For CI's mission probe (armport-app-runtime mission_probe=<this run>): mission parts (see probe_parts).
           name: coh-navigation-maps-mission-parts
           path: ${{ env.MISSION_PARTS }}
           if-no-files-found: error
@@ -567,7 +579,7 @@ jobs:
           cat > notes.md <<EOF
           COH Navigation Maps ${PACK_VERSION}: native navigation graphs (beacons) for ${maps} zones and ${MISSION_MAPS} mission maps, so pets and NPCs can walk to a target there.
 
-          Parts: with mission maps the pack has several files. Part-1 holds the zones (the same files as pack 1.0.0: a phone that imported 1.0.0 does not need it again); the later parts hold the mission maps. The app names the files it still needs.
+          Parts: with mission maps the pack has several files. Part-1 holds the zones (the same files as pack 1.0.0: a phone that imported 1.0.0 does not need it again); the later parts hold the mission maps. A part that an earlier version of the pack already had holds the same files as before and does not need to be imported again. The app names the files it still needs.
 
           Import it in COH Atlas Gameplay with the asset import button, like the asset pack. Each map is checked against your phone's zone world before that zone starts; a map that does not match is skipped and the zone starts without it.
           Atlas Park and King's Row keep their own graphs (in the asset pack). Source ${GITHUB_SHA}; pack run ${GITHUB_RUN_ID}; zone generation runs ${PACK_ORDER:-those of pack ${PACK_BASE_VERSION}}; mission generation runs ${PACK_MISSION_ORDER:-none}.

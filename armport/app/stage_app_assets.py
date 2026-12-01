@@ -316,14 +316,18 @@ def navigation_maps(directory, run_json):
               'pack_run_id': run.get('id'), 'pack_head_sha': run['head_sha'], 'maps': maps,
               'maps_without_graph': report.get('maps_without_graph', []), 'device_validated': False}
     if missions is not None:
-        buckets = missions.get('buckets', {})
-        package.require(type(missions.get('map_count')) is int and missions['map_count'] > 0 and isinstance(buckets, dict)
-                        and len(mission_files) == 2 * len(buckets)
-                        and all(descriptor['files'].get(maps_pack.mission_graphs.pack_member(int(index), key)) == row.get(key)
-                                for index, row in buckets.items() for key in ('archive', 'manifest'))
-                        and sum(row.get('maps', 0) for row in buckets.values()) == missions['map_count'],
+        # Pack 1.2.0 (0.13.97): later maps are further series of archives (mission_beacon_package.SERIES).
+        buckets = maps_pack.mission_buckets(missions)
+        package.require(type(missions.get('map_count')) is int and missions['map_count'] > 0
+                        and len(mission_files) == 2 * sum(len(rows) for rows in buckets.values())
+                        and all(descriptor['files'].get(maps_pack.mission_graphs.pack_member(int(index), key, series)) == row.get(key)
+                                for series, rows in buckets.items() for index, row in rows.items()
+                                for key in ('archive', 'manifest'))
+                        and sum(row.get('maps', 0) for rows in buckets.values() for row in rows.values()) == missions['map_count'],
                         'The navigation map report names other mission archives')
-        record['mission_maps'] = {'maps': missions['map_count'], 'buckets': len(buckets),
+        record['mission_maps'] = {'maps': missions['map_count'], 'buckets': sum(len(rows) for rows in buckets.values()),
+                                  'series': {series: sum(row.get('maps', 0) for row in rows.values())
+                                             for series, rows in sorted(buckets.items())},
                                   'maps_without_graph': missions.get('maps_without_graph_count'),
                                   'volumes': report.get('mission_volumes', []), 'runs': missions.get('runs', [])}
     return {maps_pack.DESCRIPTOR: raw}, record

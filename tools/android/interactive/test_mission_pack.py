@@ -85,9 +85,9 @@ class MissionPack(unittest.TestCase):
         pack.build(self.root / 'zone-runs', [1001], self.root / 'base', '1.0.0')
         self.graphs = {name: ('graph of ' + name).encode() * 20 for name in [*OFFICE, THOR]}
 
-    def build(self, order, version='1.1.0', **keywords):
+    def build(self, order, version='1.1.0', base=None, **keywords):
         output = self.root / ('out-' + version + '-' + '-'.join(map(str, order)))
-        report = pack.build(None, [], output, version, base=self.root / 'base', mission_runs=self.root / 'mission-runs',
+        report = pack.build(None, [], output, version, base=base or self.root / 'base', mission_runs=self.root / 'mission-runs',
                             mission_order=order, **keywords)
         return report, output, json.loads((output / pack.DESCRIPTOR).read_bytes())
 
@@ -112,11 +112,14 @@ class MissionPack(unittest.TestCase):
             pack.verify_volume(output / pack.volume_filename('1.1.0', volume), descriptor, volume)
         missions = report['mission_maps']
         self.assertEqual((report['map_count'], report['maps']['71']['from_pack'], report['mission_volumes']), (1, '1.0.0', ['maps-2']))
-        self.assertEqual((missions['map_count'], missions['maps_without_graph_count'], len(missions['buckets']), missions['runs']),
+        self.assertEqual(sorted(missions['series']), [''])
+        first = missions['series']['']
+        self.assertEqual((missions['map_count'], missions['maps_without_graph_count'], len(first['buckets']), missions['runs']),
                          (4, 2, len(buckets), [2001]))
+        self.assertEqual(pack.mission_buckets(missions), {'': first['buckets']})
         self.assertEqual(missions['maps_without_graph'][OFFICE[3]]['native_line'], 'Host zone collision missing group x')
         self.assertIn('not attempted', missions['maps_without_graph'][OFFICE[4]]['reason'])
-        self.assertEqual(sum(row['maps'] for row in missions['buckets'].values()), 4)
+        self.assertEqual(sum(row['maps'] for row in first['buckets'].values()), 4)
         # Each bucket's manifest is the guest's own format and names only its maps.
         with zipfile.ZipFile(output / 'COH-Navigation-Maps-1.1.0-Part-2.zip') as volume:
             for index in buckets:
@@ -169,12 +172,12 @@ class MissionPack(unittest.TestCase):
             self.assertEqual((manifest['maps'][OFFICE[0]]['run_id'], manifest['maps'][OFFICE[0]]['batch']), (2002, 0))
             with zipfile.ZipFile(volume.open('payloads/' + guest.pack_member(index, 'archive'))) as bucket:
                 self.assertEqual(bucket.read(guest.names(OFFICE[0])['graph']), b'second graph ' * 9)
-        self.assertEqual([(row['run_id'], row['batch'], row['passed']) for row in missions['batches']],
+        self.assertEqual([(row['run_id'], row['batch'], row['passed']) for row in missions['series']['']['batches']],
                          [(2001, 0, 1), (2002, 0, 2)])
         # The same batches give the same bytes.
         again, other, _ = self.build([2001, 2002], version='1.1.1')
-        self.assertEqual({k: v['archive'] for k, v in again['mission_maps']['buckets'].items()},
-                         {k: v['archive'] for k, v in missions['buckets'].items()})
+        self.assertEqual({k: v['archive'] for k, v in again['mission_maps']['series']['']['buckets'].items()},
+                         {k: v['archive'] for k, v in missions['series']['']['buckets'].items()})
 
     def test_refused_inputs(self):
         runs = self.root / 'mission-runs'
@@ -245,7 +248,8 @@ class MissionPack(unittest.TestCase):
         self.assertEqual((record['version'], record['maps'], record['volumes']),
                          ('1.1.0', [71], {'COH-Navigation-Maps-1.1.0-Part-1.zip': 'maps-1',
                                           'COH-Navigation-Maps-1.1.0-Part-2.zip': 'maps-2'}))
-        self.assertEqual(record['mission_maps'], {'maps': 3, 'buckets': len(report['mission_maps']['buckets']),
+        self.assertEqual(record['mission_maps'], {'maps': 3, 'buckets': len(report['mission_maps']['series']['']['buckets']),
+                                                  'series': {'': 3},
                                                   'maps_without_graph': 1, 'volumes': ['maps-2'], 'runs': [2001]})
         changed = json.loads((artifact / 'navigation-maps-build-report.json').read_bytes())
         changed['mission_maps']['map_count'] = 4
@@ -253,6 +257,122 @@ class MissionPack(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'other mission archives'): stage_app_assets.navigation_maps(artifact, run)
         for name in ('build_thor_apk.py', 'stage_app_assets.py'):
             self.assertIn("'mission_beacon_package.py'", (ROOT / 'armport/app' / name).read_text(), name)
+
+    # Owner, 2026-12-01: "Start the large maps now". Pack 1.2.0 adds them to pack 1.1.0.
+    LARGE = ['maps/missions/outdoor_missions/outdoor_eden/outdoor_eden.txt',
+             'maps/missions/unique/v_grandville/arach_conf_complete.txt',
+             'maps/missions/safeguard/safeguard_kr/safeguard_kr.txt']
+
+    def later_pack(self):
+        """Pack 1.1.0 (three offices; one failed) and pack 1.2.0 on top of it (three large maps, the failed office, a repeat)."""
+        runs = self.root / 'mission-runs'
+        mission_run(runs, 2001, {0: {'maps': {name: self.graphs[name] for name in OFFICE[:3]}, 'failed': [OFFICE[3]]}})
+        first = self.build([2001])
+        large = {name: ('large graph of ' + name).encode() * 40 for name in self.LARGE}
+        mission_run(runs, 2002, {0: {'maps': {**large, OFFICE[3]: self.graphs[OFFICE[3]], OFFICE[0]: b'made again ' * 9},
+                                     'failed': [THOR], 'select': 'large'}})
+        second = self.build([2002], version='1.2.0', base=first[1])
+        return first, second, large
+
+    def test_later_maps_are_a_new_series_and_every_earlier_file_keeps_its_bytes(self):
+        (_, old_output, old), (report, output, descriptor), large = self.later_pack()
+        self.assertEqual({name: descriptor['files'][name] for name in old['files']}, old['files'])
+        added = sorted(set(descriptor['files']) - set(old['files']))
+        new_maps = [*self.LARGE, OFFICE[3]]
+        self.assertEqual(added, sorted(guest.pack_member(index, key, 'b') for index in {guest.bucket(name, 'b') for name in new_maps}
+                                       for key in ('archive', 'manifest')))
+        self.assertTrue(all(name.startswith('runtime/mission-beacons-b-') for name in added))
+        self.assertEqual(descriptor['volumes'], {**old['volumes'], 'maps-3': added})
+        for volume in descriptor['volumes']:
+            pack.verify_volume(output / pack.volume_filename('1.2.0', volume), descriptor, volume)
+        missions = report['mission_maps']
+        self.assertEqual((missions['map_count'], sorted(missions['series']), missions['runs'], report['mission_volumes']),
+                         (7, ['', 'b'], [2001, 2002], ['maps-2', 'maps-3']))
+        self.assertEqual((missions['series']['']['from_pack'], missions['series']['']['map_count'],
+                          missions['series']['b']['map_count'], 'from_pack' in missions['series']['b']), ('1.1.0', 3, 4, False))
+        # The office that failed for 1.1.0 passed now; the Thor's map failed now; the repeated office stays where it was.
+        self.assertEqual(sorted(missions['maps_without_graph']), [THOR])
+        with zipfile.ZipFile(output / 'COH-Navigation-Maps-1.2.0-Part-3.zip') as volume:
+            for index in {guest.bucket(name, 'b') for name in new_maps}:
+                value = json.loads(volume.read('payloads/' + guest.pack_member(index, 'manifest', 'b')))
+                guest.check_manifest(value, index, 'b')
+                self.assertEqual(value['series'], 'b')
+                self.assertNotIn(OFFICE[0], value['maps'])
+                with self.assertRaisesRegex(ValueError, 'another world or bucket'): guest.check_manifest(value, index)
+        # A third addition needs a third series, which this guest does not have.
+        mission_run(self.root / 'mission-runs', 2003, {0: {'maps': {THOR: self.graphs[THOR]}}})
+        with self.assertRaisesRegex(ValueError, 'No free mission graph series'):
+            self.build([2003], version='1.3.0', base=output)
+        # Nothing new at all is refused before anything is written.
+        mission_run(self.root / 'mission-runs', 2004, {0: {'maps': {OFFICE[0]: self.graphs[OFFICE[0]]}}})
+        with self.assertRaisesRegex(ValueError, 'already in the base pack'): self.build([2004], version='1.2.1', base=old_output)
+
+    def test_the_guest_asks_every_series(self):
+        (_, old_output, old), (report, output, descriptor), large = self.later_pack()
+        assets = self.root / 'assets'; assets.mkdir()
+        shutil.copyfile(output / pack.DESCRIPTOR, assets / guest.NAVIGATION_DESCRIPTOR)
+        objects = self.root / 'objects'; objects.mkdir()
+        def bring(volume):
+            with zipfile.ZipFile(output / pack.volume_filename('1.2.0', volume)) as archive:
+                for name in descriptor['volumes'][volume]:
+                    raw = archive.read('payloads/' + name); (objects / hashlib.sha256(raw).hexdigest()).write_bytes(raw)
+        guest._MANIFESTS.clear()
+        # Only the zones imported: every mission map waits for its part.
+        bring('maps-1')
+        self.assertEqual(guest.source(assets, objects, OFFICE[0])['status'], 'part_not_imported')
+        # The part of 1.1.0 imported: its maps are found; a large map waits for the new part.
+        bring('maps-2')
+        found = guest.source(assets, objects, OFFICE[0])
+        self.assertEqual((found['status'], found['bucket'], 'series' in found), ('found', guest.bucket(OFFICE[0]), False))
+        waiting = guest.source(assets, objects, self.LARGE[0])
+        self.assertEqual((waiting['status'], waiting['series'], waiting['bucket']),
+                         ('part_not_imported', 'b', guest.bucket(self.LARGE[0], 'b')))
+        # Everything imported.
+        bring('maps-3')
+        found = guest.source(assets, objects, self.LARGE[0])
+        self.assertEqual((found['status'], found['series'], found['version']), ('found', 'b', '1.2.0'))
+        self.assertEqual(guest.source(assets, objects, OFFICE[0]).get('series'), None)
+        self.assertEqual(guest.source(assets, objects, OFFICE[3])['series'], 'b')
+        if os.name == 'nt':
+            return
+        class Context:
+            def check(self): pass
+        runtime = self.root / 'runtime'
+        for name, folder, leaf in ((self.LARGE[0], 'data/maps/Missions/Outdoor_Missions/Outdoor_Eden', 'Outdoor_Eden.txt'),
+                                   (OFFICE[0], 'data/maps/Missions/Office/Office_30', 'Office_30_Layout_01_01.txt')):
+            (runtime / folder).mkdir(parents=True, exist_ok=True)
+            (runtime / folder / leaf).write_bytes(b'map text of ' + name.encode())
+        result = guest.install(guest.source(assets, objects, self.LARGE[0]), runtime, self.LARGE[0], context=Context())
+        self.assertEqual((result['status'], result['series']), ('installed_verified_graph', 'b'))
+        self.assertEqual((runtime / guest.names(self.LARGE[0])['graph']).read_bytes(), large[self.LARGE[0]])
+        result = guest.install(guest.source(assets, objects, OFFICE[0]), runtime, OFFICE[0], context=Context())
+        self.assertEqual((result['status'], 'series' in result), ('installed_verified_graph', False))
+        self.assertEqual((runtime / guest.names(OFFICE[0])['graph']).read_bytes(), self.graphs[OFFICE[0]])
+        # A map no series holds, with every part imported.
+        answer = guest.source(assets, objects, THOR)
+        if answer['status'] == 'found':     # a bucket of its own that does not hold it
+            answer = guest.install(answer, runtime, THOR, context=Context())
+        self.assertEqual((answer['status'], answer['version']), ('no_graph_for_this_map', '1.2.0'))
+        # A pack without mission graphs says so.
+        base = self.root / 'assets-base'; base.mkdir()
+        shutil.copyfile(self.root / 'base' / pack.DESCRIPTOR, base / guest.NAVIGATION_DESCRIPTOR)
+        self.assertEqual(guest.source(base, objects, THOR)['status'], 'no_mission_graphs_in_pack')
+
+    def test_the_apk_records_both_series(self):
+        sys.path.insert(0, str(ROOT / 'armport/app'))
+        import stage_app_assets
+        _, (report, output, descriptor), _ = self.later_pack()
+        artifact = self.root / 'artifact'; artifact.mkdir()
+        for name in (pack.DESCRIPTOR, 'navigation-maps-build-report.json'):
+            shutil.copyfile(output / name, artifact / name)
+        run = self.root / 'pack-run.json'
+        run.write_text(json.dumps({'id': 46700000001, 'path': pack.WORKFLOW, 'status': 'completed', 'conclusion': 'success',
+                                   'head_sha': 'c' * 40}))
+        _, record = stage_app_assets.navigation_maps(artifact, run)
+        buckets = pack.mission_buckets(report['mission_maps'])
+        self.assertEqual(record['mission_maps'], {'maps': 7, 'buckets': len(buckets['']) + len(buckets['b']),
+                                                  'series': {'': 3, 'b': 4}, 'maps_without_graph': 1,
+                                                  'volumes': ['maps-2', 'maps-3'], 'runs': [2001, 2002]})
 
     def test_a_phone_with_the_zone_pack_imports_only_the_new_part(self):
         """The shipped AssetPackArchive: 1.0.0 imported, then the 1.1.0 descriptor names only the mission part as missing."""

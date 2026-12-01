@@ -3310,7 +3310,7 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                 result = mission_beacon_package.install(found, runtime, name, context=self.ctx)
             else:
                 result = {'format': 1, 'verified': False, 'map': name, 'status': found['status'],
-                          **{key: found[key] for key in ('version', 'bucket') if key in found}}
+                          **{key: found[key] for key in ('version', 'bucket', 'series') if key in found}}
         except base.Cancelled:
             raise
         except (base.DiagnosticError, OSError, ValueError, KeyError, TypeError, ImportError, struct.error,

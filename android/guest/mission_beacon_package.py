@@ -8,9 +8,11 @@ all." Without a graph a mission's enemies and the hero's pets cannot walk to a t
 The graphs are made on the host (tools/android/interactive/generate_mission_beacons.py)
 from the world a mission's server runs in on the phone: the shared zone tree with the
 mission maps' own collision leaves. They reach the phone in the navigation map pack, in
-32 archives ("buckets"); a map's bucket follows from its name alone, so no index is
+archives ("buckets"); a map's bucket follows from its name alone, so no index is
 needed. The APK's pack descriptor pins each bucket's manifest; the manifest pins each
-map's graph, its date file and the map's own text files. A graph is installed only when
+map's graph, its date file and the map's own text files. Maps added to the pack later
+are a new series of buckets with its own archives (SERIES), so a part of the pack that a
+phone already holds stays byte for byte and only the new parts are imported. A graph is installed only when
 the map files in the tree are the ones it was made from. A supergroup base has no graph
 here: its server builds the base from the database, not from a map file.
 
@@ -33,6 +35,11 @@ import zone_index
 ROLE = 'authentic_native_mission_beacon_graphs'
 POLICY = 'native_mission_graph_pinned_map_files_fresh_crc_readback_v1'
 BUCKETS = 32
+# Series and their bucket counts. '' is pack 1.1.0 (0.13.96: the 2,246 maps under 1 MB of
+# map text); 'b' is pack 1.2.0 (owner, 2026-12-01: "Start the large maps now": the 276
+# outdoor and zone-sized maps). A later series is asked first.
+SERIES = {'': BUCKETS, 'b': 16}
+SERIES_ORDER = ('b', '')
 # character_zoning.MISSION_MAP_NAME, and the host generator's length bound.
 MAP_NAME = re.compile(r'maps/missions/(?:[a-z0-9_][a-z0-9_.-]{0,63}/){1,8}[a-z0-9_][a-z0-9_.-]{0,95}\.txt')
 MAX_NAME = 200
@@ -76,19 +83,20 @@ def names(name):
     return {'map': name, 'graph': graph, 'date': graph + '.date'}
 
 
-def bucket(name):
-    require(type(name) is str and map_name(name) == name, 'Not a mission map name')
-    return int(hashlib.sha256(name.encode('ascii')).hexdigest()[:8], 16) % BUCKETS
+def bucket(name, series=''):
+    require(type(name) is str and map_name(name) == name and series in SERIES, 'Not a mission map name')
+    return int(hashlib.sha256(name.encode('ascii')).hexdigest()[:8], 16) % SERIES[series]
 
 
-def bucket_names(index):
-    require(type(index) is int and 0 <= index < BUCKETS, 'Mission graph bucket outside its range')
-    prefix = 'mission-beacons-%02d' % index
+def bucket_names(index, series=''):
+    require(series in SERIES and type(index) is int and 0 <= index < SERIES[series],
+            'Mission graph bucket outside its range')
+    prefix = 'mission-beacons-%s%02d' % (series + '-' if series else '', index)
     return {'archive': prefix + '.zip', 'manifest': prefix + '-manifest.json'}
 
 
-def pack_member(index, key):
-    return 'runtime/' + bucket_names(index)[key]
+def pack_member(index, key, series=''):
+    return 'runtime/' + bucket_names(index, series)[key]
 
 
 def good_pin(record, limit):
@@ -127,10 +135,12 @@ def check_record(name, row):
     return row
 
 
-def check_manifest(value, index):
-    """A bucket's manifest: this world, this bucket, and only maps that belong in it."""
-    require(isinstance(value, dict) and value.get('format') == 1 and value.get('role') == ROLE
-            and value.get('bucket') == index and value.get('buckets') == BUCKETS
+def check_manifest(value, index, series=''):
+    """A bucket's manifest: this world, this series and bucket, and only maps that belong in it."""
+    require(series in SERIES and isinstance(value, dict) and value.get('format') == 1 and value.get('role') == ROLE
+            and value.get('bucket') == index and value.get('buckets') == SERIES[series]
+            # The first series' manifests (pack 1.1.0) carry no series name.
+            and (value.get('series') == series if series else 'series' not in value)
             and value.get('source_commit') == SOURCE_COMMIT and value.get('data_commit') == DATA_COMMIT
             and isinstance(value.get('collision'), dict)
             and value['collision'].get('zone_files_sha256') == zone_index.COLLISION_FILES_SHA256
@@ -139,12 +149,13 @@ def check_manifest(value, index):
             and isinstance(value.get('maps'), dict) and 0 < len(value['maps']) <= MAX_MAPS,
             'Mission graph manifest is for another world or bucket')
     for name, row in value['maps'].items():
-        require(map_name(name) == name and bucket(name) == index, 'Mission graph in another map\'s bucket: ' + str(name))
+        require(map_name(name) == name and bucket(name, series) == index,
+                'Mission graph in another map\'s bucket: ' + str(name))
         check_record(name, row)
     return value
 
 
-def read_manifest(path, expected, index):
+def read_manifest(path, expected, index, series=''):
     """A bucket manifest that equals the APK descriptor's pin; parsed once a session."""
     path = Path(path)
     require(good_pin(expected, MAX_MANIFEST), 'Invalid mission graph manifest pin')
@@ -155,7 +166,7 @@ def read_manifest(path, expected, index):
         raw = path.read_bytes()
         require(len(raw) == expected['bytes'] and hashlib.sha256(raw).hexdigest() == expected['sha256'],
                 'Mission graph manifest differs from the APK\'s pin')
-        _MANIFESTS[key] = check_manifest(json.loads(raw), index)
+        _MANIFESTS[key] = check_manifest(json.loads(raw), index, series)
     return _MANIFESTS[key]
 
 
@@ -176,26 +187,45 @@ def navigation_descriptor(assets):
 def source(assets, navigation, name):
     """Where a map's graph is in the imported pack, or the reason it has none.
 
-    {'status': 'found', archive, manifest (paths of objects named by SHA-256), pins, bucket, version}
-    or {'status': 'no_pack' | 'no_mission_graphs_in_pack' | 'part_not_imported'}.
+    {'status': 'found', archive, manifest (paths of objects named by SHA-256), pins, bucket, series,
+    version} or {'status': 'no_pack' | 'no_mission_graphs_in_pack' | 'part_not_imported' |
+    'no_graph_for_this_map'}. Every
+    series the descriptor names is asked, the latest first; 'found' names the series whose
+    manifest holds the map, or, when none does and every part is imported, the last one asked
+    (`install` then answers 'no_graph_for_this_map'). A part that is not imported counts only
+    when no imported series holds the map.
     """
     descriptor = None if navigation is None else navigation_descriptor(assets)
     if descriptor is None:
         return {'status': 'no_pack'}
-    index = bucket(name)
-    pins = {key: descriptor['files'].get(pack_member(index, key)) for key in ('archive', 'manifest')}
-    if not (good_pin(pins['archive'], MAX_ARCHIVE) and good_pin(pins['manifest'], MAX_MANIFEST)):
-        return {'status': 'no_mission_graphs_in_pack', 'version': descriptor['version']}
     root = Path(navigation)
-    require(root.is_dir() and not root.is_symlink(), 'Navigation map objects are not a real directory')
-    paths = {key: root / pins[key]['sha256'] for key in pins}
-    for key, path in paths.items():
+    asked = missing = None
+    for series in SERIES_ORDER:
+        index = bucket(name, series)
+        pins = {key: descriptor['files'].get(pack_member(index, key, series)) for key in ('archive', 'manifest')}
+        if not (good_pin(pins['archive'], MAX_ARCHIVE) and good_pin(pins['manifest'], MAX_MANIFEST)):
+            continue
+        require(root.is_dir() and not root.is_symlink(), 'Navigation map objects are not a real directory')
+        paths = {key: root / pins[key]['sha256'] for key in pins}
+        here = {'version': descriptor['version'], 'bucket': index, **({'series': series} if series else {})}
         try:
-            info = path.lstat()
+            for key, path in paths.items():
+                info = path.lstat()
+                require(stat.S_ISREG(info.st_mode) and info.st_size == pins[key]['bytes'],
+                        'Imported mission graph object differs')
         except FileNotFoundError:
-            return {'status': 'part_not_imported', 'version': descriptor['version'], 'bucket': index}
-        require(stat.S_ISREG(info.st_mode) and info.st_size == pins[key]['bytes'], 'Imported mission graph object differs')
-    return {'status': 'found', 'version': descriptor['version'], 'bucket': index, 'pins': pins, **paths}
+            missing = missing or dict(here, status='part_not_imported')
+            continue
+        asked = dict(here, status='found', pins=pins, **paths)
+        if name in read_manifest(paths['manifest'], pins['manifest'], index, series)['maps']:
+            return asked
+    if missing is not None:
+        return missing
+    if asked is not None:
+        return asked
+    if any(type(key) is str and key.startswith('runtime/mission-beacons-') for key in descriptor['files']):
+        return {'status': 'no_graph_for_this_map', 'version': descriptor['version']}    # no bucket of its own
+    return {'status': 'no_mission_graphs_in_pack', 'version': descriptor['version']}
 
 
 def _resolve(runtime, name, context, *, create=False):
@@ -269,9 +299,11 @@ def install(found, runtime, name, *, context):
     """
     started = time.monotonic(); runtime = Path(runtime); own = names(name)
     require(isinstance(found, dict) and found.get('status') == 'found', 'No mission graph source')
-    manifest = read_manifest(found['manifest'], found['pins']['manifest'], found['bucket'])
+    series = found.get('series', '')
+    manifest = read_manifest(found['manifest'], found['pins']['manifest'], found['bucket'], series)
     row = manifest['maps'].get(name)
-    result = {'format': 1, 'policy': POLICY, 'map': name, 'bucket': found['bucket'], 'version': found.get('version')}
+    result = {'format': 1, 'policy': POLICY, 'map': name, 'bucket': found['bucket'], 'version': found.get('version'),
+              **({'series': series} if series else {})}
     if row is None:
         return dict(result, verified=False, status='no_graph_for_this_map',
                     elapsed_seconds=round(time.monotonic() - started, 6))
