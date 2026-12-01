@@ -71,6 +71,24 @@ class Names(unittest.TestCase):
         for name in (OFFICE, THOR):
             self.assertEqual(host.names(name), package.names(name))
 
+    def test_the_module_needs_only_what_every_guest_has(self):
+        # CI probe 46564264423: "No module named 'atlas_beacon_package'" (CI's guest has no Atlas graph installer).
+        import ast
+        guest = ROOT / 'android/guest'
+        tree = ast.parse((guest / 'mission_beacon_package.py').read_text())
+        local = set()
+        for node in ast.walk(tree):
+            names = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
+                     else [node.module] if isinstance(node, ast.ImportFrom) else [])
+            local.update(name for name in names if name and (guest / (name + '.py')).is_file())
+        self.assertEqual(local, {'mission_index', 'zone_index', 'atlas_world_assets'})
+        server = (guest / 'local_character_server.py').read_text()
+        self.assertIn('\nimport atlas_world_assets as world\n', server)      # imported by every session
+        sys.path.insert(0, str(ROOT / 'armport/app'))
+        import stage_app_assets
+        staged = set(stage_app_assets.GUEST_DEPENDENCIES) | set(stage_app_assets.ZONING_HELPERS)
+        self.assertLessEqual({'mission_beacon_package.py', 'mission_index.py', 'zone_index.py'}, staged)
+
     def test_every_map_has_one_bucket_and_the_buckets_are_all_used(self):
         import mission_maps
         names = sorted(mission_maps.maps())
@@ -317,8 +335,18 @@ class ZoningHook(unittest.TestCase):
         result = self.run_install(self.fixture.objects)
         self.assertEqual((result['status'], result['verified']), ('not_installed', False))
         self.assertIn('map file differs', result['error'])
+        self.assertTrue(result['error'].startswith('ValueError: '))
         self.assertEqual(self.value.missions['navigation'], {'no_graph': 1, 'not_installed': 1})
         self.assertEqual(self.value.missions['starts'][-1]['navigation']['status'], 'not_installed')
+
+    def test_a_missing_module_is_reported_and_the_mission_still_starts(self):
+        import mission_beacon_package
+        def absent(*arguments, **keywords): raise ModuleNotFoundError("No module named 'atlas_beacon_package'")
+        with patch.object(mission_beacon_package, 'install', absent):
+            result = self.run_install(self.fixture.objects)
+        self.assertEqual((result['status'], result['verified']), ('not_installed', False))
+        self.assertIn("ModuleNotFoundError: No module named 'atlas_beacon_package'", result['error'])
+        self.assertEqual(self.value.missions['navigation'], {'not_installed': 1})
 
     def test_a_zone_and_a_base_are_left_alone(self):
         self.assertIsNone(self.value.install_mission_beacon_graph(7, self.fixture.runtime))

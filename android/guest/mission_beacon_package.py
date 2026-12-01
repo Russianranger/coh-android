@@ -24,6 +24,7 @@ from pathlib import Path
 import re
 import stat
 import struct
+import tempfile
 import time
 import zipfile
 import mission_index
@@ -47,6 +48,7 @@ NAVIGATION_ROOT = '/opt/coh-navigation'
 # The generator's source and data, as for every graph (atlas_beacon_package).
 SOURCE_COMMIT = '0b75ade0c801735e10c5798f641948a45cc50488'
 DATA_COMMIT = 'd51533ec8e6a9cf726b9214968077a05fdcf19f3'
+EPOCH = 1767225600                  # the time every installed world file carries
 _MANIFESTS = {}                     # (path, sha256) -> a bucket's checked manifest, for the session
 
 
@@ -205,18 +207,20 @@ def _resolve(runtime, name, context, *, create=False):
     the file itself may not be a link. A map file is a link to the imported game data, as
     every immutable input of a server tree is.
     """
-    import atlas_beacon_package as atlas
-    runtime = Path(runtime); atlas.world.real_directory(runtime)
+    # atlas_world_assets is in every guest (local_character_server imports it); atlas_beacon_package
+    # is not in CI's (probe 46564264423: "No module named 'atlas_beacon_package'").
+    import atlas_world_assets as world
+    runtime = Path(runtime); world.real_directory(runtime)
     folder, leaf = name.rsplit('/', 1)
     sentinel = folder + '/.mission-graph'
-    parent = atlas.actual_targets(runtime, [sentinel], context)[sentinel].parent
+    parent = world.resolve_targets(runtime, [sentinel], context)[sentinel].parent
     current = runtime
     for part in parent.relative_to(runtime).parts:
         current /= part
         if not current.exists():
             require(create, 'The tree lacks a folder of ' + name)
             current.mkdir(mode=0o700)
-        atlas.world.real_directory(current)
+        world.real_directory(current)
     with os.scandir(parent) as entries:
         matches = [entry.name for entry in entries if entry.name.casefold() == leaf.casefold()]
     require(len(matches) <= 1, 'The tree spells a file in two letter cases: ' + name)
@@ -243,6 +247,19 @@ def _hash(path, limit, context, *, follow=False):
     return {'bytes': total, 'sha256': digest.hexdigest()}
 
 
+def _write(path, raw):
+    """A new read-only file in place of whatever was there, never written in place."""
+    fd, name = tempfile.mkstemp(prefix='.mission-graph-', dir=path.parent)
+    temporary = Path(name)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(raw); stream.flush(); os.fsync(stream.fileno())
+        temporary.chmod(0o400); os.utime(temporary, (EPOCH, EPOCH))
+        os.replace(temporary, path)
+    finally:
+        if temporary.exists(): temporary.unlink()
+
+
 def install(found, runtime, name, *, context):
     """Verify one map's graph (a `source` result with status 'found') and write it into the server tree.
 
@@ -250,7 +267,6 @@ def install(found, runtime, name, *, context):
     object library is the tree's own: its zone and mission leaves are installed from pinned
     archives by the list this manifest names (zone_index, mission_index).
     """
-    import atlas_beacon_package as atlas
     started = time.monotonic(); runtime = Path(runtime); own = names(name)
     require(isinstance(found, dict) and found.get('status') == 'found', 'No mission graph source')
     manifest = read_manifest(found['manifest'], found['pins']['manifest'], found['bucket'])
@@ -288,7 +304,7 @@ def install(found, runtime, name, *, context):
                 continue
             require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, 'Mission graph target is not a private file')
             target.chmod(0o600); target.unlink()
-        atlas.atomic_bytes(target, raw); installed += 1
+        _write(target, raw); installed += 1
     return dict(result, verified=True, status='installed_verified_graph' if installed else 'reused_verified_graph',
                 installed_files=installed, map_files_checked=len(row['inputs']),
                 graph_bytes=row['files'][own['graph']]['bytes'], full_world_crc=row['native']['full_world_crc'],

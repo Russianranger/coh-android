@@ -3313,8 +3313,11 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                           **{key: found[key] for key in ('version', 'bucket') if key in found}}
         except base.Cancelled:
             raise
-        except (base.DiagnosticError, OSError, ValueError, KeyError, TypeError, struct.error, zipfile.BadZipFile) as failure:
-            result = {'format': 1, 'verified': False, 'map': name, 'status': 'not_installed', 'error': str(failure)[:300]}
+        except (base.DiagnosticError, OSError, ValueError, KeyError, TypeError, ImportError, struct.error,
+                zipfile.BadZipFile) as failure:
+            # Never the mission's failure: it starts without pathing, as before 0.13.96.
+            result = {'format': 1, 'verified': False, 'map': name, 'status': 'not_installed',
+                      'error': (type(failure).__name__ + ': ' + str(failure))[:300]}
         result['elapsed_seconds'] = round(time.monotonic() - started, 6)
         counters = self.missions.setdefault('navigation', {})
         key = {'installed_verified_graph': 'installed', 'reused_verified_graph': 'reused',
