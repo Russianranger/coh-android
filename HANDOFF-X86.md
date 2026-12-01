@@ -623,6 +623,127 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 0.13.96 (111): navigation data for mission maps
+
+Owner, 2026-11-30 19:00 CST, with exports 20261201-005805 (setup) and -005827 (play)
+of 0.13.95: "The mission maps are missing beacon data, please work on adding that
+for all. If there are questions please ask".
+
+The export: with "Start mission maps" the hero entered Operative Kuzmin's mission
+from Mercy Island (map 915, `maps/missions/unique/i21_unique_maps/mercy_island/
+operative_kuzmin/hidden_longbow_base.txt`, served by the waiting spare: arrival
+4.9 s after the request), stayed 107 s and left; the server ended with exit code 0.
+Its console: "loading beacons.. Beacon file not loaded for map: MAPS/MISSIONS/UNIQUE/
+I21_UNIQUE_MAPS/MERCY_ISLAND/OPERATIVE_KUZMIN/HIDDEN_LONGBOW_BASE.TXT". This is the
+first mission seen entered on the Thor since 0.13.91's fix. The export holds no
+`game_command_*` line (the Commands tab was not used in it) and no `ARMPORT_QUIT_V1`.
+
+- **Which files are maps** (`tools/android/interactive/mission_maps.py`):
+  `upstream/i24/data/maps/missions` holds 5,105 `.txt` files; 2,569 are layers
+  (`..._layer_...`: 1,913 imported by another file with `Import`, 656 no longer
+  imported), 2,536 are maps (`mission.mapspecs` names 1,844 of them). A map's inputs
+  are its file and the layers it imports (54 of those belong to a city zone).
+  Selections: `small` 2,260 maps (own and imported text under 1 MB), `large` 276,
+  `pilot` 43.
+- **Generator** (`patches/zone-beacons/0001`, regenerated as a diff of the
+  Atlas-patched sources): `COH_ZONE_BEACON_MAP` may name `maps/missions/...` (24 to
+  200 characters, `-` allowed, no `..`); for such a map the verification asks for
+  one beacon and counts connections and routes, where a zone keeps more than 1000
+  connected beacons and 32 routes. One compile serves zones and missions.
+- **Batches** (`generate_mission_beacons.py`, job `missions` of
+  `armport-zone-beacons.yml`, inputs `mission_select`, `mission_batches`,
+  `mission_only`, `mission_map_timeout`; up to 8 jobs at once): one job builds the
+  zone generator's world plus `mission_index.COLLISION_FILES` once (about 6.5 min)
+  and makes its maps one after another: generation with three owned workers, then
+  one fresh process (collision CRC against the date file, graph readback, routes).
+  A failed map is recorded with the native line that names it; maps that cannot
+  start before the job's budget (5 h 10 min) are recorded as not attempted. The
+  artifact `coh-mission-beacons-<select>-<batch>` holds the graphs, a manifest
+  (each map's graph, date file, map files and native witness) and the world's
+  input list; `validate_batch` checks it.
+- **Pack** (`package_navigation_maps.py`): `--base` takes a published pack's zone
+  files byte for byte; `--mission-runs` adds passed batches as 32 archives
+  (`runtime/mission-beacons-NN.zip` and `-manifest.json`; a map's archive is
+  `sha256(name)[:8] % 32`, so no index is needed). Zone and mission files never
+  share a volume: `maps-1` is the zones, `maps-2`... the missions
+  (`COH-Navigation-Maps-<version>-Part-N.zip`). Pack job inputs `pack_base_version`,
+  `pack_mission_runs`; artifact `coh-navigation-maps-mission-parts` for CI.
+- **Guest** (`android/guest/mission_beacon_package.py`, shipped):
+  `character_zoning.install_mission_beacon_graph` runs before a mission's server
+  gets its map, on its own start (`_spawn_map`) and when a spare is assigned
+  (`_assign_spare`). The APK's descriptor pins the archive's manifest; the manifest
+  pins the map's graph, date file and map files. The tree's map files (found in the
+  tree's own letter case, read through their links to the game data) must equal
+  the pins; then `data/server/<map>.v8.bcn` and `.date` are written (the name
+  `beaconGetBeaconFileName` asks for). Anything else leaves the mission as before.
+  Report: `stock_travel.mission_maps.starts[].navigation` (status, beacons,
+  bucket, seconds), `.beacons` (`loaded` / `not_loaded`, from the server's console at
+  the arrival or the return) and counters under `mission_maps.navigation`.
+  A supergroup base has no map file and no graph.
+- **App**: `AssetPackStore.objectsOfImportedParts`: a session binds the parts that
+  are imported while a new part is still missing (the guest checks every object it
+  uses), so the zones keep their navigation after the update; the status line names
+  the file still to import. `stage_app_assets.navigation_maps` admits the mission
+  archives and records `mission_maps`.
+- **CI probe**: `armport-app-runtime.yml` is at GitHub's limit of 25 inputs, so
+  `mission_probe` is now text: `true`, or a pack run id, whose descriptor and
+  mission parts the host binds at `/opt/coh-navigation` (`navigation_objects`).
+  `require_mission_navigation` then asks for an installed graph and the server's
+  "loading beacons.. done" (`MISSION_NAVIGATION_V1` in the job log).
+
+Tests: `test_mission_beacons` (12), `test_mission_beacon_guest` (20),
+`test_mission_pack` (8, one with the shipped `AssetPackArchive`: after pack 1.0.0
+only `maps-2` is missing, and importing it completes the pack),
+`armport/tests/test_mission_navigation_probe` (5).
+
+The guest module imports only the standard library, `mission_index`, `zone_index` and
+(inside `_resolve`) `atlas_world_assets`: CI's guest has no `atlas_beacon_package`
+(probe 46564264423 failed on that import), so the module has its own atomic write, and
+the hook also turns an `ImportError` into `not_installed`.
+
+CI at `78adbcbcb` (generator compiled once in the pilot, 46552840398 at `82ce93598`):
+
+| Run | What | Result |
+| --- | --- | --- |
+| 46552840398 | pilot, 40 interiors + 3 large | 40/40 passed (879 to 10,197 beacons, generation 8-200 s, median 13 s); the large batch was cancelled: its smallest map (`granite_caves_harvan`, 1.0 MB text) had over 82,600 beacons after 24 min |
+| 46559252753 | pilot pack 1.0.1 (not published) | Part-1 1,440,496,493 bytes, Part-2 8,446,811 bytes (40 maps) |
+| 46560073691 | probe | failed in the creation session, before any mission: `/quittologin` typed, client at the login screen, no committed save in 76 s. Not repeated; cause unknown; `ARMPORT_FAILURE_HISTORY_V1` lines added for the next time |
+| 46564264423 | probe | failed: "No module named 'atlas_beacon_package'" (fixed, above) |
+| 46568415300 | probe, pilot pack | passed: `office_30_layout_06_01` `installed_verified_graph` (1,831 beacons), `beacons: loaded` |
+| 46572957322 | `mission_select=small`, 8 batches | 2,260 attempted in 2.3-4.4 h a batch: 2,246 passed, 14 failed, 0 not attempted; 9,772,846 beacons, 1,652,812,766 graph bytes; median generation 15-25 s, longest 3,487 s; largest `cp_pcs_sybiltemple` 232,287 beacons, 49 MB |
+| 46608790487 | pack 1.1.0, published | Part-1 1,440,498,946 bytes (`maps-1`: the 128 object hashes of 1.0.0's descriptor are all in the new one); Part-2 794,031,993 bytes, sha256 `91c65729…9e4b` (`maps-2`: 2,246 maps in 32 archives); descriptor 31,963 bytes, sha256 `eed77524…08d7` |
+| 46610149192 | build | attempt 1 failed in `server-metrics-native` (download of glew-2.1.0.zip failed); the failed job was re-run and passed |
+| 46626425394 | trusted (APK source) | zone 380.8 s / 23.7 s |
+| 46632492341 | mission probe, spare on, pack 1.1.0 | spare 1 (tree `atlas`, warm after 19.8 s, loaded 51.5 s before the request) `assigned` map 915 (`office_30_layout_04_01`): `installed_verified_graph` at the assignment (bucket 15, 1,175 beacons, 162,718 bytes, 0.025 s), `beacons: loaded`, request to map ready 2.26 s, to client world 4.32 s, 1 arrival, 1 return. The file written after the server started was found (FolderCache's dynamic lookup on a miss) |
+| 46637811301 | mission probe, own spawn, pack 1.1.0 | `office_30_layout_08_01` `installed_verified_graph` (bucket 7, 1,150 beacons, 0.043 s), `beacons: loaded`, spawn to ready 72.4 s, 1 arrival, 1 return; zone 212.2 s / 91.9 s |
+
+The 14 maps without a graph (`maps_without_graph` in `navigation-maps-build-report.json`):
+13 stop in the generator's `beaconHostMissingGroup` (a group or root geometry that the
+data names and lacks; the shipping MapServer loads an empty placeholder there): nine
+with `RH32-SlagPit_End_01_128&` of `rikti_slag_pits.txt` (`smoothcaves-rikti` 30_02,
+45_02/03/04/07, 60_01/02/03 and `rikticooptaskforce/apocalypse`), `iom_baf`
+(a Praetorian building group), `freak_olympic_awards` (`_Graffiti_1to1_sml`),
+`croatoa/witchlair` (`_croatmndrk_mandrake01`), `mansion_lobby_01`
+(`_mansion_tray_manticore_start`). One, `praetoria/imperial_resistance/tunnels_hostage`,
+failed "Fresh process graph/CRC/route witness differs from the generation's" (no retry
+for that reason). Not done: the 276 `large` maps (797 MB of map text; estimate 30 h of
+CI at 8 jobs with 64 batches, 4-7 GB of archives in 3-4 more volumes), asked of the
+owner in the sheet.
+
+Not shown: any behaviour of NPCs or pets with the graph; a hero in a map other than
+an `office_30` layout; `hidden_longbow_base` in play (879 beacons, in bucket data, no
+Mercy Island in CI); the Android import of Part-2 and its status lines (desktop test
+with `AssetPackArchive` only); the base and account probes for this version.
+
+APK 46643850043 at `78adbcbcb`: 93,987,416 bytes, sha256
+`a70431d985b6472a1fa7714cec2851221b6756cd213268584b1a80aaae9d67cc`, signer unchanged,
+downloaded and hashed; 54 guest files equal the commit (`mission_beacon_package.py`
+among them); 15 of 106 entries differ from 0.13.95; `navigation-maps-manifest.json`
+in the APK is the published descriptor (`eed77524…08d7`); `classes.dex` (702,268
+bytes) holds "imported parts are in use; still to import: " and "Navigation maps
+partly imported; missing part(s): ". The client and MapServer binaries are rebuilt
+from unchanged sources. Sheet: `THOR-TEST-0.13.96.md`.
+
 ## 0.13.95 (110): a Commands tab (create supergroup, enter base, exit base)
 
 Owner, 2026-11-30: "Similar to the save/log out function, could you create a
