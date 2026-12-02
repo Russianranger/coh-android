@@ -623,6 +623,85 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 0.13.97 (112): navigation data for the large mission maps
+
+Owner, 2026-12-01 10:42 CST, to the question in the 0.13.96 sheet (all 276, some
+groups, or none): "Start the large maps now".
+
+**Generation.** Run 46694687415 at `740a3fecd`: `mission_select=large`,
+`mission_batches=64` (4 or 5 maps and 12-13 MB of map text a batch),
+`mission_map_timeout=9000`, generator reused from 46552840398. 276 attempted: 274
+passed, 2 failed, 0 not attempted; 10,714,854 beacons, 2,462,969,432 graph bytes;
+batches 0.2-3.8 h (56 h in all, 10.4 h of wall time at 8 jobs); generation 82-548,029
+beacons, median 221 s, longest 7,778 s (`iom_st_martial_yinfinale`, 117.6 MB). My
+estimate for the owner (30 h, 4-7 GB) came from the largest `small` maps and was about
+three times too high in time and five in size. The two failures are
+`v_mayhem_peregrine_island` and `v_mayhem_talos_island`: `beaconHostMissingGroup`,
+group `Streets/shoreline/piers/_pier_stripe_90in_sm_strps`.
+
+Batch 21's job failed before generating ("Zone archive pin differs": a corrupt
+download of `armport-zones.tar.zst`); `rerun-failed-jobs` ran it again and it passed
+4 of 4. GitHub then held five records for that job's second attempt: 143168824513
+(completed, success) and four that stay `queued` (143168824286, …432, …451, …549);
+the default listing (`filter=latest`) shows …549. The pack job read that listing and
+would have dropped the batch without a word. It now asks with `filter=all`, and
+`collect_missions` counts a batch when any completed record of its job passed
+(`4ea9f94a6`; `test_mission_pack`
+`test_a_batch_that_passed_on_a_rerun_counts_whatever_else_github_lists_for_it`).
+
+**Pack 1.2.0: a second series of archives** (`b1d073e75`). Adding 276 maps to the 32
+buckets of 1.1.0 would have changed every one of them, and the phone would have had
+to import Part-2 again. So `mission_beacon_package.SERIES = {'': 32, 'b': 16}`:
+- file names `runtime/mission-beacons-NN.*` (first series) and
+  `runtime/mission-beacons-b-NN.*`; a series-b manifest carries `"series": "b"` and
+  `"buckets": 16`; the first series' manifests are unchanged (no `series` key);
+- `package_navigation_maps.base_pack` keeps a base pack's mission archives as they are
+  and returns the maps they hold; `build` puts passed maps that the base lacks into the
+  first free series (a map the base holds stays there); `plan_volumes` gives zones and
+  each series volumes of their own, in that order; the report's `mission_maps` has
+  `series` (`from_pack` for a kept one), totals, and the merged `maps_without_graph`;
+- guest `source()` asks every series the descriptor names, `b` first: `found` for the
+  series whose manifest holds the map; `part_not_imported` only when no imported
+  series holds it; `no_graph_for_this_map` when the pack has mission graphs but no
+  bucket for the map; `navigation.series` is in the report row for a series-b map;
+- `stage_app_assets.navigation_maps` and the workflow summary read both report
+  shapes (`mission_buckets`); the probe artifact `coh-navigation-maps-mission-parts`
+  carries the first series' part and the smallest part of each later one.
+Pins: 128 zone + 64 + 32 = 224 of the 256 the app allows; a third series needs a new
+entry in `SERIES` (the builder refuses: "No free mission graph series").
+
+Run 46808367434 (published `coh-navigation-maps-v1.2.0`): Part-1 1,440,504,511 bytes
+and Part-2 794,037,558 bytes (every one of 1.1.0's 192 pins is in the new descriptor
+unchanged; the volume files differ only by the descriptor each carries); Part-3
+1,025,772,390 bytes, sha256 `d172672f…f32b` (16 archives, 274 maps, largest
+152,333,018 bytes); descriptor 37,528 bytes, sha256 `13660e1a…332d`; 2,520 mission
+maps, 16 without a graph (the 14 of 1.1.0 and the two mayhem maps).
+
+**CI at `4ea9f94a6`** (version commit `b11724406`):
+
+| Run | What | Result |
+| --- | --- | --- |
+| 46809519405 | build | success |
+| 46820233697 | trusted (APK source) | zone 379.9 s / 23.9 s |
+| 46825166709 | mission probe, spare on, pack 1.2.0 (Part-2 and Part-3 bound) | spare 1 `assigned` map 915 (`office_30_layout_05_02`, loaded 51.9 s before the request): `installed_verified_graph` (first series, bucket 4, 1,240 beacons, 0.148 s), `beacons: loaded`, request to map ready 2.50 s, to client world 7.41 s, 1 arrival, 1 return; zone 178.1 s / 81.2 s |
+| 46829641623 | mission probe, own spawn | `office_30_layout_03_02` `installed_verified_graph` (bucket 9, 1,604 beacons, 0.056 s), `beacons: loaded`, spawn to ready 77.1 s; zone 227.1 s / 106.7 s |
+| 46834768904 | APK, published | 93,991,512 bytes, sha256 `656bde7912d6c6876aec5237a010b83ad9487e2c801b91c6d95d6fcafedf77e7`, signer unchanged, downloaded and hashed; 54 guest files equal the commit; 14 of 106 entries differ from 0.13.96 (`mission_beacon_package.py`, `character_zoning.py`, the descriptor, manifests, rebuilt binaries); the descriptor in the APK is the published one |
+
+Not shown: a hero in any series-b map (CI's mission is an `office_30` layout, first
+series; the lookup of a series-b map and its `part_not_imported` answer are shown by
+`test_mission_pack` only); NPC and pet behaviour; memory and load time of a zone-sized
+mission map on the device; the Android import of Part-3; base and account probes for
+this version.
+
+Open: the 15 maps that name geometry the data lacks and `tunnels_hostage`. Stock
+`groupfileload.c` only `Errorf`s for a missing group and keeps the `groupDefFuture`
+placeholder; the generator's `beaconHostMissingGroup` stops. Allowing it there changes
+patch 0001 and with it `producer.expected()`, which every batch's `build_input` is
+checked against at pack time, so it needs a second patch and producer (or a pin list of
+accepted build inputs), a relaxed `check_record` that names the missing pieces, and a
+third series. Offered to the owner in the sheet; not started. Sheet:
+`THOR-TEST-0.13.97.md`.
+
 ## 0.13.96 (111): navigation data for mission maps
 
 Owner, 2026-11-30 19:00 CST, with exports 20261201-005805 (setup) and -005827 (play)
