@@ -1186,7 +1186,21 @@ class MissionMapTests(unittest.TestCase):
         with patch.object(zoning.time, 'monotonic', return_value=1000.0):
             value.map_process_exited()
         with patch.object(zoning.time, 'monotonic', return_value=1000.5 + zoning.MISSION_RETURN_SECONDS):
-            with self.assertRaisesRegex(zoning.base.DiagnosticError, 'arrival back in a zone was not seen within 120 s'):
+            with self.assertRaisesRegex(zoning.base.DiagnosticError, 'arrival back in a zone was not seen within 300 s'):
+                value.map_process_exited()
+        # While a zone the game asked for is starting, the clock does not run; it runs again afterwards.
+        value = self.finished_mission()
+        with patch.object(zoning.time, 'monotonic', return_value=1000.0):
+            value.map_process_exited()
+        value.stock_starts = {7: {'started': 1001.0}}
+        with patch.object(zoning.time, 'monotonic', return_value=1000.0 + 3 * zoning.MISSION_RETURN_SECONDS):
+            value.map_process_exited()
+        self.assertTrue(value.missions['server_left_first'][0]['zone_was_starting'])
+        value.stock_starts = {}
+        with patch.object(zoning.time, 'monotonic', return_value=1000.0 + 4 * zoning.MISSION_RETURN_SECONDS):
+            value.map_process_exited()                       # the limit, counted from the zone's start ending
+        with patch.object(zoning.time, 'monotonic', return_value=1001.0 + 4 * zoning.MISSION_RETURN_SECONDS):
+            with self.assertRaisesRegex(zoning.base.DiagnosticError, 'arrival back in a zone was not seen'):
                 value.map_process_exited()
         # A mission's server that did not end cleanly.
         value = self.finished_mission(exit_code=3)

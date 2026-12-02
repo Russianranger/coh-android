@@ -539,7 +539,11 @@ MISSION_START_LIMIT = 96       # per session
 # CI had only left missions that were not over, whose server stays. Now: a mission's server that
 # ends with exit code 0 while the hero is still counted in it is waited out for this long; the
 # arrival in the zone ends the wait. Any other exit of an occupied map's server fails as before.
-MISSION_RETURN_SECONDS = 120
+# CI probe 46974448234 (stock MapServer without the ready records, so the arrival is read from the
+# entity log) saw the arrival 79.6 s after the mission's server had left; with the instrumented
+# server, as on the Thor, an arrival is seen within seconds. The time a zone the game asked for
+# is still starting does not count (its start has its own limit).
+MISSION_RETURN_SECONDS = 300
 MISSION_REPORT_ROWS = 16
 # 0.13.95, test option: a supergroup's base. The DbServer asks for it like a mission map
 # (mapxfer.c startInstancedMap): a non-static container named "Base(supergroupid=N,userid=0)" with
@@ -2671,12 +2675,16 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         pending = getattr(self, 'mission_server_left', None)
         if pending is None or pending['map_id'] != map_id:
             row = {'map_id': map_id, 'utc_ms': int(time.time() * 1000), 'returned': False}
-            pending = self.mission_server_left = {'map_id': map_id, 'monotonic': now, 'row': row}
+            pending = self.mission_server_left = {'map_id': map_id, 'monotonic': now, 'waiting_since': now, 'row': row}
             self.missions['server_left_first'].append(row)
             del self.missions['server_left_first'][:-MISSION_REPORT_ROWS]
             self.ctx.event('mission_server_left', format=1, session_id=self.owner.args.session_id, map_id=map_id,
                            exit_code=0, wait_seconds=MISSION_RETURN_SECONDS)
-        require(now - pending['monotonic'] <= MISSION_RETURN_SECONDS,
+        if getattr(self, 'stock_starts', None):
+            # The zone to return to is being started (its own start has its own time limit).
+            pending['waiting_since'] = now
+            pending['row']['zone_was_starting'] = True
+        require(now - pending['waiting_since'] <= MISSION_RETURN_SECONDS,
                 "The mission was over and its server left, but the hero's arrival back in a zone was not seen "
                 'within %d s; export the report' % MISSION_RETURN_SECONDS)
 

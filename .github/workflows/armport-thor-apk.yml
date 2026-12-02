@@ -331,7 +331,7 @@ jobs:
           - Finishing a mission and leaving no longer ends the session. A mission that is over is
             shut down by its server the moment the last player leaves; the session took that exit
             for a failure before it had seen the hero arrive back in the zone, and stopped
-            everything. It now waits up to two minutes for that arrival. CI had only left missions
+            everything. It now waits up to five minutes for that arrival. CI had only left missions
             that were not over, whose server stays; its mission test now finishes the mission first.
           From 0.13.97 (owner's request of 2026-12-01: "Start the large maps now"):
           - Navigation data for the large mission maps: outdoor missions, large story-arc maps,
