@@ -275,9 +275,11 @@ def collect_missions(runs_root, order):
         require(run.get('id') == run_id and run.get('path') == WORKFLOW and run.get('status') == 'completed'
                 and re.fullmatch('[0-9a-f]{40}', str(run.get('head_sha', ''))), 'Run %s is not a completed zone graph run' % run_id)
         passed = {}
+        # The records of every attempt (the workflow asks with filter=all): a batch counts when any
+        # record of its job passed; its artifact is then checked like every other.
         for job in jobs.get('jobs', []):
             match = re.fullmatch(r'missions \(([0-9]+)\)', str(job.get('name', '')))
-            if match and job.get('conclusion') == 'success':
+            if match and job.get('status') == 'completed' and job.get('conclusion') == 'success':
                 passed[int(match.group(1))] = job.get('id')
         artifacts = {}
         for artifact in sorted(folder.glob('coh-mission-beacons-*')):

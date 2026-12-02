@@ -498,7 +498,10 @@ jobs:
           for run in ${mission_order//,/ }; do
             mkdir -p "out/mission-runs/$run"
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" > "out/mission-runs/$run/run.json"
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" --jq '.jobs[]' \
+            # filter=all: every attempt's job records. After a re-run of a failed batch (46694687415, batch 21,
+            # 2026-12-02) GitHub's default listing showed a duplicate record of the job that stayed "queued",
+            # beside the record of the job that ran and passed; a batch counts when any record of it passed.
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=50&filter=all" --jq '.jobs[]' \
               | jq -s '{jobs: .}' > "out/mission-runs/$run/jobs.json"
             # Only batches whose job passed are packed; a failed job may have left no artifact.
             gh run download "$run" --repo "$GITHUB_REPOSITORY" --pattern 'coh-mission-beacons-*' --dir "out/mission-runs/$run" || true

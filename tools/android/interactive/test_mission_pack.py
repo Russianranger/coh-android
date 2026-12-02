@@ -62,15 +62,27 @@ def write_batch(folder, maps, *, failed=(), skipped=(), index=0, batches=8, sele
     return value
 
 
-def mission_run(root, run_id, batches, *, commit=HEAD, failed_jobs=()):
-    """A run folder: run.json, jobs.json and one artifact folder per batch ({index: keyword arguments of write_batch})."""
+def mission_run(root, run_id, batches, *, commit=HEAD, failed_jobs=(), rerun_jobs=()):
+    """A run folder: run.json, jobs.json and one artifact folder per batch ({index: keyword arguments of write_batch}).
+
+    `rerun_jobs`: batches that failed, were re-run and passed, with the records GitHub listed for
+    run 46694687415's batch 21: the failed first attempt, the passed second one, and a duplicate
+    record of the second attempt that stayed "queued" (the one its default listing showed).
+    """
     folder = Path(root) / str(run_id); folder.mkdir(parents=True)
     (folder / 'run.json').write_text(json.dumps({'id': run_id, 'path': pack.WORKFLOW, 'status': 'completed',
                                                  'conclusion': 'success', 'head_sha': commit}))
-    jobs = [{'id': 1, 'name': 'plan', 'conclusion': 'success'}, {'id': 2, 'name': 'generator', 'conclusion': 'success'}]
+    jobs = [{'id': 1, 'name': 'plan', 'status': 'completed', 'conclusion': 'success'},
+            {'id': 2, 'name': 'generator', 'status': 'completed', 'conclusion': 'success'}]
     for index, arguments in batches.items():
-        jobs.append({'id': run_id * 100 + index, 'name': 'missions (%d)' % index,
-                     'conclusion': 'failure' if index in failed_jobs else 'success'})
+        name = 'missions (%d)' % index
+        if index in rerun_jobs:
+            jobs += [{'id': run_id * 100 + index, 'name': name, 'status': 'completed', 'conclusion': 'failure', 'run_attempt': 1},
+                     {'id': run_id * 1000 + index, 'name': name, 'status': 'completed', 'conclusion': 'success', 'run_attempt': 2},
+                     {'id': run_id * 1000 + index + 36, 'name': name, 'status': 'queued', 'conclusion': None, 'run_attempt': 2}]
+        else:
+            jobs.append({'id': run_id * 100 + index, 'name': name, 'status': 'completed',
+                         'conclusion': 'failure' if index in failed_jobs else 'success'})
         write_batch(folder / ('coh-mission-beacons-%s-%d' % (arguments.get('select', 'small'), index)),
                     index=index, commit=commit, **arguments)
     (folder / 'jobs.json').write_text(json.dumps({'jobs': jobs}))
@@ -373,6 +385,22 @@ class MissionPack(unittest.TestCase):
         self.assertEqual(record['mission_maps'], {'maps': 7, 'buckets': len(buckets['']) + len(buckets['b']),
                                                   'series': {'': 3, 'b': 4}, 'maps_without_graph': 1,
                                                   'volumes': ['maps-2', 'maps-3'], 'runs': [2001, 2002]})
+
+    def test_a_batch_that_passed_on_a_rerun_counts_whatever_else_github_lists_for_it(self):
+        runs = self.root / 'mission-runs'
+        mission_run(runs, 2001, {0: {'maps': {OFFICE[0]: self.graphs[OFFICE[0]]}},
+                                 1: {'maps': {OFFICE[1]: self.graphs[OFFICE[1]]}}}, rerun_jobs=(1,))
+        report, _, _ = self.build([2001])
+        missions = report['mission_maps']
+        self.assertEqual(missions['map_count'], 2)
+        self.assertEqual([(row['batch'], row['job_id']) for row in missions['series']['']['batches']],
+                         [(0, 200100), (1, 2001001)])
+        # A job that is only queued, or that failed, still brings nothing.
+        mission_run(runs, 2002, {0: {'maps': {OFFICE[2]: self.graphs[OFFICE[2]]}}})
+        jobs = runs / '2002' / 'jobs.json'
+        value = json.loads(jobs.read_text()); value['jobs'][-1].update(status='queued', conclusion=None)
+        jobs.write_text(json.dumps(value))
+        with self.assertRaisesRegex(ValueError, 'No passed mission map to pack'): self.build([2002])
 
     def test_a_phone_with_the_zone_pack_imports_only_the_new_part(self):
         """The shipped AssetPackArchive: 1.0.0 imported, then the 1.1.0 descriptor names only the mission part as missing."""
