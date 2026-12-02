@@ -1296,6 +1296,30 @@ def require_mission_navigation(report):
             'The mission\'s server did not load its beacon file: ' + str(starts[-1].get('beacons')))
 
 
+def require_finished_mission(report):
+    """The probe's mission was finished before the hero left, and the session went on (0.13.98).
+
+    Thor 0.13.97, 2026-12-02: the owner finished a mission and left; its server quit at once and
+    the session ended with "Atlas exited during character creation". The probe now types
+    "/completemission" before "/exitmission", so the mission's server leaves as the hero does.
+    Required: that server ended with exit code 0 (`ended`), and the hero's return was counted.
+    `server_left_first` says whether the server was gone before the session saw the arrival in
+    the zone (the Thor's order); either order passes.
+    """
+    if not mission_probe_requested():
+        return
+    zoning = report.get('character_zoning')
+    missions = ((zoning.get('stock_travel') or {}).get('mission_maps') or {}) if isinstance(zoning, dict) else {}
+    ended = [row for row in missions.get('ended', []) if isinstance(row, dict)]
+    left = [row for row in missions.get('server_left_first', []) if isinstance(row, dict)]
+    print('MISSION_FINISHED_V1 ' + json.dumps({'ended': ended[:4], 'server_left_first': left[:4],
+          'arrivals': missions.get('arrivals'), 'returns': missions.get('returns')}, sort_keys=True), flush=True)
+    require(any(row.get('exit_code') == 0 for row in ended),
+            "The probe's finished mission did not end its server: " + json.dumps(ended[:2])[:160])
+    require(missions.get('returns') == 1 and all(row.get('returned') is True for row in left),
+            "The hero's return from the finished mission was not counted")
+
+
 NETLINK_DESCRIPTOR_FLOOR = 960      # SOCKET_FD_FLOOR in PRoot patch 0007 (socket_fd_filter.h)
 
 
@@ -1935,6 +1959,7 @@ def run_session(command, work, evidence, proot, session, runtime_manifest, clien
                     print(travel_input_line(observer, 'reopen'), flush=True)
                 require_early_zone_decision(report)
                 require_mission_navigation(report)
+                require_finished_mission(report)
             else:
                 armport_validate_observer(observer, report, PrimalistCharacterInteraction
                                           if primalist_creation_requested() else None)

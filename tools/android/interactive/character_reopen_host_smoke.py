@@ -51,9 +51,14 @@ STOCK_TRAVEL_RESEND_SECONDS = (300, 450)
 # for a mission door); "/exitmission" leaves it for the zone. The task is a level 1 office
 # mission (scripts.loc/contacts/level_1/tasks/clockwork_primary_1.taskset). The mission map's id
 # is the DbServer's choice, so its arrival is known by the guest's mission_map mark.
+# 0.13.98: "/completemission" (cmdserver.c SCMD_MISSION_COMPLETE, the same access level as
+# "/exitmission") is typed inside the mission first. A mission that is over is shut down by its
+# server the moment the last player leaves, which is how the owner's session ended on the Thor
+# (0.13.97, 2026-12-02); a mission that is not over keeps its server, which is all CI had done.
 MISSION_PROBE_ENV = 'COH_MISSION_PROBE'
 MISSION_PROBE_TASK = 'L1_P_Clockwork_Mission1'
 MISSION = 'mission'
+COMPLETE_MISSION = '/completemission'
 # 0.13.94, COH_BASE_PROBE=1 (with COH_SUPERGROUP_BASES=1 in the guest): the two trips are a
 # supergroup base. "/sgcreate <name>" makes the hero's own supergroup (cmdchat.c
 # CMD_SUPERGROUP_DEBUG_CREATE: no level or registrar; CI's account has access level 9, as the
@@ -99,6 +104,10 @@ def stock_travel_actions():
                     ('move', (600, 100), 'clear_cursor_after_'+label),
                     ('optional_ocr_move', None, 'check_travel_help_'+label),
                     ('optional_ocr_click', None, 'dismiss_travel_help_'+label)]
+        if label == 'mission':
+            actions += [('key', 0xff0d, 'open_complete_mission_chat'),
+                        ('command', COMPLETE_MISSION, 'type_complete_mission'),
+                        ('key', 0xff0d, 'submit_complete_mission')]
     return actions
 
 
@@ -157,7 +166,7 @@ class ReopenInteraction(character.CharacterInteraction):
         self.modal_position = None
 
     def fixture_text(self, connection, value):
-        if value in ('/stuck', '/enterbase', '/exitbase') or value.startswith(('/mapmove ', '/startmission ', '/exitmission',
+        if value in ('/stuck', '/enterbase', '/exitbase', COMPLETE_MISSION) or value.startswith(('/mapmove ', '/startmission ', '/exitmission',
                                                                   '/sgcreate ')):
             for letter in value: character.key(connection, ord(letter))
         else:

@@ -895,7 +895,8 @@ class MissionMapTests(unittest.TestCase):
         value = self.instance()
         value.mission_maps = enabled
         value.missions = value.stock['mission_maps'] = {'requested': enabled, 'started': 0, 'starts': [],
-                                                        'refused': [], 'ended': [], 'arrivals': 0, 'returns': 0}
+                                                        'refused': [], 'ended': [], 'server_left_first': [],
+                                                        'arrivals': 0, 'returns': 0}
         value.zone_asset_document = {'files': {}}
         value.initial_zone = None
         value.creation_report['connected_on_atlas'] = True
@@ -1144,6 +1145,75 @@ class MissionMapTests(unittest.TestCase):
         value.active_map_id = 700
         value._tick_missions()
         self.assertIn(700, value.maps)
+
+    # Thor 0.13.97, 2026-12-02 (export 20261202-211306): the owner finished a mission and left; its
+    # server quit at once (exit code 0) and the session, which had not yet seen the arrival in the
+    # zone, ended with "Atlas exited during character creation".
+    def finished_mission(self, exit_code=0):
+        value = self.mission_instance()
+        value.external_maps_options()
+        zoning.register_mission(700, MISSION_NAME)
+        value.maps[700] = owned(alive=False)
+        value.maps[700]['process'].process.returncode = exit_code
+        value.active_map_id = 700
+        value.map_process = value.maps[700]['process']
+        return value
+
+    def test_a_finished_missions_server_may_leave_before_the_heros_return_is_seen(self):
+        value = self.finished_mission()
+        with patch.object(zoning.time, 'monotonic', return_value=1000.0):
+            value.map_process_exited()                       # no failure: the hero is on the way back
+            value.map_process_exited()
+        rows = value.missions['server_left_first']
+        self.assertEqual([(row['map_id'], row['returned']) for row in rows], [(700, False)])
+        event = [call for call in value.ctx.event.call_args_list if call.args[0] == 'mission_server_left']
+        self.assertEqual((len(event), event[0].kwargs['map_id'], event[0].kwargs['exit_code']), (1, 700, 0))
+        with patch.object(zoning.time, 'monotonic', return_value=1000.0 + zoning.MISSION_RETURN_SECONDS):
+            value.map_process_exited()                       # still inside the wait
+        # The arrival in the zone ends the wait, and the mission's map is then forgotten like any other.
+        value._activate = Mock(side_effect=lambda map_id: setattr(value, 'active_map_id', map_id))
+        with patch.object(zoning.time, 'monotonic', return_value=1003.5):
+            value._stock_arrival(7, {'source': 'zone_console', 'map_id': 7})
+        self.assertEqual((rows[0]['returned'], rows[0]['to_map_id'], rows[0]['seconds_until_arrival']), (True, 7, 3.5))
+        self.assertIsNone(value.mission_server_left)
+        self.assertEqual(value.missions['returns'], 1)
+        value._tick_missions()
+        self.assertEqual((set(value.maps), [(row['map_id'], row['exit_code']) for row in value.missions['ended']]),
+                         ({7}, [(700, 0)]))
+
+    def test_the_wait_for_the_return_ends_and_other_exits_fail_as_before(self):
+        value = self.finished_mission()
+        with patch.object(zoning.time, 'monotonic', return_value=1000.0):
+            value.map_process_exited()
+        with patch.object(zoning.time, 'monotonic', return_value=1000.5 + zoning.MISSION_RETURN_SECONDS):
+            with self.assertRaisesRegex(zoning.base.DiagnosticError, 'arrival back in a zone was not seen within 120 s'):
+                value.map_process_exited()
+        # A mission's server that did not end cleanly.
+        value = self.finished_mission(exit_code=3)
+        with self.assertRaisesRegex(zoning.base.DiagnosticError, "mission's server ended with exit code 3"):
+            value.map_process_exited()
+        self.assertEqual(value.missions['server_left_first'], [])
+        # A zone's server never may.
+        value = self.finished_mission()
+        value.active_map_id = 7
+        value.map_process = value.maps[7]['process']
+        value.map_process.process.returncode = 0
+        with self.assertRaisesRegex(zoning.base.DiagnosticError, 'Atlas exited during character creation'):
+            value.map_process_exited()
+        # A second mission's wait is its own.
+        value = self.finished_mission()
+        with patch.object(zoning.time, 'monotonic', return_value=1000.0):
+            value.map_process_exited()
+        value._activate = Mock(side_effect=lambda map_id: setattr(value, 'active_map_id', map_id))
+        value._stock_arrival(7, {'source': 'zone_console', 'map_id': 7})
+        zoning.register_mission(701, MISSION_NAME)
+        value.maps[701] = owned(alive=False)
+        value.maps[701]['process'].process.returncode = 0
+        value.active_map_id, value.map_process = 701, value.maps[701]['process']
+        with patch.object(zoning.time, 'monotonic', return_value=5000.0):
+            value.map_process_exited()
+        self.assertEqual([(row['map_id'], row['returned']) for row in value.missions['server_left_first']],
+                         [(700, True), (701, False)])
 
     def test_the_dbservers_answer_names_a_mission_map_the_hero_is_in(self):
         value = self.mission_instance()

@@ -530,6 +530,16 @@ MISSION_MAP_ID_LIMIT = 99999          # the zone servers' console line carries a
 # tree (some of the map's collision geometry is then missing; the start path is the same).
 MISSION_TREE_ENV = 'COH_MISSION_MAPS_TREE'
 MISSION_START_LIMIT = 96       # per session
+# Thor 0.13.97 (2026-12-02, export 20261202-211306): the owner finished Operative Kuzmin's mission
+# and left; the session ended with "Atlas exited during character creation" and the app was back at
+# its menu. A mission that is over is shut down by its server the moment the last player leaves
+# (console: "Mission Completed", "0 players in map", "Quitting:", exit code 0, 21:12:41.2); the hero
+# was already being loaded by the zone ("Reading player.txt", 21:12:41.4), and the session, which had
+# not yet seen that arrival, read the exit of "the map the hero is in" as a failure (21:12:42.9).
+# CI had only left missions that were not over, whose server stays. Now: a mission's server that
+# ends with exit code 0 while the hero is still counted in it is waited out for this long; the
+# arrival in the zone ends the wait. Any other exit of an occupied map's server fails as before.
+MISSION_RETURN_SECONDS = 120
 MISSION_REPORT_ROWS = 16
 # 0.13.95, test option: a supergroup's base. The DbServer asks for it like a mission map
 # (mapxfer.c startInstancedMap): a non-static container named "Base(supergroupid=N,userid=0)" with
@@ -934,6 +944,9 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         self.base_maps = os.environ.get(BASE_MAPS_ENV) == '1'
         self.missions = self.stock['mission_maps'] = {'format': 1, 'policy': MISSION_MAPS_POLICY,
             'requested': self.mission_maps, 'started': 0, 'starts': [], 'refused': [], 'ended': [],
+            # 0.13.98: missions whose server ended (the mission was over) before the hero's arrival
+            # back in the zone was seen: {map_id, utc_ms, returned, seconds_until_arrival}.
+            'server_left_first': [],
             'arrivals': 0, 'returns': 0,
             'bases': {'policy': BASE_MAPS_POLICY, 'requested': self.base_maps, 'started': 0, 'arrivals': 0},
             # 0.13.96: a mission map's navigation graph (mission_beacon_package), by install result,
@@ -2637,6 +2650,35 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
             if owned.get('ready') and not mission_map(map_id):
                 # A mission map the hero has left ends by itself (_tick_missions forgets it).
                 require(owned['process'].process.poll() is None, 'Ready zoning destination exited; export the report')
+        if any(mission_map(map_id) and map_id != self.active_map_id for map_id in self.maps):
+            # 0.13.98: forgotten as soon as it has ended, so the report's `ended` rows do not wait
+            # for the next request (no process is started here; a progress file is renamed).
+            self._tick_missions()
+
+    def map_process_exited(self):
+        """The occupied map's server has ended: no failure when a finished mission's server left first.
+
+        See MISSION_RETURN_SECONDS. The mission's map stays the occupied one until the arrival in
+        the zone is observed (_stock_arrival); _tick_missions then forgets it like any mission map
+        that ended.
+        """
+        map_id, code = self.active_map_id, self.map_process.process.returncode
+        if not mission_map(map_id):
+            return super().map_process_exited()
+        require(code == 0, "The mission's server ended with exit code %s while the hero was in it; "
+                           'export the report' % (code,))
+        now = time.monotonic()
+        pending = getattr(self, 'mission_server_left', None)
+        if pending is None or pending['map_id'] != map_id:
+            row = {'map_id': map_id, 'utc_ms': int(time.time() * 1000), 'returned': False}
+            pending = self.mission_server_left = {'map_id': map_id, 'monotonic': now, 'row': row}
+            self.missions['server_left_first'].append(row)
+            del self.missions['server_left_first'][:-MISSION_REPORT_ROWS]
+            self.ctx.event('mission_server_left', format=1, session_id=self.owner.args.session_id, map_id=map_id,
+                           exit_code=0, wait_seconds=MISSION_RETURN_SECONDS)
+        require(now - pending['monotonic'] <= MISSION_RETURN_SECONDS,
+                "The mission was over and its server left, but the hero's arrival back in a zone was not seen "
+                'within %d s; export the report' % MISSION_RETURN_SECONDS)
 
     def map_crash_observation(self):
         scans = getattr(self, '_active_console_scans', None)
@@ -3981,6 +4023,13 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         elif mission_map(origin):
             self.missions['returns'] += 1
             self.note_mission_beacons(origin)      # if its server had not loaded them at the arrival
+        pending = getattr(self, 'mission_server_left', None)
+        if pending is not None:
+            # The finished mission's server had left before this arrival was seen (map_process_exited).
+            if pending['map_id'] == origin:
+                pending['row'].update(returned=True, to_map_id=target,
+                                      seconds_until_arrival=round(now - pending['monotonic'], 3))
+            self.mission_server_left = None
         self.creation_report.update(connected_on_supported_map=True, map_id=target, zoning_epoch=self.epoch,
             monorail_enabled=False, recovery_requested=False, recovery_verified=False,
             ordinary_stuck_observed=False, on_atlas_safe_position=False, stable_ground_verified=False,

@@ -320,6 +320,11 @@ class CharacterReopenHostTests(unittest.TestCase):
             self.assertIn(('command', '/startmission L1_P_Clockwork_Mission1 *', 'type_stock_travel_mission'), actions)
             self.assertIn(('arrived', reopen.MISSION, 'wait_stock_arrival_mission'), actions)
             self.assertIn(('command', '/exitmission', 'type_stock_travel_atlas'), actions)
+            # 0.13.98: the mission is finished inside before the hero leaves (its server then leaves too).
+            names = [action[2] for action in actions]
+            self.assertIn(('command', '/completemission', 'type_complete_mission'), actions)
+            self.assertLess(names.index('wait_stock_arrival_mission'), names.index('type_complete_mission'))
+            self.assertLess(names.index('submit_complete_mission'), names.index('open_travel_chat_atlas'))
             good = initial[:3] + [arrival(1, 700, 1, mission_map=True), arrival(2, 1, 700, from_mission_map=True)] + initial[3:]
             with tempfile.TemporaryDirectory() as temporary:
                 path = Path(temporary)/'events'
@@ -357,7 +362,7 @@ class CharacterReopenHostTests(unittest.TestCase):
         self.assertRegex(reopen.BASE_PROBE_GROUP, r'\A[A-Za-z]{4,20}\Z')
         # The commands are typed letter by letter, like the other chat commands.
         source = Path(reopen.__file__).read_text()
-        self.assertIn("if value in ('/stuck', '/enterbase', '/exitbase') or value.startswith(('/mapmove ', '/startmission ', '/exitmission',", source)
+        self.assertIn("if value in ('/stuck', '/enterbase', '/exitbase', COMPLETE_MISSION) or value.startswith(('/mapmove ', '/startmission ', '/exitmission',", source)
 
     def test_stock_travel_script_types_mapmove_and_waits_for_each_arrival_with_a_bound(self):
         with tempfile.TemporaryDirectory() as temporary:

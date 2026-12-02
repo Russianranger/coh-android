@@ -53,6 +53,28 @@ class MissionNavigationProbe(unittest.TestCase):
         self.check(report(starts=False), probe='')
         self.check(report(starts=False), mission='')
 
+    # 0.13.98 (Thor 0.13.97, 2026-12-02: a finished mission's server quits as the hero leaves, and
+    # the session ended there): the probe finishes its mission first and the session must go on.
+    def finished(self, **missions):
+        value = {'character_zoning': {'stock_travel': {'mission_maps': dict(
+            {'arrivals': 1, 'returns': 1, 'ended': [{'map_id': 915, 'exit_code': 0, 'utc_ms': 5}],
+             'server_left_first': []}, **missions)}}}
+        with patch.dict(os.environ, {'COH_MISSION_PROBE': '1'}):
+            host.require_finished_mission(value)
+
+    def test_a_finished_mission_must_end_its_server_and_the_hero_must_be_back(self):
+        self.finished()                                           # the arrival was seen first
+        self.finished(server_left_first=[{'map_id': 915, 'utc_ms': 4, 'returned': True, 'to_map_id': 1,
+                                          'seconds_until_arrival': 1.5}])     # the Thor's order
+        for label, missions in (('server still there', {'ended': []}),
+                                ('server crashed', {'ended': [{'map_id': 915, 'exit_code': 3, 'utc_ms': 5}]}),
+                                ('no return', {'returns': 0}),
+                                ('left first, never back', {'server_left_first': [{'map_id': 915, 'returned': False}]})):
+            with self.subTest(label), self.assertRaises(Exception):
+                self.finished(**missions)
+        with patch.dict(os.environ, {'COH_MISSION_PROBE': ''}):
+            host.require_finished_mission({})                     # other runs are not asked
+
     def test_the_parts_become_objects_named_by_sha256_and_are_checked(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary); folder = root / 'descriptor'; parts = root / 'parts'; folder.mkdir(); parts.mkdir()

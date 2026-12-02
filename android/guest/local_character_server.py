@@ -4211,8 +4211,13 @@ class LocalCharacterServer(login.LocalLoginServer):
             if crash is not None:
                 self.creation_report['mapserver_crash'] = crash
                 require(False, 'Atlas crashed: ' + crash['marker'] + '; export the server console and report')
-            require(self.map_process.process.poll() is None, 'Atlas exited during character creation')
+            if self.map_process.process.poll() is not None:
+                self.map_process_exited()
             require(not self.map_process.overflow, 'Atlas console exceeded capture bound')
+
+    def map_process_exited(self):
+        """The server of the map the hero is in has ended (character_zoning knows one case that is no failure)."""
+        require(False, 'Atlas exited during character creation')
 
     def query(self, arguments, label):
         self.query_count += 1
