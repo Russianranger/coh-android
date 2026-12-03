@@ -501,7 +501,11 @@ class CharacterReopenHostTests(unittest.TestCase):
                     # The other hero's slot, Play, the message's OK; then the hero and Play.
                     self.assertTrue(result['other_hero_asked'])
                     self.assertEqual([check['found'] for check in result['message_checks']], [False, True])
-                    self.assertEqual(clicks, [(200, 112), (757, 579), (400, 330), (200, 72), (757, 579)])
+                    # Run 47088145838: with the other hero still selected the hero's name was not
+                    # read; its own slot is clicked first (the second (200, 72)), then its read name.
+                    self.assertEqual(clicks, [(200, 112), (757, 579), (400, 330), (200, 72), (200, 72), (757, 579)])
+                    self.assertLess(names.index('select_own_slot_again'), names.index('preposition_existing_character_again'))
+                    self.assertEqual(reopen.ReopenInteraction.HERO_SLOT, (200, 72))
         # A hero that does not come back is a failure with a bound.
         with tempfile.TemporaryDirectory() as temporary:
             script, frame, proof = self.probe_script(Path(temporary))

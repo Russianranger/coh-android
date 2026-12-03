@@ -133,6 +133,9 @@ def relog_probe_actions():
                ('other_hero', 'select', 'select_other_hero'), ('pause', 2, 'settle_other_hero'),
                ('other_hero', 'play', 'play_other_hero'), ('pause', 3, 'settle_one_hero_message'),
                ('other_hero', 'dismiss', 'dismiss_one_hero_message'), ('pause', 2, 'settle_after_message'),
+               # The other hero stays selected, and an unselected row's name is too faint to read
+               # (run 47088145838: 21 attempts): the hero's own slot is clicked before its name is read.
+               ('other_hero', 'own_slot', 'select_own_slot_again'), ('pause', 2, 'settle_own_slot'),
                ('ocr_move', (character.CHARACTER, CHARACTER_REGION), 'preposition_existing_character_again'),
                ('ocr_click', None, 'select_existing_character_again')]
     actions += character.click_steps('play_existing_character_again', 757, 579)
@@ -254,6 +257,7 @@ class ReopenInteraction(character.CharacterInteraction):
 
     # The second slot of the character list when the account holds another hero (set by the heroes probe).
     OTHER_HERO_SLOT = None
+    HERO_SLOT = (200, 72)               # the first row of the character list (run 47088145838)
 
     def fixture_text(self, connection, value):
         if value in ('/stuck', '/enterbase', '/exitbase', COMPLETE_MISSION, '/bind_load', QUIT_TO_LIST) or value.startswith(('/mapmove ', '/startmission ', '/exitmission',
@@ -307,6 +311,8 @@ class ReopenInteraction(character.CharacterInteraction):
                 self.result['relog_probe']['other_hero_asked'] = True
             elif value == 'play':
                 host.pointer_click(connection, 757, 579)
+            elif value == 'own_slot':
+                host.pointer_click(connection, *self.HERO_SLOT)
             else:
                 host.pointer_click(connection, *self.message_position)
             return True
