@@ -623,6 +623,77 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 0.13.99 (114): the controller layer, and the character list in a session
+
+Owner, 2026-12-03 00:25 CST, 0.13.98 on the Thor (exports 20261203-060353 play, -060332
+setup): "I did have to restart the mission but completed it successfully and returned to
+mercy island after the fix." Asked for: the controller layer staged in PR 13 ("make sure
+there is a function to bring up the keyboard in one of the radial menus", "review and
+correct any potential bugs"), and "if i switch heroes mid session by using the in game log
+out to character screen, will there be any issues? If so, please rectify that."
+
+**Export.** `missions.server_left_first`: `returned`, 8.814 s; navigation data reused
+(879 beacons); `committed_save_observed: true`. 0.13.98's fix works on the device.
+
+**Controller layer** (`4b96ffe2d` as staged, `71bb68aa8` review). Design, the findings of
+the review and what was added: `docs/consoleport_controller_handoff.md`, section 0. In
+short: `Cp*.java` (off by default: Setup tab, prefs key `consoleport-controller`); commands
+reach the game as spare key chords bound by a generated file (`files/s/consoleport-keybinds.txt`,
+linked as the client's `keybinds.txt`, loaded with `/bind_load` for each hero that enters);
+client patch 0139 `/interact_nearest`, 0140 the HUD state file (`ARMPORT_HUD_FILE`); the
+keyboard is `native:ChatEntry`, top of the Windows ring and LT + L3.
+
+**The character list in a session.** Before: the hero could quit to the list and enter
+again, and the save check at the end failed (`LoginCount` was one more than expected);
+entering with another hero left the session following the first.
+- Same hero (`ca80d2e17`, `83fdbfa3f`, `2aa1c0093`): `character_zoning` counts a login when
+  the hero's "[Disconnect:Logout timer expired]" line stands on the map he left between the
+  last arrival and a resume line (`_poll_reentry`, `_note_resume`, `_settle_resumes`;
+  pending up to `REENTRY_LOGOUT_SECONDS = 150`). `character_reopen.logins_in_session`,
+  `character_zoning.reentries[]`; the save check expects `before + logins_in_session`
+  (guest `local_character_server`, app `ClientRuntime`). A resume without that line leaves
+  an uncounted row (`no_logout_line_before_this_resume`) or, when it is the arrival's own
+  line, none.
+- Another hero (client patch 0141, `ARMPORT_ONE_HERO=1`): the client remembers the hero
+  that entered (`armportRememberLaunchHero` in `quitToLogin`) and refuses any other slot
+  with a dialog ("This launch is playing %s. …"). Making a hero there gets the same
+  dialog, and the delete button is off. Not followed: that needs the guest's save check, baselines and zone
+  bookkeeping and the app's state rebound to the other hero while the game runs.
+
+**CI probes** (workflow at the 25-input limit: values of `single_player_probe`):
+`controller` (bind file, `/bind_load`, five chords, state file; plus the return probe) and
+`switch` (heroes probe with the return probe; the last session asks for the other hero).
+Lines: `CONTROLLER_PROBE_V1`, `RELOG_PROBE_V1`.
+
+**What the first chain found** (build 47060501976 at `83fdbfa3f`):
+- 47081651651 (mission run) failed on a second, uncounted row: the mission arrival was
+  read from the DbServer's status 0.93 s before the mission server's own resume line, which
+  then looked like a return. `2aa1c0093`: the first line after an arrival read without its
+  line is the arrival's (`stock_own_line_due`), and a logout before such an arrival is
+  settled against the map that was left.
+- 47088145838 (two heroes): refusal and message seen; then the script could not read the
+  first hero's name while the other row was selected. `a7e5f3d7d`: it clicks the hero's own
+  row first.
+- 47098674682: both return probes passed; `heroes_probe_validate` still expected one login.
+  `3d8576989`.
+
+**CI at `3d8576989`** (pack run 46808367434, 1.2.0, unchanged):
+
+| Run | What | Result |
+| --- | --- | --- |
+| 47121246029 | build (attempt 2; attempt 1: an artifact download stalled into the job's 20 min limit) | success |
+| 47149445455 | trusted (APK source) | zone 370.5 s / 24.5 s |
+| 47157146785 | mission on the spare, `controller` | `CONTROLLER_PROBE_V1`: 5 chords, `interact_nothing` 5, `interact_found` 0, binds linked, state file 438 bytes, 0.94 s old, `game` [1, 1], 3 trays, 15 slots; `office_30_layout_01_02` `installed_verified_graph` (bucket 13, 1,612 beacons, 0.053 s), ready 2.105 s (spare loaded 105 s before); `MISSION_FINISHED_V1`: `ended` [915, exit 0], `server_left_first` [`returned`, 9.599 s]; `RELOG_PROBE_V1`: one row, counted, console route, `LoginCount` 1 to 3 |
+| 47109731222 | `switch` (client and data of build 47060501976; client source unchanged since) | reopen: one counted row (entity-log route), 1 to 3; first-hero: `other_hero_asked`, `other_hero_refused` 1, message found, one counted row, 3 to 5; all four sessions verified their saves |
+| 47164455795 | APK, published | 94,040,664 bytes, sha256 `8386e1f19f18c740d4e5f1927273bdb7fcfe58ef5f0e1fdf0abe59cd75a1e585`, signer unchanged, downloaded and hashed; 54 guest files equal the commit; 15 of 106 entries differ from 0.13.98; descriptor in the APK `13660e1a…332d` |
+
+Not shown: anything of the Android side of the controller layer (gamepad events, the HUD's
+drawing, the bindings editor, the keyboard dialog: desktop-Java tests only); `/interact_nearest`
+finding something; recharge and toggle display; the i686 reference build of 0139 to 0141
+(`armport-reference` not run); a hero refused on the Thor; base and account probes for this
+version. Open: Save / log out pressed while the list shows types into the list; geometry
+doors need the cursor. Sheet: `THOR-TEST-0.13.99.md`.
+
 ## 0.13.98 (113): leaving a finished mission ended the session
 
 Owner, 2026-12-02 15:15 CST, 0.13.97 on the Thor (exports 20261202-211306 play,
