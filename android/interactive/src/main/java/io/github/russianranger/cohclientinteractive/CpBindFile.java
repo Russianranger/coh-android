@@ -22,6 +22,11 @@ import java.util.*;
  * and CTRL+M (a carriage return: it would send an open chat line).
  * Chords use ControllerInput action names ("ControlLeft+F1"); ControllerBridge sends them.
  *
+ * Two chords are kept back from the pool (0.13.100): CTRL+F11 is "stick_look N" (N: the scheme's
+ * top turning speed) and CTRL+F12 is "stick_look 0" (client patch 0143). CpInput presses them
+ * by itself to hold the game's mouse look to the right stick's mode, so they are function keys:
+ * they type nothing if the chat line is open. The file keeps one line per chord in the old order.
+ *
  * One more line, FIXED: the game's default profile binds Left Ctrl alone to "+alt2tray" (the
  * third tray shows while it is held), so every Ctrl chord would flash that tray and holding
  * jump would show it. The file binds LCTRL to "nop". Shift alone has no default bind.
@@ -29,6 +34,9 @@ import java.util.*;
 public final class CpBindFile {
     public static final String FILE_NAME="consoleport-keybinds.txt";
     static final List<String> POOL;
+    /** Every chord the file binds, in the file's order: the pool and the two mouse look chords. */
+    static final List<String> CHORDS;
+    static final String LOOK_ON="ControlLeft+F11",LOOK_OFF="ControlLeft+F12",LOOK_COMMAND="stick_look ";
     /** Lines every generated file ends with (see the class comment). */
     static final List<String> FIXED=Collections.unmodifiableList(Arrays.asList("LCTRL \"nop\""));
     static {
@@ -38,6 +46,8 @@ public final class CpBindFile {
         for(int i=1;i<=10;i++)pool.add("ControlLeft+Digit"+(i%10));
         for(char c='A';c<='Z';c++)if("WASDCVXZM".indexOf(c)<0)pool.add("ControlLeft+Key"+c);
         for(char c='A';c<='Z';c++)if("WASD".indexOf(c)<0)pool.add("ShiftLeft+Key"+c);
+        CHORDS=Collections.unmodifiableList(new ArrayList<>(pool));
+        pool.remove(LOOK_ON);pool.remove(LOOK_OFF);
         POOL=Collections.unmodifiableList(pool);
     }
     private CpBindFile(){}
@@ -74,8 +84,8 @@ public final class CpBindFile {
         for(int i=0;i<commands.size();i++){if(i<POOL.size())chords.put(commands.get(i),POOL.get(i));else unassigned.add(commands.get(i));}
         Map<String,String> byChord=new HashMap<>();for(Map.Entry<String,String> e:chords.entrySet())byChord.put(e.getValue(),e.getKey());
         List<String> lines=new ArrayList<>();
-        for(String chord:POOL){
-            String command=byChord.getOrDefault(chord,"nop");
+        for(String chord:CHORDS){
+            String command=chord.equals(LOOK_ON)?LOOK_COMMAND+scheme.lookSpeed:chord.equals(LOOK_OFF)?LOOK_COMMAND+"0":byChord.getOrDefault(chord,"nop");
             if(!safeCommand(command))throw new IllegalArgumentException("Refused bind command: "+command);
             lines.add(cohKey(chord)+" \""+command+"\"");
         }

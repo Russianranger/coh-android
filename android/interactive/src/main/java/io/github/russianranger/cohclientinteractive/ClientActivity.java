@@ -164,6 +164,8 @@ public final class ClientActivity extends Activity {
         consolePort=new CpController(this,root,root.indexOfChild(cursor),controller,controllerOutput,getFilesDir(),consolePortHost());
         if(!consolePort.loadError().isEmpty())Toast.makeText(this,consolePort.loadError()+" · using the default ConsolePort bindings",Toast.LENGTH_LONG).show();
         consolePort.setEnabled(ClientRuntime.consolePortEnabled(this));
+        // Mouse look has the pointer parked: a finger on the game asks for the cursor.
+        display.setLookTouchListener(()->{if(consolePort!=null)consolePort.touched();});
 
         startTest.setEnabled(false);stopTest.setEnabled(false);setContentView(root);root.requestApplyInsets();immersive();setMenuOpen(true);setup.setEnabled(false);importAssets.setEnabled(false);run.setEnabled(false);createFresh.setEnabled(false);resumeCreation.setEnabled(false);stop.setEnabled(false);export.setEnabled(false);storage.setEnabled(false);finish.setEnabled(false);typeText.setEnabled(false);saveLogout.setEnabled(false);returnGround.setEnabled(false);captureContact.setEnabled(false);disableTaskControls();refreshMovementControls();refreshPerformanceControls();
     }
@@ -431,7 +433,7 @@ public final class ClientActivity extends Activity {
         controls.addView(text("Resume first character creation is only for a first hero whose creation was interrupted before it was saved.",12,false));
         controls.addView(text("Controller and options button",15,true));
         controls.addView(button("Controller mappings",this::controllerDialog));
-        consolePortBox=new CheckBox(this);consolePortBox.setText("ConsolePort-style controller (beta): LT and RT switch the buttons to more sets, the D-pad opens rings, a button HUD shows it all");
+        consolePortBox=new CheckBox(this);consolePortBox.setText("ConsolePort-style controller (beta): LT and RT switch the buttons to more sets, the D-pad opens rings, the right stick turns the camera (R3: free cursor), a button HUD shows it all");
         consolePortBox.setTextColor(Color.rgb(221,234,245));consolePortBox.setTextSize(13);
         consolePortBox.setChecked(ClientRuntime.consolePortEnabled(this));
         consolePortBox.setOnCheckedChangeListener((button,checked)->{if(consolePort!=null)consolePort.setEnabled(checked);});
@@ -1021,6 +1023,9 @@ public final class ClientActivity extends Activity {
             ClientRuntime.setConsolePortEnabled(ClientActivity.this,enabled);
             if(consolePortBox!=null&&consolePortBox.isChecked()!=enabled)consolePortBox.setChecked(enabled);
         }
+        // Mouse look (0.13.100): the game view holds the pointer at the middle, hidden, and offsets it by the right stick.
+        @Override public void lookParked(boolean parked){display.setLookParked(parked);}
+        @Override public void lookAim(float x,float y,int beat){display.lookAim(x,y,beat);}
     };}
     private void showLayer(int index,String name){
         if(layerBanner==null||controller==null||controller.layerCount()<2)return;

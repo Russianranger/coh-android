@@ -10,6 +10,12 @@ the /bind_load allow lists, the guest's bind link and HUD file, the client patch
 
 Owner, 2026-12-02: "make the controller input more streamlined, similar to Consoleport for World
 of Warcraft" and, after the mockup, "put this into a handoff document and all the necessary code".
+
+0.13.100 (owner, 2026-12-03, after 0.13.99 on the Thor: "I would like powers to maintain the
+graphics you would see normally. I also need a way to alternate the cursor from a mouselook mode
+and a free cursor mode ... the cursor needs to pin itself in the middle and hide itself while in
+mouselook mode"): the game's own pictures on the HUD (client patch 0142, CpIconStore), and mouse
+look on the right stick (client patch 0143, CpInput's look, CpLook).
 """
 from pathlib import Path
 import os
@@ -26,7 +32,7 @@ JAVA = ROOT / 'android/interactive/src/main/java/io/github/russianranger/cohclie
 MOCKUP = ROOT / 'integrations/consoleport/reference/consoleport_hud_mockup.dc.html'
 PACKAGE = 'io.github.russianranger.cohclientinteractive'
 CP_SOURCES = ('CpAction', 'CpBindFile', 'CpBindingsDialog', 'CpController', 'CpHudState', 'CpHudView', 'CpIcons',
-              'CpInput', 'CpScheme', 'CpSvgPath')
+              'CpIconStore', 'CpInput', 'CpLook', 'CpScheme', 'CpSvgPath')
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(ROOT / 'tools/android/interactive'))
 from test_storage_ui import production_method
@@ -71,8 +77,24 @@ public interface DialogInterface {
     interface OnDismissListener {void onDismiss(DialogInterface dialog);}
     void dismiss();
 }''',
+    'android/graphics/Bitmap.java': r'''package android.graphics;
+public final class Bitmap {
+    public enum Config {ALPHA_8,RGB_565,ARGB_8888}
+    public final int width,height;public final int[] colors;
+    private Bitmap(int[] colors,int width,int height){this.colors=colors.clone();this.width=width;this.height=height;}
+    public static Bitmap createBitmap(int[] colors,int width,int height,Config config){
+        if(colors.length<width*height||width<1||height<1||config!=Config.ARGB_8888)throw new IllegalArgumentException("bitmap");
+        return new Bitmap(colors,width,height);
+    }
+}''',
+    'android/graphics/Rect.java': r'''package android.graphics;
+public final class Rect {public int left,top,right,bottom;}''',
     'android/graphics/Canvas.java': r'''package android.graphics;
 public class Canvas {
+    /** The stand-in draws nothing; it counts the pictures drawn so a test can see them go by. */
+    public int bitmaps,clips;
+    public boolean clipPath(Path path){clips++;return true;}
+    public void drawBitmap(Bitmap bitmap,Rect src,RectF dst,Paint paint){if(bitmap==null||dst==null||dst.right<=dst.left)throw new IllegalArgumentException("drawBitmap");bitmaps++;}
     public int save(){return 1;} public void restore(){} public void translate(float dx,float dy){} public void scale(float sx,float sy){}
     public void drawCircle(float cx,float cy,float radius,Paint paint){} public void drawPath(Path path,Paint paint){}
     public void drawText(String text,float x,float y,Paint paint){} public void drawArc(RectF oval,float startAngle,float sweepAngle,boolean useCenter,Paint paint){}
@@ -94,12 +116,15 @@ public class Paint {
     private float size=12;
     public Paint(int flags){}
     public void setStyle(Style s){} public void setStrokeCap(Cap c){} public void setStrokeJoin(Join j){} public void setColor(int c){} public void setAlpha(int a){}
+    public void setFilterBitmap(boolean filter){}
     public void setStrokeWidth(float w){} public void setTextAlign(Align a){} public Typeface setTypeface(Typeface t){return t;} public Shader setShader(Shader s){return s;}
     public PathEffect setPathEffect(PathEffect e){return e;} public void setTextSize(float s){size=s;} public float getTextSize(){return size;}
     public void setShadowLayer(float radius,float dx,float dy,int color){} public void clearShadowLayer(){} public float measureText(String text){return text.length()*size*.5f;}
 }''',
     'android/graphics/Path.java': r'''package android.graphics;
 public class Path {
+    public enum Direction {CW,CCW}
+    public void addCircle(float x,float y,float radius,Direction direction){}
     public void moveTo(float x,float y){} public void lineTo(float x,float y){}
     public void cubicTo(float x1,float y1,float x2,float y2,float x3,float y3){} public void close(){} public void reset(){}
     public void arcTo(RectF oval,float startAngle,float sweepAngle,boolean forceMoveTo){}
@@ -250,6 +275,10 @@ public final class CpDesktopTest {
             &&CpAction.find("native:TextEntry").label.startsWith("Keyboard")&&CpAction.find("native:ChatEntry").icon.equals("keyboard")
             &&ControllerInput.isCommand("ChatEntry")&&ControllerInput.ACTIONS.contains("ChatEntry"),"keyboard actions");
         need(CpAction.find("window:powerlist").target.equals("toggle powerlist")&&CpAction.find("window:badge").target.equals("toggle badge"),"window names");
+        // 0.13.100: the right stick's switch is a NATIVE that CpInput keeps to itself; inspirations name what they use.
+        need(CpAction.find("native:LookToggle").kind==CpAction.Kind.NATIVE&&CpAction.find("native:LookToggle").target.equals(CpAction.LOOK_TOGGLE)
+            &&CpAction.find("native:LookToggle").icon.equals("look")&&!ControllerInput.ACTIONS.contains("LookToggle"),"look toggle");
+        need("Respite".equals(CpAction.find("insp:Respite").inspirationName())&&CpAction.find("power:Fly").inspirationName()==null&&CpAction.find("insp:Luck").powerName()==null,"names by family");
         need(CpAction.find("interact").target.equals("interact_nearest")&&!CpAction.find("interact").needs.isEmpty(),"interact needs 0139");
         for(String bad:new String[]{null,"","x","power:","power: Fire","power:Fire ","power:Fire  Blast","power:Fire\"Blast","power:a$$b","power:Fire;Blast","insp:Lu\\ck","nope:1","window:nope"})
             need(CpAction.find(bad)==null,"refused id "+bad);
@@ -258,8 +287,8 @@ public final class CpDesktopTest {
         for(CpAction a:CpAction.catalog()){need(ids.add(a.id),"duplicate "+a.id);need(CpAction.find(a.id)!=null,"catalog id "+a.id);
             if(a.kind==CpAction.Kind.COMMAND)need(CpBindFile.safeCommand(a.target),"safe "+a.target);
             if(a.hold)need(a.target.equals("+up"),"only jump holds: "+a.id);}
-        // 4 rings, 30 tray slots, 41 built-ins (5 movement, 8 targeting, 10 windows, 8 pets, 10 natives), 8 small inspirations.
-        need(CpAction.catalog().size()==83,"catalog size "+CpAction.catalog().size());
+        // 4 rings, 30 tray slots, 42 built-ins (5 movement, 8 targeting, 10 windows, 8 pets, 11 natives), 8 small inspirations.
+        need(CpAction.catalog().size()==84,"catalog size "+CpAction.catalog().size());
         System.out.println("actions ok");
     }
 
@@ -277,6 +306,31 @@ public final class CpDesktopTest {
             .replace("\"windows\": [\"native:ChatEntry\"","\"windows\": [\"window:map\""));
         need(old.action("L3",1).equals("native:TextEntry")&&old.slice("windows",0).equals("window:map"),"an earlier scheme loads");
         need(d.hud&&d.swap&&d.petals&&d.hold&&d.pointerWake&&d.scale==1f&&d.opacity==.9f,"default settings");
+        // 0.13.100: mouse look. R3 switches the right stick's mode; the nearest enemy moved to LT + R3.
+        need(d.look&&d.lookSpeed==180&&d.action("R3",0).equals("native:LookToggle")&&d.action("R3",1).equals("target_enemy_near")&&d.hasLookToggle(),"mouse look defaults");
+        need(d.toJson().contains("\"opacity\": 0.9, \"look\": true, \"lookSpeed\": 180}"),"mouse look settings are saved: "+d.toJson().substring(0,220));
+        CpScheme.Draft slow=new CpScheme.Draft(d);slow.look=false;slow.lookSpeed=90;
+        CpScheme slowBack=CpScheme.parse(slow.build().toJson());
+        need(!slowBack.look&&slowBack.lookSpeed==90,"mouse look settings round trip");
+        // A scheme saved by 0.13.99 has neither of the two settings and no switch: it loads with the defaults and gets the switch.
+        String before=d.toJson().replace(", \"look\": true, \"lookSpeed\": 180","")
+            .replace("\"R3\": [\"native:LookToggle\", \"target_enemy_near\", null, null]","\"R3\": [\"target_enemy_near\", null, null, null]");
+        need(!before.contains("look")&&before.contains("\"R3\": [\"target_enemy_near\", null, null, null]"),"a 0.13.99 file: "+before.substring(0,200));
+        CpScheme upgraded=CpScheme.parse(before);
+        need(upgraded.look&&upgraded.lookSpeed==180&&upgraded.action("R3",0).equals("native:LookToggle")&&upgraded.action("R3",1).equals("target_enemy_near"),"a 0.13.99 scheme gets the switch on R3");
+        CpScheme taken=CpScheme.parse(before.replace("\"R3\": [\"target_enemy_near\", null, null, null]","\"R3\": [\"target_enemy_near\", \"follow\", null, null]"));
+        need(taken.action("R3",0).equals("native:LookToggle")&&taken.action("R3",1).equals("follow")&&taken.action("R3",2)==null,"LT + R3 in use: the nearest enemy gives way");
+        CpScheme own=CpScheme.parse(before.replace("\"R3\": [\"target_enemy_near\", null, null, null]","\"R3\": [\"follow\", \"jump\", null, \"assist\"]"));
+        need(own.action("R3",0).equals("follow")&&own.action("R3",2).equals("native:LookToggle")&&own.hasLookToggle(),"R3 rebound: the switch takes R3's first free set");
+        CpScheme full=CpScheme.parse(before.replace("\"R3\": [\"target_enemy_near\", null, null, null]","\"R3\": [\"follow\", \"jump\", \"assist\", \"unselect\"]"));
+        need(!full.hasLookToggle()&&full.action("R3",0).equals("follow"),"R3 full: left as it is");
+        // A scheme saved by this version is taken as it is, switch or no switch.
+        CpScheme.Draft none=new CpScheme.Draft(d);none.buttons.get("R3").set(0,"target_enemy_near");none.buttons.get("R3").set(1,null);
+        need(!CpScheme.parse(none.build().toJson()).hasLookToggle(),"a saved scheme without the switch stays so");
+        refused(()->CpScheme.parse(d.toJson().replace("\"lookSpeed\": 180","\"lookSpeed\": 30")),"look speed too low");
+        refused(()->CpScheme.parse(d.toJson().replace("\"lookSpeed\": 180","\"lookSpeed\": 180.5")),"look speed not whole");
+        refused(()->CpScheme.parse(d.toJson().replace(", \"lookSpeed\": 180","")),"one of the two settings");
+        refused(()->CpScheme.parse(d.toJson().replace("\"look\": true","\"look\": 1")),"look not a boolean");
         String json=d.toJson();CpScheme back=CpScheme.parse(json);
         need(back.toJson().equals(json)&&back.buttons.equals(d.buttons)&&back.rings.equals(d.rings),"round trip");
         CpScheme.Draft draft=new CpScheme.Draft(d);draft.buttons.get("B").set(1,"power:Fire Blast");draft.swap=false;draft.scale=1.2f;
@@ -308,7 +362,10 @@ public final class CpDesktopTest {
 
     static void bindFile(){
         List<String> pool=CpBindFile.POOL;
-        need(pool.size()==72&&new HashSet<>(pool).size()==72,"pool of 72");
+        // 0.13.100: two of the 72 chords are kept back for the stick's mouse look (function keys: they type nothing).
+        need(pool.size()==70&&new HashSet<>(pool).size()==70&&CpBindFile.CHORDS.size()==72&&new HashSet<>(CpBindFile.CHORDS).size()==72,"pool of 70 out of 72 chords");
+        need(CpBindFile.LOOK_ON.equals("ControlLeft+F11")&&CpBindFile.LOOK_OFF.equals("ControlLeft+F12")&&!pool.contains(CpBindFile.LOOK_ON)&&!pool.contains(CpBindFile.LOOK_OFF)
+            &&CpBindFile.CHORDS.indexOf(CpBindFile.LOOK_ON)==10&&CpBindFile.CHORDS.indexOf(CpBindFile.LOOK_OFF)==11&&CpBindFile.CHORDS.containsAll(pool),"the look chords");
         for(String chord:pool){
             need(!chord.contains("Alt"),"no ALT "+chord);
             need(!chord.equals("ShiftLeft+F10"),"no SHIFT+F10");
@@ -332,14 +389,19 @@ public final class CpDesktopTest {
             need(keys.add(line.substring(0,line.indexOf(' '))),"one line per key");
             if(line.endsWith(" \"nop\""))nops++;
         }
-        need(nops==72-r.chords.size(),"unused chords bind nop");
+        need(nops==70-r.chords.size(),"unused chords bind nop");
+        need(r.lines.get(10).equals("CTRL+F11 \"stick_look 180\"")&&r.lines.get(11).equals("CTRL+F12 \"stick_look 0\"")&&!r.chords.containsValue(CpBindFile.LOOK_ON)&&!r.chords.containsValue(CpBindFile.LOOK_OFF),"the look lines: "+r.lines.subList(10,12));
+        CpScheme.Draft quick=new CpScheme.Draft(CpScheme.defaults());quick.lookSpeed=300;
+        need(CpBindFile.generate(quick.build()).lines.get(10).equals("CTRL+F11 \"stick_look 300\""),"the scheme's turning speed is in the bind");
+        // 68 commands in the default scheme: two chords spare.
+        need(r.chords.size()==68,"default commands "+r.chords.size());
         String text=r.text();
         need(text.endsWith("\n")&&!text.contains("\n\n")&&!text.contains("#")&&text.equals(new String(r.bytes(),StandardCharsets.US_ASCII)),"no blank or comment lines");
         need(text.contains("CTRL+F1 \"+up\"\n")&&text.contains("\"powexec_slot 1\"")&&text.contains("\"toggle powerlist\"")&&text.contains("\"interact_nearest\""),"commands present");
         CpScheme.Draft many=new CpScheme.Draft(CpScheme.defaults());int n=0;
         for(String b:CpScheme.BUTTONS)for(int set=0;set<4;set++)many.buttons.get(b).set(set,"power:Power "+(char)('A'+n/26)+(char)('A'+n++%26));
         CpBindFile.Result over=CpBindFile.generate(many.build());
-        need(!over.unassigned.isEmpty()&&over.lines.size()==73&&over.chords.size()==72,"too many commands: the pool is used, the rest is reported");
+        need(!over.unassigned.isEmpty()&&over.lines.size()==73&&over.chords.size()==70&&over.lines.get(10).startsWith("CTRL+F11 \"stick_look "),"too many commands: the pool is used, the rest is reported, the look chords stay");
         need(!CpBindFile.safeCommand("a\"b")&&!CpBindFile.safeCommand("a$$b")&&!CpBindFile.safeCommand("")&&CpBindFile.safeCommand("powexec_name Fire Blast"),"safe commands");
         System.out.println("bindfile ok");
     }
@@ -381,8 +443,8 @@ public final class CpDesktopTest {
         // A native in a set: LT + L3 opens the keyboard once.
         in.value("L2",1f);press(in,"L3");need(sink.take().equals(Collections.singletonList("ChatEntry+")),"keyboard");release(in,"L3");
         // Nothing bound: no output, a hint.
-        press(in,"R3");need(sink.take().isEmpty()&&in.hint().contains("LT + R3"),"unbound hint: "+in.hint());release(in,"R3");
-        in.value("L2",0f);clock.t+=CpInput.HINT_MS;in.tick();need(in.hint().isEmpty(),"hint expires");
+        in.value("R2",1f);press(in,"L1");need(sink.take().isEmpty()&&in.hint().contains("LT + RT + LB"),"unbound hint: "+in.hint());release(in,"L1");
+        in.value("L2",0f);in.value("R2",0f);clock.t+=CpInput.HINT_MS;in.tick();need(in.hint().isEmpty(),"hint expires");
         // Start always opens the menu.
         press(in,"Start");need(sink.take().equals(Collections.singletonList("ClientMenu+")),"menu");release(in,"Start");
         // Releasing everything (capture off) lets the held chord go.
@@ -524,6 +586,20 @@ public final class CpDesktopTest {
             need(b!=null&&!b.gameKnown,"malformed game line ignored: "+bad);}
         need(CpHudState.parse("COHHUD 1\nseq 3\ngame 1 x\nui 0\nend\n".getBytes(StandardCharsets.UTF_8))==null,"a game line with a bad number refuses the file");
         need(!CpHudState.EMPTY.gameKnown,"empty");
+        // 0.13.100: the look line, and the pictures (slots, the hero's powers, the inspirations carried).
+        need(!s.lookKnown&&!s.look&&s.icon(0,3)==null&&s.iconKeys().isEmpty()&&s.icon(CpAction.find("slot:3"))==null,"an earlier client: no look line, no pictures");
+        String rich="COHHUD 1\nseq 4\ngame 1 7\nui 0\nlook 1\ntray 0 1\nslot 0 3 640 1 Fire Blast\nicon 0 3 fireblast_fireblast\nslot 0 4 1000 0 Attack\nicon 0 4 macro_button_01\n"
+            +"slot 1 2 1000 0 Hasten\nicon 1 9 speed_hasten\nicon 0 5 not-a-slot\nicon 0 3 Bad.Key\npower flight_fly Fly\npower speed_hasten Hasten\ninsp insp_heal_1 Respite\npower BAD Brawl\npower fitness_swift \nend\n";
+        CpHudState r=CpHudState.parse(rich.getBytes(StandardCharsets.UTF_8));
+        need(r.lookKnown&&r.look,"look on");
+        need("fireblast_fireblast".equals(r.icon(0,3))&&"macro_button_01".equals(r.icon(0,4))&&"Attack".equals(r.name(0,4)),"slot pictures, a macro too");
+        need(r.icon(1,9)==null&&r.icon(0,5)==null&&r.icon(1,2)==null,"a picture only for a listed slot");
+        need("fireblast_fireblast".equals(r.icon(CpAction.find("slot:3")))&&"fireblast_fireblast".equals(r.icon(CpAction.find("power:fire blast"))),"a slot's picture, and by name through the tray");
+        need("flight_fly".equals(r.icon(CpAction.find("power:Fly")))&&"speed_hasten".equals(r.icon(CpAction.find("power:Hasten")))&&"insp_heal_1".equals(r.icon(CpAction.find("insp:respite"))),"by name from the hero's lists");
+        need(r.icon(CpAction.find("power:Brawl"))==null&&r.icon(CpAction.find("insp:Luck"))==null&&r.icon(CpAction.find("jump"))==null&&r.icon((CpAction)null)==null,"no picture: the app's icon");
+        need(r.iconKeys().equals(new LinkedHashSet<>(Arrays.asList("fireblast_fireblast","macro_button_01","flight_fly","speed_hasten","insp_heal_1"))),"keys: "+r.iconKeys());
+        need(!CpHudState.parse(rich.replace("look 1","look 0").getBytes(StandardCharsets.UTF_8)).look&&!CpHudState.parse(rich.replace("look 1","look 2").getBytes(StandardCharsets.UTF_8)).lookKnown,"look off; a malformed look line is ignored");
+        need(!CpHudState.parse(rich.replace("game 1 7","game 0 7").getBytes(StandardCharsets.UTF_8)).look,"no look in a menu");
         System.out.println("hudstate ok");
     }
 
@@ -584,7 +660,236 @@ public final class CpDesktopTest {
         CpScheme.Draft d=new CpScheme.Draft(CpScheme.defaults());d.swap=false;d.petals=false;d.scale=.6f;
         for(String b:CpScheme.BUTTONS)d.buttons.get(b).set(0,null);
         in.configure(d.build());view.onDraw(new android.graphics.Canvas());
+        // 0.13.100: the game's pictures. Slot 1 of the first tray (LT + A) and Sprint in the travel ring have one.
+        in.configure(CpScheme.defaults());
+        android.graphics.Canvas plain=new android.graphics.Canvas();view.onDraw(plain);
+        need(plain.bitmaps==0&&view.pictureCount()==0,"no pictures yet");
+        view.setState(CpHudState.parse("COHHUD 1\nseq 2\ngame 1 3\nui 0\nlook 1\nslot 0 1 300 1 Fire Blast\nicon 0 1 fire_blast\nslot 1 2 1000 4 Hasten\nicon 1 2 speed_hasten\npower sprint_sprint Sprint\nend\n".getBytes(StandardCharsets.UTF_8)));
+        android.graphics.Canvas named=new android.graphics.Canvas();view.onDraw(named);
+        need(named.bitmaps==0,"named in the state but not read yet: the initials stay");
+        int[] pixels=new int[32*32];Arrays.fill(pixels,0xff336699);
+        view.setPicture("fire_blast",new CpIconStore.Icon(32,32,pixels));view.setPicture("sprint_sprint",new CpIconStore.Icon(32,32,pixels));
+        need(view.hasPicture("fire_blast")&&!view.hasPicture("speed_hasten")&&view.pictureCount()==2,"pictures kept by key");
+        android.graphics.Canvas idle=new android.graphics.Canvas();view.onDraw(idle);
+        need(idle.bitmaps==1&&idle.clips==1,"no trigger: the small LT icon of A shows the picture: "+idle.bitmaps);
+        in.value("L2",1f);android.graphics.Canvas lt=new android.graphics.Canvas();view.onDraw(lt);in.value("L2",0f);
+        need(lt.bitmaps==2,"LT held: the big icon and the small one: "+lt.bitmaps);
+        in.value("DpadUp",1f);android.graphics.Canvas ring=new android.graphics.Canvas();view.onDraw(ring);in.value("DpadUp",0f);
+        need(ring.bitmaps==2,"the travel ring shows Sprint's picture (and A's small icon): "+ring.bitmaps);
+        view.clearPictures();android.graphics.Canvas cleared=new android.graphics.Canvas();view.onDraw(cleared);
+        need(cleared.bitmaps==0&&view.pictureCount()==0,"another session: no pictures");
         System.out.println("hud ok");
+    }
+
+    /** A CpInput.Look that records what the game view is told. */
+    static final class Aim implements CpInput.Look {
+        final List<String> out=new ArrayList<>();float x,y;int beat,aims;
+        public void parked(boolean parked){out.add(parked?"park":"free");}
+        public void aim(float ax,float ay,int b){x=ax;y=ay;beat=b;aims++;}
+        List<String> take(){List<String> copy=new ArrayList<>(out);out.clear();return copy;}
+    }
+    static final List<String> LOOK_ON_DOWN=Arrays.asList("ControlLeft+","F11+"),LOOK_ON_UP=Arrays.asList("F11-","ControlLeft-"),
+            LOOK_OFF_DOWN=Arrays.asList("ControlLeft+","F12+"),LOOK_OFF_UP=Arrays.asList("F12-","ControlLeft-");
+    /** One tick later the tap is up again. */
+    static void tapUp(CpInput in,Clock clock,Record sink,List<String> up,String why){clock.t+=CpInput.TAP_MS;in.tick();need(sink.take().equals(up),why);}
+
+    /** 0.13.100: mouse look on the right stick: the chords, the parked pointer, the stick, the switch. */
+    static void look(){
+        Record sink=new Record();Clock clock=new Clock();CpInput in=input(sink,clock);Aim aim=new Aim();in.setLook(aim);
+        need(in.lookMode()&&!in.lookParked(),"mouse look is the mode; nothing is parked before the binds are loaded");
+        in.tick();need(sink.take().isEmpty()&&aim.take().isEmpty()&&aim.aims==0,"not ready: no chord, no pointer");
+        need(!in.look(1f,0f,.18f),"not parked: the stick is the cursor's");
+        in.look(0f,0f,.18f);
+        // Ready (a hero in the world, the binds loaded): the look-on chord, a tap; the pointer parks at once.
+        in.setLookReady(true);in.tick();
+        need(sink.take().equals(LOOK_ON_DOWN)&&aim.take().equals(Collections.singletonList("park"))&&in.lookParked(),"the look-on chord, and the pointer parks");
+        need(aim.aims==1&&aim.x==0&&aim.y==0,"parked at the middle");
+        tapUp(in,clock,sink,LOOK_ON_UP,"the chord is a tap");
+        // Without the game's word: pressed twice more, LOOK_BLIND_RETRY_MS apart, then no more.
+        clock.t+=CpInput.LOOK_BLIND_RETRY_MS-CpInput.TAP_MS-1;in.tick();need(sink.take().isEmpty(),"not before the wait");
+        clock.t+=1;in.tick();need(sink.take().equals(LOOK_ON_DOWN),"second press");tapUp(in,clock,sink,LOOK_ON_UP,"tap");
+        clock.t+=CpInput.LOOK_BLIND_RETRY_MS;in.tick();need(sink.take().equals(LOOK_ON_DOWN),"third press");tapUp(in,clock,sink,LOOK_ON_UP,"tap");
+        clock.t+=10*CpInput.LOOK_BLIND_RETRY_MS;in.tick();need(sink.take().isEmpty(),"no fourth press without the game's word");
+        // The stick: past the deadzone, rescaled and curved, the direction kept; inside the deadzone nothing.
+        need(in.look(1f,0f,.18f),"parked: the stick is the look's");
+        clock.t+=16;in.tick();need(aim.x==1f&&aim.y==0f,"full right: "+aim.x);
+        in.look(.59f,0f,.18f);clock.t+=16;in.tick();
+        need(Math.abs(aim.x-(float)Math.pow(.5,CpInput.LOOK_CURVE))<1e-4&&aim.y==0,"half way past the deadzone, curved: "+aim.x);
+        in.look(0f,-1f,.18f);clock.t+=16;in.tick();need(aim.x==0&&aim.y==-1f,"up");
+        in.look(.6f,.8f,.18f);clock.t+=16;in.tick();need(Math.abs(aim.x-.6f)<1e-4&&Math.abs(aim.y-.8f)<1e-4,"a diagonal at full deflection keeps its direction");
+        in.look(.1f,.1f,.18f);clock.t+=16;in.tick();need(aim.x==0&&aim.y==0,"inside the deadzone");
+        in.look(Float.NaN,1f,.18f);clock.t+=16;in.tick();need(aim.x==0&&aim.y==0,"a bad sample is no deflection");
+        // The beat: with the stick still, the pointer is aimed again about every LOOK_BEAT_MS with the next of four
+        // beats (every third one LOOK_BEAT_VARY_MS later, so no steady frame time of the game falls in step).
+        in.look(1f,0f,.18f);clock.t+=CpInput.LOOK_BEAT_MS+CpInput.LOOK_BEAT_VARY_MS;in.tick();
+        int quiet=aim.aims,beat=aim.beat;List<Long> gaps=new ArrayList<>();long last=clock.t;
+        for(int i=0;i<3000&&gaps.size()<9;i++){
+            clock.t+=1;in.tick();
+            if(aim.aims!=quiet){need(aim.aims==quiet+1&&aim.beat==(beat+1)%4&&aim.x==1f,"each beat is the next of four, the aim unchanged");quiet=aim.aims;beat=aim.beat;gaps.add(clock.t-last);last=clock.t;}
+        }
+        Collections.sort(gaps);
+        need(gaps.size()==9&&gaps.get(0)==CpInput.LOOK_BEAT_MS&&gaps.get(5)==CpInput.LOOK_BEAT_MS&&gaps.get(6)==CpInput.LOOK_BEAT_MS+CpInput.LOOK_BEAT_VARY_MS
+            &&gaps.get(8)==CpInput.LOOK_BEAT_MS+CpInput.LOOK_BEAT_VARY_MS,"six beats on time, three later: "+gaps);
+        clock.t+=10;in.tick();need(aim.aims==quiet,"nothing changed, no beat due: no pointer event");
+        // An open ring has the stick: the look rests.
+        press(in,"DpadUp");clock.t+=16;in.tick();need(aim.x==0&&aim.y==0&&in.lookParked(),"a ring: the camera rests, the pointer stays parked");
+        in.point(0f,-1f);clock.t+=600;release(in,"DpadUp");sink.take();clock.t+=CpInput.TAP_MS;in.tick();sink.take();
+        clock.t+=16;in.tick();need(aim.x==1f,"the ring closed: the stick turns again");
+        // The game's word: on. Nothing more is pressed.
+        in.setLookReport(true,true);clock.t+=5000;in.tick();need(sink.take().isEmpty(),"reported on: quiet");
+        // The game ended the look itself (a zone load, its own watch): pressed again after LOOK_RETRY_MS.
+        in.setLookReport(true,false);in.tick();need(sink.take().equals(LOOK_ON_DOWN)&&in.lookParked(),"the game dropped the look: asked again");
+        tapUp(in,clock,sink,LOOK_ON_UP,"tap");
+        clock.t+=CpInput.LOOK_RETRY_MS-CpInput.TAP_MS-1;in.tick();need(sink.take().isEmpty(),"not before LOOK_RETRY_MS");
+        clock.t+=1;in.tick();need(sink.take().equals(LOOK_ON_DOWN),"and again");tapUp(in,clock,sink,LOOK_ON_UP,"tap");
+        in.setLookReport(true,true);
+        // A dialog of the game wants the cursor: the look-off chord; the pointer rests at the middle and stays
+        // parked until the game says the look is off and LOOK_SETTLE_MS have passed; then A clicks at the cursor.
+        aim.take();in.setDialogOpen(true);clock.t+=16;in.tick();
+        need(sink.take().equals(LOOK_OFF_DOWN)&&in.lookParked()&&aim.x==0&&aim.y==0&&aim.take().isEmpty(),"a dialog: look off, still parked, at rest");
+        tapUp(in,clock,sink,LOOK_OFF_UP,"tap");
+        clock.t+=CpInput.LOOK_SETTLE_MS;in.tick();need(in.lookParked()&&aim.take().isEmpty(),"the game still reports the look: parked");
+        in.setLookReport(true,false);in.tick();need(!in.lookParked()&&aim.take().equals(Collections.singletonList("free")),"reported off: the cursor is back");
+        need(in.pointerAwake()&&!in.look(1f,0f,.18f),"the dialog has the cursor; the stick moves it");
+        press(in,"A");need(sink.take().equals(Collections.singletonList("MouseLeft+")),"A clicks in the dialog");release(in,"A");sink.take();
+        clock.t+=5000;in.tick();need(sink.take().isEmpty(),"off and reported off: quiet");
+        // The dialog closes: mouse look again.
+        in.setDialogOpen(false);in.tick();need(sink.take().equals(LOOK_ON_DOWN)&&aim.take().equals(Collections.singletonList("park")),"after the dialog: look on");
+        tapUp(in,clock,sink,LOOK_ON_UP,"tap");in.setLookReport(true,true);
+        // The switch (R3): free cursor, and back.
+        press(in,"R3");release(in,"R3");need(!in.lookMode()&&in.hint().equals("Free cursor")&&sink.take().isEmpty(),"R3 switches to the free cursor: "+in.hint());
+        in.tick();need(sink.take().equals(LOOK_OFF_DOWN),"look off");tapUp(in,clock,sink,LOOK_OFF_UP,"tap");
+        in.setLookReport(true,false);clock.t+=CpInput.LOOK_SETTLE_MS;in.tick();need(!in.lookParked()&&aim.take().equals(Collections.singletonList("free")),"free");
+        // Free cursor is 0.13.99's right stick: it wakes the pointer, A clicks for four seconds.
+        in.pointerActivity();need(in.pointerAwake(),"the free cursor wakes");clock.t+=CpInput.POINTER_AWAKE_MS;in.tick();
+        press(in,"R3");release(in,"R3");need(in.lookMode()&&in.hint().equals("Mouse look"),"R3 switches back");
+        in.tick();need(sink.take().equals(LOOK_ON_DOWN)&&aim.take().equals(Collections.singletonList("park")),"look on");tapUp(in,clock,sink,LOOK_ON_UP,"tap");
+        in.setLookReport(true,true);
+        // The pointer never wakes while parked: A jumps.
+        in.pointerActivity();need(!in.pointerAwake(),"parked: no cursor to wake");
+        // A held chord (jump) is not cut by the look chord: the change waits for it.
+        press(in,"A");need(sink.take().equals(Arrays.asList("ControlLeft+","F1+")),"jump");
+        in.setDialogOpen(true);clock.t+=200;in.tick();need(sink.take().isEmpty()&&in.lookParked(),"jump is held: the look chord waits, the pointer stays parked");
+        in.setDialogOpen(false);release(in,"A");need(sink.take().equals(Arrays.asList("F1-","ControlLeft-")),"jump up");
+        in.tick();need(sink.take().isEmpty(),"the dialog is gone again: nothing to change");
+        // A finger on the game asks for the cursor.
+        in.touched();need(!in.lookMode()&&in.hint().equals("Free cursor"),"a touch: free cursor");
+        in.tick();need(sink.take().equals(LOOK_OFF_DOWN),"look off after the touch");tapUp(in,clock,sink,LOOK_OFF_UP,"tap");
+        in.setLookReport(true,false);clock.t+=CpInput.LOOK_SETTLE_MS;in.tick();aim.take();
+        in.touched();need(!in.lookMode(),"a touch in free cursor changes nothing");
+        // A full-screen menu of the game (the character list): no look; back in the world it returns.
+        press(in,"R3");release(in,"R3");in.tick();sink.take();tapUp(in,clock,sink,LOOK_ON_UP,"tap");in.setLookReport(true,true);aim.take();
+        in.setMenus(true);in.tick();need(sink.take().equals(LOOK_OFF_DOWN),"menus: look off");tapUp(in,clock,sink,LOOK_OFF_UP,"tap");
+        in.setLookReport(true,false);clock.t+=CpInput.LOOK_SETTLE_MS;in.tick();need(!in.lookParked(),"menus: the cursor");
+        in.setMenus(false);in.tick();need(sink.take().equals(LOOK_ON_DOWN)&&in.lookParked(),"in the world again: look on");tapUp(in,clock,sink,LOOK_ON_UP,"tap");
+        in.setLookReport(true,true);
+        // Capture off (the options menu): the stick is let go and the pointer rests; the look is asked again on return
+        // when the game dropped it meanwhile (its watch ends a look it hears nothing from).
+        in.look(1f,0f,.18f);clock.t+=16;in.tick();need(aim.x==1f,"turning");
+        in.activate(false);need(aim.x==0&&aim.y==0&&in.lookParked(),"capture off: the pointer rests at the middle, still parked");
+        in.setLookReport(true,false);in.activate(true);clock.t+=3000;in.tick();
+        need(sink.take().equals(LOOK_ON_DOWN),"back: the look is asked again");tapUp(in,clock,sink,LOOK_ON_UP,"tap");
+        // Not taken many times over: the presses slow down.
+        for(int i=0;i<CpInput.LOOK_FAST_TRIES;i++){clock.t+=CpInput.LOOK_RETRY_MS;in.tick();sink.take();clock.t+=CpInput.TAP_MS;in.tick();sink.take();}
+        clock.t+=CpInput.LOOK_RETRY_MS;in.tick();need(sink.take().isEmpty(),"after LOOK_FAST_TRIES the wait is longer");
+        clock.t+=CpInput.LOOK_SLOW_RETRY_MS;in.tick();need(sink.take().equals(LOOK_ON_DOWN),"but it is still asked");tapUp(in,clock,sink,LOOK_ON_UP,"tap");
+        // Another session, or the layer switched off: nothing known, the pointer free, the mode the scheme's.
+        in.touched();in.lookReset();
+        need(!in.lookParked()&&in.lookMode()&&aim.take().contains("free"),"reset frees the pointer");
+        clock.t+=5000;in.tick();need(sink.take().isEmpty()&&!in.lookParked(),"after a reset nothing is pressed until the binds are loaded again");
+        // The setting: start as the free cursor. Nothing is pressed until R3 asks for mouse look.
+        CpScheme.Draft d=new CpScheme.Draft(CpScheme.defaults());d.look=false;in.configure(d.build());in.setLookReady(true);
+        clock.t+=100;in.tick();need(!in.lookMode()&&sink.take().isEmpty()&&!in.lookParked(),"free cursor from the start");
+        press(in,"R3");release(in,"R3");in.tick();need(sink.take().equals(LOOK_ON_DOWN)&&in.lookParked(),"mouse look on request");
+        // Mouse look leaves the left stick alone: in the game's default profile A and D already step sideways
+        // (upstream/i24/data/menu/defaultkey/defaultkeybindings.kb: a "+left", d "+right"; q and e turn).
+        need(CpInput.baseLayers(ControllerInput.defaults()).get(0).bindings.get("LeftLeft").equals("KeyA")&&ControllerBridge.MOVEMENT.equals(new HashSet<>(Arrays.asList("KeyW","KeyA","KeyS","KeyD","Space"))),"the left stick is as it was");
+        // The pointer parks before the look-on chord goes out (the game keeps the cursor's place when its look
+        // begins: that place is the middle, where the cursor shows again afterwards).
+        final Record shared=new Record();Clock clock2=new Clock();CpInput ordered=input(shared,clock2);
+        ordered.setLook(new CpInput.Look(){
+            public void parked(boolean parked){shared.out.add(parked?"park":"free");}
+            public void aim(float x,float y,int beat){shared.out.add("aim");}
+        });
+        ordered.setLookReady(true);ordered.tick();
+        need(shared.take().equals(Arrays.asList("park","ControlLeft+","F11+","aim")),"park, then the chord, then the first aim");
+        System.out.println("look ok");
+    }
+
+    /** What client patch 0143 (win/input.c, armportStickLookFrame) reads from a pointer: the deflection per axis. */
+    static float[] gameReads(int px,int py,int width,int height){
+        int ox=(px-width/2)&~1,oy=(py-height/2)&~1;
+        int reach=Math.max(40,height*2/5),rest=reach/10;
+        float[] out=new float[2];int[] offset={ox,oy};
+        for(int axis=0;axis<2;axis++){
+            int size=Math.abs(offset[axis]);
+            if(size<=rest)continue;
+            float deflection=Math.min(1f,(float)(size-rest)/(float)(reach-rest));
+            out[axis]=offset[axis]<0?-deflection:deflection;
+        }
+        return out;
+    }
+    /** 0.13.100: where the parked pointer goes, and that the game reads the stick back from it. */
+    static void lookGeometry(){
+        need(CpLook.reach(600)==240&&CpLook.rest(600)==24&&CpLook.reach(50)==40&&CpLook.rest(50)==4,"reach and rest");
+        for(int[] size:new int[][]{{800,600},{1024,768},{640,480},{1280,720}}){
+            int w=size[0],h=size[1];float step=1f/(CpLook.reach(h)-CpLook.rest(h));
+            need(Arrays.equals(CpLook.pointer(0,0,0,w,h),new int[]{w/2,h/2})&&Arrays.equals(CpLook.pointer(0,0,1,w,h),new int[]{w/2+1,h/2})
+                &&Arrays.equals(CpLook.pointer(0,0,2,w,h),new int[]{w/2,h/2+1})&&Arrays.equals(CpLook.pointer(0,0,3,w,h),new int[]{w/2+1,h/2+1}),"at rest: the middle, and the four beats beside it");
+            need(Arrays.equals(gameReads(w/2+1,h/2+1,w,h),new float[]{0,0})&&Arrays.equals(gameReads(w/2+3,h/2-3,w,h),new float[]{0,0}),"the game reads no turn at rest, whatever the beat, nor a few pixels off");
+            for(int i=-100;i<=100;i++)for(int j=-100;j<=100;j+=25){
+                float x=i/100f,y=j/100f;
+                int[] a=CpLook.pointer(x,y,0,w,h);
+                need(a[0]>=0&&a[0]<w&&a[1]>=0&&a[1]<h&&(a[0]-w/2)%2==0&&(a[1]-h/2)%2==0,"inside the game, even: "+x+" "+y);
+                float[] ra=gameReads(a[0],a[1],w,h);
+                Set<String> places=new HashSet<>();
+                for(int beat=0;beat<CpLook.BEATS;beat++){
+                    int[] b=CpLook.pointer(x,y,beat,w,h);float[] rb=gameReads(b[0],b[1],w,h);
+                    need(b[0]==a[0]+(beat&1)&&b[1]==a[1]+(beat>>1)&&ra[0]==rb[0]&&ra[1]==rb[1],"the beat moves the pointer by a pixel and changes nothing the game reads");
+                    places.add(b[0]+","+b[1]);
+                }
+                need(places.size()==4,"four beats, four places");
+                need(Math.abs(ra[0]-x)<=2*step&&Math.abs(ra[1]-y)<=2*step,"the game reads the stick back: "+x+" "+y+" -> "+ra[0]+" "+ra[1]);
+                if(x==0)need(ra[0]==0,"no turn sideways without deflection");
+                if(y==0)need(ra[1]==0,"no turn up or down without deflection");
+            }
+            need(gameReads(CpLook.pointer(1,0,0,w,h)[0],h/2,w,h)[0]==1f&&gameReads(CpLook.pointer(-1,0,1,w,h)[0],h/2,w,h)[0]==-1f
+                &&gameReads(w/2,CpLook.pointer(0,1,3,w,h)[1],w,h)[1]==1f&&gameReads(w/2,CpLook.pointer(0,-1,2,w,h)[1],w,h)[1]==-1f,"full deflection is full speed");
+        }
+        need(CpLook.offset(Float.NaN,600)==0&&CpLook.offset(5f,600)==240&&CpLook.offset(-5f,600)==-240,"bad and oversized deflections");
+        System.out.println("lookgeometry ok");
+    }
+
+    /** 0.13.100: the game's picture files (client patch 0142). */
+    static byte[] pictureBytes(int width,int height){
+        byte[] data=new byte[CpIconStore.HEAD+width*height*4];
+        byte[] magic="COHICON1".getBytes(StandardCharsets.US_ASCII);System.arraycopy(magic,0,data,0,8);
+        data[8]=(byte)(width&255);data[9]=(byte)(width>>8);data[10]=(byte)(height&255);data[11]=(byte)(height>>8);
+        for(int i=0;i<width*height;i++){int at=CpIconStore.HEAD+i*4;data[at]=(byte)(i%width);data[at+1]=(byte)(i/width);data[at+2]=(byte)0xcc;data[at+3]=(byte)(i==0?0:0xff);}
+        return data;
+    }
+    static void pictures()throws IOException{
+        byte[] data=pictureBytes(32,16);
+        CpIconStore.Icon icon=CpIconStore.parse(data);
+        need(icon!=null&&icon.width==32&&icon.height==16&&icon.argb.length==512,"size");
+        // Red, green, blue, alpha bytes become ARGB; rows from the top.
+        need(icon.argb[0]==0x000000cc&&icon.argb[1]==0xff0100cc&&icon.argb[32]==0xff0001cc&&icon.argb[511]==0xff1f0fcc,"pixels: "+Integer.toHexString(icon.argb[511]));
+        need(CpIconStore.parse(pictureBytes(128,128))!=null&&CpIconStore.parse(pictureBytes(1,1))!=null,"limits");
+        byte[] bad=data.clone();bad[0]='X';need(CpIconStore.parse(bad)==null,"magic");
+        bad=data.clone();bad[12]=1;need(CpIconStore.parse(bad)==null,"the four zero bytes");
+        bad=data.clone();bad[8]=0;need(CpIconStore.parse(bad)==null,"no width");
+        bad=data.clone();bad[8]=(byte)129;need(CpIconStore.parse(bad)==null,"too wide");
+        need(CpIconStore.parse(Arrays.copyOf(data,data.length-1))==null&&CpIconStore.parse(Arrays.copyOf(data,data.length+1))==null&&CpIconStore.parse(null)==null&&CpIconStore.parse(new byte[8])==null,"length must match");
+        for(String ok:new String[]{"a","fireblast_flares","insp-heal_1","0123456789012345678901234567890123456789"})need(CpIconStore.validKey(ok),"key "+ok);
+        for(String no:new String[]{null,"","A","a.b","a/b","../x","a b","01234567890123456789012345678901234567890"})need(!CpIconStore.validKey(no),"refused key "+no);
+        need(CpIconStore.fileName("fire_blast").equals("consoleport-icon-fire_blast.rgba"),"file name");
+        File dir=Files.createTempDirectory("cp-pictures").toFile();
+        need(CpIconStore.read(dir,"fire_blast")==null,"absent");
+        try(FileOutputStream out=new FileOutputStream(new File(dir,CpIconStore.fileName("fire_blast")))){out.write(data);}
+        need(CpIconStore.read(dir,"fire_blast").width==32&&CpIconStore.read(dir,"../fire_blast")==null,"read from the folder, by a valid key only");
+        try(FileOutputStream out=new FileOutputStream(new File(dir,CpIconStore.fileName("half")))){out.write(data,0,100);}
+        need(CpIconStore.read(dir,"half")==null,"a short file is no picture");
+        System.out.println("pictures ok");
     }
 
     public static void main(String[] args)throws Exception{
@@ -600,6 +905,9 @@ public final class CpDesktopTest {
         if(only.isEmpty()||only.equals("hudstate"))hudState();
         if(only.isEmpty()||only.equals("svg"))svg();
         if(only.isEmpty()||only.equals("hud"))hud();
+        if(only.isEmpty()||only.equals("look"))look();
+        if(only.isEmpty()||only.equals("lookgeometry"))lookGeometry();
+        if(only.isEmpty()||only.equals("pictures"))pictures();
         if(only.equals("bindtext"))System.out.print(CpBindFile.generate(CpScheme.defaults()).text());
     }
 }'''
@@ -651,6 +959,9 @@ class ConsolePortJava(unittest.TestCase):
     def test_hud_state_file_parse(self): self.run_case('hudstate')
     def test_icon_paths_and_arcs(self): self.run_case('svg')
     def test_hud_draws_every_state(self): self.run_case('hud')
+    def test_mouse_look_chords_parked_pointer_stick_and_switch(self): self.run_case('look')
+    def test_the_parked_pointer_is_what_the_game_reads_the_stick_from(self): self.run_case('lookgeometry')
+    def test_picture_files_of_the_game(self): self.run_case('pictures')
 
     def test_the_default_bind_file_is_the_one_ci_loads_into_the_game(self):
         # CI's controller probe (armport/app/interactive_host.py) plays the app's part with this file:
@@ -854,6 +1165,8 @@ final class ClientService {
 }
 class ClientActivity extends android.app.Activity {
     ClientService service;CpController consolePort;android.widget.CheckBox consolePortBox;
+    static final class Display {void setLookParked(boolean parked){} void lookAim(float x,float y,int beat){}}
+    Display display=new Display();
     String shownSession="";boolean inputActive,menuOpen,mappingsOpen;
     static final class State {String sessionPhase="menu";}
     State state;

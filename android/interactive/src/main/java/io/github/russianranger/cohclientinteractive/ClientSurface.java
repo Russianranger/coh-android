@@ -116,6 +116,10 @@ public final class ClientSurface extends SurfaceView implements SurfaceHolder.Ca
     private int touchId = -1, controllerButtons;
     private int inputWidth = 800, inputHeight = 600;
     private float pointerX = 400, pointerY = 300;
+    // ConsolePort mouse look (0.13.100): the pointer is parked at the middle of the game and
+    // offset by the right stick (CpLook); the cursor is not drawn.
+    private boolean lookParked;
+    private Runnable lookTouchListener;
 
     private Bitmap displayed;
     // Main-thread presentation timing. Each Surface generation keeps one canvas
@@ -528,11 +532,39 @@ public final class ClientSurface extends SurfaceView implements SurfaceHolder.Ca
     /** Input methods run on the Activity/main thread. Captures remain separate from input overlays. */
     public void setInputListener(InputListener listener) { inputListener = listener; }
     public void setInputEnabled(boolean enabled) {
-        if (inputEnabled && !enabled) releaseInput();
+        if (inputEnabled && !enabled) {
+            // A parked pointer rests at the middle while input is closed: an offset left behind would keep the camera turning.
+            if (lookParked) lookAim(0, 0, 0);
+            releaseInput();
+        }
         inputEnabled = enabled;
         updateCursor();
     }
+    /**
+     * ConsolePort mouse look. Parked: the pointer goes to the middle of the game and the cursor
+     * is no longer drawn. Free: the cursor is drawn again, at the middle, where it was held (the
+     * game puts its own cursor back where it was when its look began, which is the middle too:
+     * CpInput parks before it asks for the look). Not gated by setInputEnabled: the pointer must
+     * reach the middle whenever the look changes.
+     */
+    public void setLookParked(boolean parked) {
+        if (parked == lookParked) return;
+        lookParked = parked;
+        pointerX = inputWidth / 2; pointerY = inputHeight / 2;
+        if (ready) sendPointer(); else updateCursor();
+    }
+    /** ConsolePort mouse look: the parked pointer's offset for the right stick's turn (-1 to 1) and the beat (0 to 3). */
+    public void lookAim(float x, float y, int beat) {
+        if (!lookParked || !ready) return;
+        int[] point = CpLook.pointer(x, y, beat, inputWidth, inputHeight);
+        if (point[0] == (int) pointerX && point[1] == (int) pointerY) return;
+        pointerX = point[0]; pointerY = point[1];
+        sendPointer();
+    }
+    /** Runs when a finger comes down on the game while the pointer is parked (the touch itself is not sent). */
+    public void setLookTouchListener(Runnable listener) { lookTouchListener = listener; }
     public void movePointer(float dx, float dy) {
+        if (lookParked) return;
         if (!inputEnabled || !ready || !Float.isFinite(dx) || !Float.isFinite(dy)) return;
         pointerX = Math.max(0, Math.min(inputWidth - 1, pointerX + dx));
         pointerY = Math.max(0, Math.min(inputHeight - 1, pointerY + dy));
@@ -573,11 +605,16 @@ public final class ClientSurface extends SurfaceView implements SurfaceHolder.Ca
         float scale = Math.min(getWidth() / (float) inputWidth, getHeight() / (float) inputHeight);
         inputListener.onCursor((getWidth() - inputWidth * scale) * 0.5f + (pointerX + 0.5f) * scale,
                 (getHeight() - inputHeight * scale) * 0.5f + (pointerY + 0.5f) * scale,
-                inputEnabled && ready);
+                inputEnabled && ready && !lookParked);
     }
     @Override public boolean onTouchEvent(MotionEvent event) {
         if (!inputEnabled || !ready) return false;
         int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN && lookParked) {
+            // Mouse look has the pointer: this touch asks for the cursor (the next one is sent).
+            if (lookTouchListener != null) lookTouchListener.run();
+            return true;
+        }
         if (action == MotionEvent.ACTION_DOWN) {
             ClientInput.Point point = ClientInput.map(event.getX(), event.getY(), getWidth(), getHeight(),
                     inputWidth, inputHeight, false);

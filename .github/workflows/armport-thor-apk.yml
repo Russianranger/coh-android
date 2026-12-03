@@ -1,7 +1,7 @@
 name: ArmPort Thor APK (M5 candidate)
 
 # User-authorized M5 development: build and sign COH Atlas
-# Gameplay 0.13.99, the 0.13.36 app plus the ARM64 client option, for the M5
+# Gameplay 0.13.100, the 0.13.36 app plus the ARM64 client option, for the M5
 # Thor play test. Uploads a workflow artifact; publish_release=true (only for a
 # user-approved candidate) also publishes it as a GitHub pre-release.
 on:
@@ -238,7 +238,7 @@ jobs:
               'target', 'status', 'source_commit', 'ndk_version', 'compiler', 'files', 'patches',
               'ioctl_command_filter_patch', 'corresponding_sources')}))
           EOF
-      - name: Build and sign COH Atlas Gameplay 0.13.99
+      - name: Build and sign COH Atlas Gameplay 0.13.100
         env: {COH_INTERACTIVE_KEYSTORE_PASSWORD: android}
         run: |
           mkdir -p out/thor
@@ -265,7 +265,7 @@ jobs:
             --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
             --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --keystore "$RUNNER_TEMP/coh-retained-signing/coh-client-interactive.jks" \
-            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-0.13.99.apk "${server_args[@]}"
+            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-0.13.100.apk "${server_args[@]}"
       - name: Remove retained signing material
         if: always()
         run: rm -rf "$RUNNER_TEMP/coh-retained-signing"
@@ -293,7 +293,7 @@ jobs:
           EOF
       - uses: actions/upload-artifact@v4
         with:
-          name: coh-atlas-gameplay-0.13.99-apk
+          name: coh-atlas-gameplay-0.13.100-apk
           path: out/thor/
           retention-days: 30
           if-no-files-found: error
@@ -308,24 +308,35 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: coh-atlas-gameplay-0.13.99-apk
+          name: coh-atlas-gameplay-0.13.100-apk
           path: apk
-      - name: Publish the 0.13.99 pre-release
+      - name: Publish the 0.13.100 pre-release
         env: {GH_TOKEN: '${{ github.token }}'}
         run: |
           set -euo pipefail
           cd apk
-          test -f COH-Atlas-Gameplay-0.13.99.apk
-          sha256sum COH-Atlas-Gameplay-0.13.99.apk > COH-Atlas-Gameplay-0.13.99.apk.sha256
+          test -f COH-Atlas-Gameplay-0.13.100.apk
+          sha256sum COH-Atlas-Gameplay-0.13.100.apk > COH-Atlas-Gameplay-0.13.100.apk.sha256
           # The pack this APK pins (its build report's record names the pack's release).
           pack=$(python3 -c "import json, sys; r = json.load(open('thor-apk-build-report.json')).get('navigation_map_pack'); print('https://github.com/' + sys.argv[1] + '/releases/tag/' + r['release_tag'] if r else 'its release (see the test sheet)')" "$GITHUB_REPOSITORY")
           cat > notes.md <<EOF
-          COH Atlas Gameplay 0.13.99 (x86 track performance candidate) for the Thor play test.
+          COH Atlas Gameplay 0.13.100 (x86 track performance candidate) for the Thor play test.
 
           Source ${GITHUB_SHA} on ${GITHUB_REF_NAME}; APK run ${GITHUB_RUN_ID}; qualified app runtime ${M4_RUN_ID}.
           In-place update over the installed app; it keeps app data, the saved hero and imported assets.
 
-          New in 0.13.99 (owner's requests of 2026-12-03, after the Thor test of 0.13.98):
+          New in 0.13.100 (owner's requests of 2026-12-03, after the Thor test of 0.13.99: "The
+          implementation of the controls is great, but we need to tweak it a bit"):
+          - The controller HUD shows the game's own pictures for what the tray slots hold (powers,
+            inspirations, macros), and for buttons and ring slices bound to a power or an
+            inspiration by name. The game writes each picture once into the app's folder.
+          - The right stick has two modes. Mouse look: it turns the camera, the cursor is hidden and
+            held at the middle of the screen; the left stick walks and steps sideways as before.
+            Free cursor: it moves the cursor as in 0.13.99. R3 switches (the nearest enemy moved to
+            LT + R3); a touch on the game or a dialog of the game also brings the cursor. Settings in
+            "ConsolePort bindings": the start mode and the turning speed.
+          The test sheet says what CI showed of both and what only the Thor can show.
+          From 0.13.99 (owner's requests of 2026-12-03, after the Thor test of 0.13.98):
           - A controller layer in the style of ConsolePort (staged in PR 13, reviewed and installed):
             hold LT, RT or both for the three power trays on the buttons, D-pad rings for travel,
             pets, windows and inspirations, an Interact button, and a button HUD over the game.
@@ -575,7 +586,7 @@ jobs:
           Unchanged: any character name the game accepts, one hero per saved game; every zone can
           start; at most two zone servers (three with the optional one); supergroup bases are not served; the full-window view, gear button
           and controller.
-          Test sheet: THOR-TEST-0.13.99.md.
+          Test sheet: THOR-TEST-0.13.100.md.
           EOF
           if [ "$SERVER_OPTION" = true ]; then
             echo "Servers: the CI-built MapServer with trusted prepared data by default (device-run in 0.13.69); unticking Fast server runs the 0.13.36 MapServer." >> notes.md
@@ -584,7 +595,7 @@ jobs:
           else
             echo "Servers: shipping MapServer, so the prepared server caches still load. The Fast server option has no effect in this build." >> notes.md
           fi
-          gh release create "coh-atlas-gameplay-v0.13.99" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --prerelease --title "COH Atlas Gameplay 0.13.99 (performance candidate)" --notes-file notes.md \
-            COH-Atlas-Gameplay-0.13.99.apk COH-Atlas-Gameplay-0.13.99.apk.sha256
-          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v0.13.99"
+          gh release create "coh-atlas-gameplay-v0.13.100" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --title "COH Atlas Gameplay 0.13.100 (performance candidate)" --notes-file notes.md \
+            COH-Atlas-Gameplay-0.13.100.apk COH-Atlas-Gameplay-0.13.100.apk.sha256
+          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v0.13.100"

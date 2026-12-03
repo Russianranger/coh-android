@@ -9,7 +9,8 @@ import java.util.*;
  * key chord that the generated bind file (CpBindFile) binds to the command. RING opens one of
  * the scheme's radial menus, drawn and run by the app (CpInput, CpHudView). NATIVE is an output
  * the existing ControllerBridge already has: a mouse button, Escape, Tab, the wheel, or one of
- * the activity's commands (Enter, the two keyboard dialogs, the options menu).
+ * the activity's commands (Enter, the two keyboard dialogs, the options menu); and LookToggle
+ * (0.13.100), which CpInput keeps to itself: mouse look or the free cursor on the right stick.
  *
  * Ids are the stable strings saved in consoleport.json. Fixed ids name the built-in actions;
  * five families carry a value: slot:N, altslot:N, alt2slot:N (N 1-10, the game's own power
@@ -23,6 +24,8 @@ public final class CpAction {
             NATIVE_COLOR=0xff495057,POWER=0xffc2255c,TRAY1=0xff1c7ed6,TRAY2=0xffe8590c,TRAY3=0xff7048e8;
     /** Display names longer than this are refused (the game's own names are shorter). */
     static final int NAME_MAX=40;
+    /** The NATIVE target CpInput handles itself (it never reaches the bridge). */
+    static final String LOOK_TOGGLE="LookToggle";
 
     public final String id,label,icon,group;
     public final int color;
@@ -79,7 +82,9 @@ public final class CpAction {
         String[][] natives={{"MouseLeft","Left click","hand"},{"MouseRight","Right click / turn view","hand"},{"Escape","Escape (close, clear)","dismiss"},
                 {"Tab","Tab (next target)","next"},{"SendEnter","Enter","scroll"},
                 {"ChatEntry","Keyboard: chat line or /command","keyboard"},{"TextEntry","Keyboard: type into the selected field","keyboard"},
-                {"ClientMenu","Options menu","gear"},{"WheelUp","Wheel up (zoom in)","near"},{"WheelDown","Wheel down (zoom out)","near"}};
+                {"ClientMenu","Options menu","gear"},{"WheelUp","Wheel up (zoom in)","near"},{"WheelDown","Wheel down (zoom out)","near"},
+                // Owner, 2026-12-03: "a way to alternate the cursor from a mouselook mode and a free cursor mode".
+                {LOOK_TOGGLE,"Right stick: mouse look / free cursor","look"}};
         for(String[] n:natives)add(new CpAction("native:"+n[0],n[1],n[2],"Controller and mouse",NATIVE_COLOR,Kind.NATIVE,n[0],false,""));
         String[][] icons={{"Sprint","sprint"},{"Super Speed","speed"},{"Fly","fly"},{"Super Jump","sjump"},{"Long Range Teleport","tele"},
                 {"Ouroboros Portal","portal"},{"Mission Transporter","door"},{"Base Transporter","base"},{"Hasten","hasten"},{"Rest","rest"},
@@ -148,5 +153,7 @@ public final class CpAction {
     public int traySlot(){return trayKind()<0?0:Integer.parseInt(id.substring(id.indexOf(':')+1));}
     /** The display name a power-by-name action executes, else null. */
     public String powerName(){return id.startsWith("power:")?id.substring(6):null;}
+    /** The display name an inspiration-by-name action uses, else null. */
+    public String inspirationName(){return id.startsWith("insp:")?id.substring(5):null;}
     @Override public String toString(){return id;}
 }

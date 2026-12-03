@@ -26,6 +26,10 @@ import java.util.concurrent.*;
  *    says whether a hero is in the world (else the buttons are pointer buttons, CpInput.setMenus)
  *    and which hero: the binds load again when another hero enters in the same session. Without
  *    that file (the option was off at Play) the guest's word that the hero is connected decides.
+ *  - 0.13.100: reads the game's pictures the state names (CpIconStore) on the same thread and
+ *    gives them to the HUD; tells CpInput what the game says of the stick's mouse look and
+ *    when its chords can be taken (the hero's binds were loaded LOOK_AFTER_LOAD_MS ago: the app
+ *    types /bind_load for about three seconds); passes the parked pointer to the game view.
  */
 final class CpController {
     interface Host {
@@ -36,9 +40,16 @@ final class CpController {
         void dialogClosed();
         /** Keep the on/off choice (ClientRuntime launch option, also passed to the guest). */
         void enabledChanged(boolean enabled);
+        /** Mouse look: the game view parks its pointer at the middle and hides the cursor, or frees it. */
+        void lookParked(boolean parked);
+        /** Mouse look: the parked pointer's offset for the right stick's turn, and the beat. */
+        void lookAim(float x,float y,int beat);
     }
     /** STALE_MS: the client writes its state at least every five seconds; an older file is one a client left behind. */
     static final long LOAD_RETRY_MS=5000,POLL_MS=150,STALE_MS=15000;
+    /** After /bind_load was asked for: the look chords wait until it has been typed. A picture that could not be read is tried again. */
+    static final long LOOK_AFTER_LOAD_MS=4500,PICTURE_RETRY_MS=2000,LOOK_FREE_MS=1700;
+    static final int PICTURE_TRIES=5;
     private final Activity activity;
     private final ControllerManager controller;
     private final File schemeFile,socketDir;
@@ -49,7 +60,10 @@ final class CpController {
     private final ExecutorService reader=Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"consoleport-hud");t.setDaemon(true);return t;});
     private boolean enabled,polling,dialogOpen,bindsDirty=true;
     private String loadedFor="",loadError="",seenSession="";
-    private long nextLoadAttempt;
+    private long nextLoadAttempt,loadedAt;
+    /** Pictures being read, and the tries and next try of those that could not be read. */
+    private final java.util.Set<String> picturesLoading=new java.util.HashSet<>();
+    private final java.util.Map<String,long[]> pictureFailures=new java.util.HashMap<>();
     private byte[] shownBytes;
     private CpHudState game=CpHudState.EMPTY;
     /** The last hero the game named in this session (0: none yet). It stays while the state file is stale. */
@@ -68,6 +82,10 @@ final class CpController {
         this.activity=activity;this.controller=controller;this.host=host;
         schemeFile=new File(filesDir,CpScheme.FILE_NAME);socketDir=new File(filesDir,"s");
         input=new CpInput(sink,this::changed,SystemClock::uptimeMillis);
+        input.setLook(new CpInput.Look(){
+            @Override public void parked(boolean parked){host.lookParked(parked);}
+            @Override public void aim(float x,float y,int beat){host.lookAim(x,y,beat);}
+        });
         hud=new CpHudView(activity);hud.bind(input);hud.setVisibility(View.GONE);
         root.addView(hud,hudIndex,new FrameLayout.LayoutParams(-1,-1));
         CpScheme scheme=CpScheme.defaults();
@@ -83,9 +101,16 @@ final class CpController {
         if(on==enabled)return;
         enabled=on;controller.consolePort(on?input:null);
         bindsDirty=true;nextLoadAttempt=0;
-        if(!on){hud.setVisibility(View.GONE);stopPolling();input.setMenus(false);}
+        if(!on){
+            hud.setVisibility(View.GONE);stopPolling();input.setMenus(false);
+            // The game ends a look it hears nothing from within 1.5 s; the pointer stays at the middle until then.
+            if(input.lookParked())main.postDelayed(()->{if(!enabled)input.lookReset();},LOOK_FREE_MS);
+            else input.lookReset();
+        }
         host.enabledChanged(on);
     }
+    /** A finger came down on the game while the pointer was parked for mouse look. */
+    void touched(){if(enabled)input.touched();}
     void showDialog(){
         if(dialogOpen)return;
         dialogOpen=true;host.dialogOpened();
@@ -107,7 +132,10 @@ final class CpController {
      * is connected (used until the game's own state file says where the hero is).
      */
     void refresh(String session,boolean commandReady,boolean inFront,boolean world){
-        if(!session.equals(seenSession)){seenSession=session;game=CpHudState.EMPTY;shownBytes=null;heroId=0;}   // another client: nothing is known yet
+        if(!session.equals(seenSession)){   // another client: nothing is known yet
+            seenSession=session;game=CpHudState.EMPTY;shownBytes=null;heroId=0;
+            hud.clearPictures();picturesLoading.clear();pictureFailures.clear();input.lookReset();
+        }
         boolean live=enabled&&inFront&&!dialogOpen&&!session.isEmpty();
         boolean show=live&&input.scheme().hud;
         if(show!=(hud.getVisibility()==View.VISIBLE))hud.setVisibility(show?View.VISIBLE:View.GONE);
@@ -116,6 +144,10 @@ final class CpController {
         if(live)startPolling();else stopPolling();
         boolean inGame=game.gameKnown?game.inGame:world;
         input.setMenus(enabled&&!inGame);
+        // Mouse look: its chords are binds, so they wait for this hero's binds (and for /bind_load to be typed out).
+        long uptime=SystemClock.uptimeMillis();
+        input.setLookReady(enabled&&inGame&&!session.isEmpty()&&!bindsDirty&&(session+"/"+heroId).equals(loadedFor)&&uptime-loadedAt>=LOOK_AFTER_LOAD_MS);
+        input.setLookReport(game.lookKnown,game.look);
         if(!enabled||session.isEmpty()||!commandReady||!inGame)return;
         // Once for each hero that enters the world in this session (the game keeps binds with the hero).
         // The last hero named counts: while a zone loads the client writes no state for longer than
@@ -126,7 +158,7 @@ final class CpController {
         if(now<nextLoadAttempt)return;
         nextLoadAttempt=now+LOAD_RETRY_MS;          // a refused or failed attempt waits before the next
         if(!writeBinds())return;
-        if(host.loadBinds()){loadedFor=key;bindsDirty=false;}
+        if(host.loadBinds()){loadedFor=key;bindsDirty=false;loadedAt=now;}
     }
     /** The generated file in the shared folder; false while that folder does not exist (no launch yet). */
     boolean writeBinds(){
@@ -161,6 +193,28 @@ final class CpController {
         if(next==game&&shownBytes!=null)return;
         shownBytes=data;game=next;hud.setState(next);input.setDialogOpen(next.dialog);
         if(next.gameKnown&&next.heroId>0)heroId=next.heroId;
+        loadPictures(next);
+    }
+    /** Reads, off the main thread, the pictures the state names and the HUD does not have yet. */
+    private void loadPictures(CpHudState next){
+        final String session=seenSession;long now=SystemClock.uptimeMillis();
+        for(final String key:next.iconKeys()){
+            if(hud.hasPicture(key)||picturesLoading.contains(key))continue;
+            long[] failed=pictureFailures.get(key);
+            if(failed!=null&&(failed[0]>=PICTURE_TRIES||now<failed[1]))continue;
+            picturesLoading.add(key);
+            reader.execute(()->{
+                final CpIconStore.Icon icon=CpIconStore.read(socketDir,key);
+                main.post(()->{
+                    if(!session.equals(seenSession))return;          // another client since: its pictures are read anew
+                    picturesLoading.remove(key);
+                    if(icon!=null){pictureFailures.remove(key);hud.setPicture(key,icon);return;}
+                    long[] record=pictureFailures.get(key);
+                    if(record==null){record=new long[2];pictureFailures.put(key,record);}
+                    record[0]++;record[1]=SystemClock.uptimeMillis()+PICTURE_RETRY_MS;
+                });
+            });
+        }
     }
     private void changed(){hud.invalidate();}
     void close(){stopPolling();reader.shutdownNow();if(enabled)controller.consolePort(null);}

@@ -35,6 +35,8 @@ FPS_CAP_FILE = 'armport-fps-cap.txt'
 # (client patch 0140).
 CONTROLLER_BINDS_FILE = 'consoleport-keybinds.txt'
 CONTROLLER_HUD_FILE = 'consoleport-hud.txt'
+# 0.13.100 (client patch 0142): the pictures of the powers in the trays, one small file each.
+CONTROLLER_ICON_FILES = 'consoleport-icon-*.rgba'
 # Game audio (0.13.53): Wine's ALSA driver plays through the TRASC plugin
 # (armport/audio) to the app's AudioTrack bridge (ClientAudio.java).
 AUDIO_CONFIG = 'armport-asound.conf'
@@ -465,7 +467,13 @@ def client_login_lines(log, tail=b''):
 
 # 0.13.99: what the client printed for the controller layer (patch 0139) and for the one hero of a
 # launch (patch 0141), counted in the part of its log that is kept (the last 4 MB).
-CONTROLLER_LINES = {'interact_found': b'ARMPORT_INTERACT_V1 found=1', 'interact_nothing': b'ARMPORT_INTERACT_V1 found=0'}
+CONTROLLER_LINES = {'interact_found': b'ARMPORT_INTERACT_V1 found=1', 'interact_nothing': b'ARMPORT_INTERACT_V1 found=0',
+                    # 0.13.100: the stick's mouse look (patch 0143) switched on and off.
+                    'look_on': b'ARMPORT_STICK_LOOK_V1 on=1', 'look_off': b'ARMPORT_STICK_LOOK_V1 on=0'}
+# 0.13.100: picture files written for the app's button HUD (patch 0142), and what each ended
+# stick look turned (whole degrees, as the client counted them).
+CONTROLLER_ICON_LINE = re.compile(rb'ARMPORT_HUD_ICON_V1 key=[a-z0-9_-]{1,40} width=\d{1,3} height=\d{1,3} written=([01]) ')
+CONTROLLER_LOOK_LINE = re.compile(rb'ARMPORT_STICK_LOOK_V1 on=0 why=([a-z]{1,12}) frames=(\d{1,9}) yaw=(-?\d{1,7}) pitch=(-?\d{1,7})')
 ONE_HERO_LINES = {'switch_on': b'ArmPort heroes: one hero per launch on',
                   'hero_remembered': b'ArmPort heroes: this launch plays one hero from here on',
                   'other_hero_refused': b'ArmPort heroes: another hero was refused'}
@@ -473,6 +481,16 @@ ONE_HERO_LINES = {'switch_on': b'ArmPort heroes: one hero per launch on',
 
 def client_line_counts(captured, lines):
     return {name: captured.count(line) for name, line in lines.items()}
+
+
+def controller_client_record(captured):
+    """What the client printed for the controller layer (patches 0139, 0142 and 0143)."""
+    record = client_line_counts(captured, CONTROLLER_LINES)
+    written = [match.group(1) for match in CONTROLLER_ICON_LINE.finditer(captured)]
+    record['icons_written'], record['icons_refused'] = written.count(b'1'), written.count(b'0')
+    record['looks'] = [{'why': match.group(1).decode(), 'frames': int(match.group(2)), 'yaw_degrees': int(match.group(3)),
+                        'pitch_degrees': int(match.group(4))} for match in CONTROLLER_LOOK_LINE.finditer(captured)][-8:]
+    return record
 
 
 def client_skips_server_folders():
@@ -767,6 +785,12 @@ class ArmPortClient:
             # A file an earlier client left is never this one's state (the app also ignores an old file).
             hud = Path(socket_dir) / CONTROLLER_HUD_FILE
             hud.unlink(missing_ok=True)
+            # The pictures are written again by each client (patch 0142): none of an earlier one stays.
+            for number, icon in enumerate(Path(socket_dir).glob(CONTROLLER_ICON_FILES)):
+                if number >= 1024:
+                    break
+                if icon.is_file() and not icon.is_symlink():
+                    icon.unlink(missing_ok=True)
             if record['hud_requested']:
                 environment['ARMPORT_HUD_FILE'] = base.windows_path(hud)
         except Exception as error:
@@ -952,7 +976,7 @@ class ArmPortClient:
                     login['client'] = client_login_lines(log, captured)
                 controller = self.ctx.report.get('controller_consoleport')
                 if isinstance(controller, dict):
-                    controller['client'] = client_line_counts(captured, CONTROLLER_LINES)
+                    controller['client'] = controller_client_record(captured)
                 self.ctx.report['one_hero_per_launch'] = {
                     'format': 1, 'policy': 'the_character_list_refuses_another_hero_after_one_was_in_the_world_v1',
                     'client': client_line_counts(captured, ONE_HERO_LINES)}

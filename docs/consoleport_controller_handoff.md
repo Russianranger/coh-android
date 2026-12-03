@@ -50,6 +50,66 @@ this section is right.
 - CI does not run the Android classes: controller events, the HUD's drawing on a device and the
   bindings editor are untested there.
 
+### 0.13.100 (2026-12-03): the game's pictures, and mouse look
+
+Owner, after 0.13.99 on the Thor: "The implementation of the controls is great, but we need to
+tweak it a bit. I would like powers to maintain the graphics you would see normally. I also need a
+way to alternate the cursor from a mouselook mode and a free cursor mode. I know with other
+controls that utilize mouse look, the cursor needs to pin itself in the middle and hide itself
+while in mouselook mode, so implement something similar here".
+
+**Pictures** (client patch 0142, `CpIconStore`, `CpHudState`, `CpHudView`).
+
+- The client writes one file per picture beside the state file:
+  `consoleport-icon-KEY.rgba` = `COHICON1`, width and height (16 bits, low byte first), four
+  zero bytes, RGBA rows from the top. KEY is the sprite's name in lower case. The pixels come from
+  `armportAtlasSpritePixels` (`graphics/textureatlas.c`): the atlas's own load sequence
+  (`texFind`, `texLoadRawData`, `uncompressRawTexInfo`, `texUnloadRawData`) on a copy, because the
+  atlas frees its pixels once a sprite is in a page. At most two files a poll (200 ms), each once
+  per client run; the guest removes the files of an earlier client.
+- State lines: `icon KIND SLOT KEY` after a `slot` line; `power KEY NAME` for each click or toggle
+  power of the hero and `insp KEY NAME` for each inspiration carried (for buttons and ring slices
+  bound by name). A line appears once its file is written. Slots now list inspirations and macros
+  too (0140 listed powers only). The state buffer is 12,288 bytes (the app reads up to 16 KB).
+- The app reads a named picture once per session on the state reader's thread and draws it
+  clipped to the round slot, under the recharge sweep and the toggle ring. Without a picture a
+  slot looks as in 0.13.99.
+
+**Mouse look** (client patch 0143, `CpInput`, `CpLook`, `ClientSurface`).
+
+- The app's pointer is absolute (a VNC pointer): relative motion ends at the screen edge, and a
+  jump back to the middle would read as motion. So the game takes the turning from where the
+  pointer is *held*. `stick_look N` (N: top speed in degrees a second, 0 off) sets `canlook`; while
+  it is on, `armportStickLookFrame` (`win/input.c`, after the mouse was read) replaces
+  `mouse_dx`/`mouse_dy` by a rate read from the cursor's offset from the middle of the window:
+  reach = 2/5 of the height, rest = reach/10, deflection = (|offset| - rest)/(reach - rest), looking
+  up and down at 3/5 of the speed. `CpLook` computes the same offset for the stick.
+- The lowest bits of the two offsets are the app's beat, a counter from 0 to 3 stepped about
+  every 120 ms. The game counts the time the pointer did not change in frames (at most 100 ms
+  each, so a frame the game took long over is not silence): after 400 ms it turns nothing, after
+  1500 ms it ends the look (`why=silent`). A menu, a closed app or a switched-off layer cannot
+  leave the camera turning or the cursor hidden; `CpInput` asks again when it is back.
+- `CpInput` holds the game's look to the mode: chords `CTRL+F11` (`stick_look N`) and `CTRL+F12`
+  (`stick_look 0`), kept back from the pool (70 chords are left; the default scheme uses 68),
+  pressed whenever the look wanted differs from the `look` line of the state (without a state
+  file: three times). Wanted: mode is mouse look, a hero is in the world, this hero's binds were
+  loaded 4.5 s ago, no dialog of the game is up. The pointer parks before the look-on chord and
+  stays parked until the game reports the look off, so entering and leaving never turn the camera;
+  the cursor shows again at the middle.
+- `native:LookToggle` switches the mode: R3 by default (the nearest enemy moved to LT + R3). A
+  scheme saved by 0.13.99 gets it on R3 at load (`CpScheme.Draft.addLookToggle`). A touch on the
+  game while parked also switches to the free cursor (that touch is not sent).
+- Settings: `look` (start in mouse look, default on) and `lookSpeed` (60 to 360, default 180).
+- The left stick is untouched: in the game's default profile A and D already step sideways and
+  Q and E turn (`defaultkeybindings.kb`), so with the right stick turning the layout is a
+  twin-stick one. (A filter that swapped A/D for Q/E in mouse look was written and removed for
+  that reason.)
+- CI (`single_player_probe=controller`): the script reads the pictures as the app does and prints
+  one (`CONTROLLER_PICTURE_V1`, base64); it presses the look chords, holds the pointer at the full
+  reach with the beat for four seconds, reads `look 1` and `look 0` from the state, and leaves a
+  second look without a pointer event, which the client must end as `silent`
+  (`CONTROLLER_LOOK_V1`; the waits follow the state file, since CI's frame rate is not known).
+
 ---
 
 ## 1. Status at a glance

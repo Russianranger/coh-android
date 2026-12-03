@@ -9,8 +9,10 @@ import java.util.*;
  *
  * Thirteen buttons each carry four actions, one per modifier set: none held, LT held, RT held,
  * LT and RT held. Start is fixed to the options menu so the menu can always be reached; the
- * triggers are the modifiers; the left stick walks and the right stick moves the cursor as in
- * the ordinary profile. Four rings carry eight actions each, slice 0 at the top, clockwise.
+ * triggers are the modifiers; the left stick walks. The right stick has two modes (0.13.100):
+ * mouse look (it turns the camera; the cursor is hidden and parked) and the free cursor (it
+ * moves the cursor as in the ordinary profile); the action native:LookToggle switches, on R3
+ * by default. Four rings carry eight actions each, slice 0 at the top, clockwise.
  * The defaults follow the approved mockup, with the game's tray slots in the LT/RT sets so the
  * scheme works for every hero without naming powers. No Android classes (desktop tests).
  */
@@ -24,6 +26,9 @@ public final class CpScheme {
             "DpadUp","DpadLeft","DpadRight","DpadDown","A","B","X","Y","L1","R1","L3","R3","Select"));
     public static final int RING_SIZE=8;
     public static final float MIN_SCALE=.6f,MAX_SCALE=1.4f,MIN_OPACITY=.3f,MAX_OPACITY=1f;
+    /** Mouse look: the camera's top turning speed, in degrees a second (the client clamps to 30-720). */
+    public static final int MIN_LOOK_SPEED=60,MAX_LOOK_SPEED=360,DEFAULT_LOOK_SPEED=180;
+    static final String LOOK_TOGGLE="native:"+CpAction.LOOK_TOGGLE;
 
     /** button → four action ids (null = nothing). */
     public final Map<String,List<String>> buttons;
@@ -32,10 +37,14 @@ public final class CpScheme {
     /** Draw the button HUD; big icons show the held set; small modifier icons; rings press-point-release; right stick wakes the pointer (A clicks, B closes). */
     public final boolean hud,swap,petals,hold,pointerWake;
     public final float scale,opacity;
+    /** 0.13.100: the right stick starts in mouse look when a hero enters the world (off: as the free cursor). */
+    public final boolean look;
+    public final int lookSpeed;
 
-    private CpScheme(Map<String,List<String>> buttons,Map<String,List<String>> rings,boolean hud,boolean swap,boolean petals,boolean hold,boolean pointerWake,float scale,float opacity){
-        this.buttons=freeze(buttons);this.rings=freeze(rings);
-        this.hud=hud;this.swap=swap;this.petals=petals;this.hold=hold;this.pointerWake=pointerWake;this.scale=scale;this.opacity=opacity;
+    private CpScheme(Draft d){
+        this.buttons=freeze(d.buttons);this.rings=freeze(d.rings);
+        this.hud=d.hud;this.swap=d.swap;this.petals=d.petals;this.hold=d.hold;this.pointerWake=d.pointerWake;this.scale=d.scale;this.opacity=d.opacity;
+        this.look=d.look;this.lookSpeed=d.lookSpeed;
         validate();
     }
     private static Map<String,List<String>> freeze(Map<String,List<String>> map){
@@ -61,6 +70,13 @@ public final class CpScheme {
         }
         if(!Float.isFinite(scale)||scale<MIN_SCALE||scale>MAX_SCALE)throw new IllegalArgumentException("HUD size must be between 0.6 and 1.4");
         if(!Float.isFinite(opacity)||opacity<MIN_OPACITY||opacity>MAX_OPACITY)throw new IllegalArgumentException("HUD opacity must be between 0.3 and 1");
+        if(lookSpeed<MIN_LOOK_SPEED||lookSpeed>MAX_LOOK_SPEED)throw new IllegalArgumentException("Mouse look speed must be between "+MIN_LOOK_SPEED+" and "+MAX_LOOK_SPEED+" degrees a second");
+    }
+    /** The scheme has the mouse look switch on a button or in a ring. */
+    public boolean hasLookToggle(){
+        for(List<String> list:buttons.values())if(list.contains(LOOK_TOGGLE))return true;
+        for(List<String> list:rings.values())if(list.contains(LOOK_TOGGLE))return true;
+        return false;
     }
 
     /** The action id on a button in a modifier set (0 none, 1 LT, 2 RT, 3 LT+RT), or null. */
@@ -77,7 +93,8 @@ public final class CpScheme {
         d.set("L1","target_enemy_prev","target_friend_prev","target_friend_near",null);
         d.set("R1","target_enemy_next","target_friend_next","assist",null);
         d.set("L3","autorun","native:ChatEntry",null,null);
-        d.set("R3","target_enemy_near",null,null,null);
+        // 0.13.100: R3 switches the right stick between mouse look and the free cursor; the nearest enemy moved to LT + R3.
+        d.set("R3",LOOK_TOGGLE,"target_enemy_near",null,null);
         d.set("Select","window:map",null,null,null);
         d.ring("travel","power:Sprint","power:Super Speed","power:Fly","power:Super Jump","power:Long Range Teleport","power:Ouroboros Portal","power:Mission Transporter","power:Base Transporter");
         List<String> insp=new ArrayList<>();for(String name:CpAction.SMALL_INSPIRATIONS)insp.add("insp:"+name);
@@ -93,6 +110,8 @@ public final class CpScheme {
         public final Map<String,List<String>> buttons=new LinkedHashMap<>(),rings=new LinkedHashMap<>();
         public boolean hud=true,swap=true,petals=true,hold=true,pointerWake=true;
         public float scale=1f,opacity=.9f;
+        public boolean look=true;
+        public int lookSpeed=DEFAULT_LOOK_SPEED;
         public Draft(){
             for(String b:BUTTONS)buttons.put(b,new ArrayList<>(Arrays.asList(null,null,null,null)));
             for(String r:CpAction.RINGS)rings.put(r,new ArrayList<>(Collections.nCopies(RING_SIZE,(String)null)));
@@ -102,10 +121,28 @@ public final class CpScheme {
             for(String b:BUTTONS)buttons.put(b,new ArrayList<>(from.buttons.get(b)));
             for(String r:CpAction.RINGS)rings.put(r,new ArrayList<>(from.rings.get(r)));
             hud=from.hud;swap=from.swap;petals=from.petals;hold=from.hold;pointerWake=from.pointerWake;scale=from.scale;opacity=from.opacity;
+            look=from.look;lookSpeed=from.lookSpeed;
         }
         void set(String button,String none,String lt,String rt,String both){buttons.put(button,new ArrayList<>(Arrays.asList(none,lt,rt,both)));}
         void ring(String ring,String... slices){rings.put(ring,new ArrayList<>(Arrays.asList(slices)));}
-        public CpScheme build(){return new CpScheme(buttons,rings,hud,swap,petals,hold,pointerWake,scale,opacity);}
+        public CpScheme build(){return new CpScheme(this);}
+        /**
+         * A scheme saved before 0.13.100 has no mouse look switch. It goes on R3 when R3 still has
+         * that version's default (the nearest enemy moves to LT + R3 when that is free), else on
+         * R3's first free set. A scheme with all four R3 sets in use is left as it is.
+         */
+        void addLookToggle(){
+            for(List<String> list:buttons.values())if(list.contains(LOOK_TOGGLE))return;
+            for(List<String> list:rings.values())if(list.contains(LOOK_TOGGLE))return;
+            List<String> r3=buttons.get("R3");
+            if(r3==null||r3.size()!=SETS.size())return;
+            if("target_enemy_near".equals(r3.get(0))){
+                r3.set(0,LOOK_TOGGLE);
+                if(r3.get(1)==null)r3.set(1,"target_enemy_near");
+                return;
+            }
+            for(int set=0;set<r3.size();set++)if(r3.get(set)==null){r3.set(set,LOOK_TOGGLE);return;}
+        }
     }
 
     // ---- consoleport.json ------------------------------------------------------------------
@@ -113,7 +150,8 @@ public final class CpScheme {
         StringBuilder out=new StringBuilder("{\n  \"format\": "+FORMAT+",\n  \"settings\": {");
         out.append("\"hud\": ").append(hud).append(", \"swap\": ").append(swap).append(", \"petals\": ").append(petals)
            .append(", \"hold\": ").append(hold).append(", \"pointerWake\": ").append(pointerWake)
-           .append(", \"scale\": ").append(scale).append(", \"opacity\": ").append(opacity).append("},\n  \"buttons\": {\n");
+           .append(", \"scale\": ").append(scale).append(", \"opacity\": ").append(opacity)
+           .append(", \"look\": ").append(look).append(", \"lookSpeed\": ").append(lookSpeed).append("},\n  \"buttons\": {\n");
         list(out,buttons);out.append("  },\n  \"rings\": {\n");list(out,rings);out.append("  }\n}\n");
         return out.toString();
     }
@@ -132,13 +170,24 @@ public final class CpScheme {
         if(!(top.get("format") instanceof Double)||((Double)top.get("format"))!=FORMAT)throw new IllegalArgumentException("Unsupported consoleport.json format");
         Draft d=new Draft();
         Map<String,Object> settings=Json.object(top.get("settings"),"settings");
-        if(!settings.keySet().equals(new HashSet<>(Arrays.asList("hud","swap","petals","hold","pointerWake","scale","opacity"))))throw new IllegalArgumentException("Unexpected settings in consoleport.json");
+        // The two mouse look settings came with 0.13.100: a file saved before has neither and gets the defaults.
+        Set<String> earlier=new HashSet<>(Arrays.asList("hud","swap","petals","hold","pointerWake","scale","opacity")),now=new HashSet<>(earlier);
+        now.addAll(Arrays.asList("look","lookSpeed"));
+        boolean before=settings.keySet().equals(earlier);
+        if(!before&&!settings.keySet().equals(now))throw new IllegalArgumentException("Unexpected settings in consoleport.json");
         d.hud=Json.bool(settings.get("hud"));d.swap=Json.bool(settings.get("swap"));d.petals=Json.bool(settings.get("petals"));
         d.hold=Json.bool(settings.get("hold"));d.pointerWake=Json.bool(settings.get("pointerWake"));
         d.scale=Json.number(settings.get("scale"));d.opacity=Json.number(settings.get("opacity"));
+        if(!before){
+            d.look=Json.bool(settings.get("look"));
+            float speed=Json.number(settings.get("lookSpeed"));
+            if(speed!=Math.rint(speed))throw new IllegalArgumentException("Mouse look speed must be a whole number");
+            d.lookSpeed=(int)speed;
+        }
         d.buttons.clear();d.rings.clear();
         for(Map.Entry<String,Object> e:Json.object(top.get("buttons"),"buttons").entrySet())d.buttons.put(e.getKey(),Json.ids(e.getValue()));
         for(Map.Entry<String,Object> e:Json.object(top.get("rings"),"rings").entrySet())d.rings.put(e.getKey(),Json.ids(e.getValue()));
+        if(before)d.addLookToggle();
         return d.build();
     }
     /** null when the file is absent; throws when it is present and refused. */

@@ -103,11 +103,14 @@ final class ControllerManager implements InputManager.InputDeviceListener {
             input.axis("LeftUp","LeftDown",event.getAxisValue(MotionEvent.AXIS_Y));
             input.axis("LeftLeft","LeftRight",event.getAxisValue(MotionEvent.AXIS_X));
             float rightX=event.getAxisValue(xAxis),rightY=event.getAxisValue(yAxis);
-            // ConsolePort: while a ring is open the right stick points at its slices and the cursor stays.
+            // ConsolePort: while a ring is open the right stick points at its slices and the cursor stays;
+            // in mouse look it turns the camera (the pointer is parked) and the cursor stays too.
             boolean ring=consolePort!=null&&consolePort.point(rightX,rightY);
-            input.axis("RightUp","RightDown",ring?0:rightY);
-            input.axis("RightLeft","RightRight",ring?0:rightX);
-            if(consolePort!=null&&!ring&&Math.hypot(rightX,rightY)>input.deadzone)consolePort.pointerActivity();
+            boolean look=consolePort!=null&&consolePort.look(rightX,rightY,input.deadzone);
+            boolean taken=ring||look;
+            input.axis("RightUp","RightDown",taken?0:rightY);
+            input.axis("RightLeft","RightRight",taken?0:rightX);
+            if(consolePort!=null&&!taken&&Math.hypot(rightX,rightY)>input.deadzone)consolePort.pointerActivity();
             float hatX=event.getAxisValue(MotionEvent.AXIS_HAT_X),hatY=event.getAxisValue(MotionEvent.AXIS_HAT_Y);
             analogValue("DpadLeft",Math.max(0,-hatX));analogValue("DpadRight",Math.max(0,hatX));
             analogValue("DpadUp",Math.max(0,-hatY));analogValue("DpadDown",Math.max(0,hatY));

@@ -14,6 +14,9 @@ final class CpIcons {
     static final String LOCK="M7 11V8a5 5 0 0 1 10 0v3M5 11h14v10H5z";
     /** Not in the mockup (0.13.99, the keyboard actions): a keyboard in the icons' style. */
     static final String KEYBOARD="M3.5 6.5h17v11h-17zM7 10h1M10.5 10h1M14 10h1M17 10h.5M7 13.5h1M16.5 13.5h1M10 13.5h4.5";
+    /** Not in the mockup (0.13.100, the right stick's two modes): an eye for mouse look, an arrow for the free cursor. */
+    static final String LOOK="M2.5 12c2.4-4.2 5.6-6.3 9.5-6.3s7.1 2.1 9.5 6.3c-2.4 4.2-5.6 6.3-9.5 6.3s-7.1-2.1-9.5-6.3zM12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6";
+    static final String CURSOR="M6 3.5v15l4-3.6 2.6 5.6 2.3-1.1-2.6-5.5h5.2z";
     static {
         Map<String,String> m=new LinkedHashMap<>();
         m.put("flare","M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6M12 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5");
@@ -81,5 +84,10 @@ final class CpIcons {
     }
     private CpIcons(){}
     /** The icon for a key, or the star when the key is unknown. */
-    static String get(String key){if("keyboard".equals(key))return KEYBOARD;String d=ICONS.get(key);return d!=null?d:ICONS.get("star");}
+    static String get(String key){
+        if("keyboard".equals(key))return KEYBOARD;
+        if("look".equals(key))return LOOK;
+        if("cursor".equals(key))return CURSOR;
+        String d=ICONS.get(key);return d!=null?d:ICONS.get("star");
+    }
 }

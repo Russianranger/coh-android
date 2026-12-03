@@ -1,4 +1,5 @@
 """Two real sessions, unchanged saved rows, ordinary recovery and frame gates."""
+import base64
 import copy
 import hashlib
 import importlib.util
@@ -388,7 +389,12 @@ class CharacterReopenHostTests(unittest.TestCase):
                 ['open_bind_load_chat', 'type_bind_load', 'submit_bind_load', 'wait_binds_loaded',
                  'chord_ctrl_f3', 'settle_chord_ctrl_f3', 'chord_shift_f12', 'settle_chord_shift_f12', 'chord_ctrl_0',
                  'settle_chord_ctrl_0', 'chord_ctrl_y', 'settle_chord_ctrl_y', 'chord_shift_z', 'settle_chord_shift_z',
-                 'read_controller_state'])
+                 # 0.13.100: the pictures, then the stick's mouse look: on, turn, off; on again and silence.
+                 'wait_controller_pictures', 'read_controller_state',
+                 'stick_look_on', 'wait_look_reported_on', 'stick_look_turn_right', 'read_state_while_looking',
+                 'stick_look_off', 'wait_look_reported_off', 'read_state_after_look',
+                 'stick_look_on_again', 'wait_look_reported_on_again', 'say_nothing_to_the_game', 'read_state_after_silence',
+                 'pointer_back_after_look'])
             # The file is the app's default one with one chord of each kind on the command that answers in the log.
             written = (root / 'socket/consoleport-keybinds.txt').read_text().splitlines()
             default = reopen.CONTROLLER_BINDS.read_text().splitlines()
@@ -399,6 +405,8 @@ class CharacterReopenHostTests(unittest.TestCase):
                               'SHIFT+F12 "interact_nearest"', 'SHIFT+Z "interact_nearest"'])
             self.assertEqual(len(changed), 4)
             self.assertEqual(written[-1], 'LCTRL "nop"')
+            # The look chords are the default file's own lines (the app presses them by itself).
+            self.assertEqual((written[10], written[11]), ('CTRL+F11 "stick_look 180"', 'CTRL+F12 "stick_look 0"'))
             self.assertEqual(script.result['controller_probe']['binds_sha256'],
                              hashlib.sha256(reopen.controller_probe_binds().encode()).hexdigest())
             connection = Connection(); clock = [0.0]; sequence = [0]
@@ -406,8 +414,17 @@ class CharacterReopenHostTests(unittest.TestCase):
                 sequence[0] += 1; clock[0] += step
                 script.on_frame(connection, frame, proof, sequence[0], [{}, {}, {}], clock[0])
             state = root / 'socket/consoleport-hud.txt'
-            state.write_bytes(b'COHHUD 1\nseq 9\ngame 1 1\nui 0\ntray 0 1\ntray 1 2\ntray 2 3\n'
-                              b'slot 0 1 1000 0 Brawl\nslot 0 2 640 1 Fire Blast\nend\n')
+            state.write_bytes(b'COHHUD 1\nseq 9\ngame 1 1\nui 0\nlook 0\ntray 0 1\ntray 1 2\ntray 2 3\n'
+                              b'slot 0 1 1000 0 Brawl\nicon 0 1 brawl\nslot 0 2 640 1 Fire Blast\nicon 0 2 fire_blast\n'
+                              b'power sprint Sprint\ninsp heal_1 Respite\npower gone Rest\nend\n')
+            # Three whole pictures as the client writes them (patch 0142), one cut short; "gone" has no file.
+            def picture(width, height, alpha=255):
+                return (b'COHICON1' + width.to_bytes(2, 'little') + height.to_bytes(2, 'little') + bytes(4)
+                        + bytes((10, 20, 30, alpha)) * (width * height))
+            (root / 'socket/consoleport-icon-brawl.rgba').write_bytes(picture(32, 32))
+            (root / 'socket/consoleport-icon-fire_blast.rgba').write_bytes(picture(32, 32, 0))
+            (root / 'socket/consoleport-icon-sprint.rgba').write_bytes(picture(64, 64))
+            (root / 'socket/consoleport-icon-heal_1.rgba').write_bytes(picture(32, 32)[:-1])
             with mock.patch.object(host.time, 'monotonic', side_effect=lambda: clock[0]), \
                     mock.patch.object(host.time, 'time', side_effect=lambda: 1000000 + clock[0]), \
                     mock.patch.object(host.time, 'sleep', side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)), \
@@ -435,6 +452,64 @@ class CharacterReopenHostTests(unittest.TestCase):
             self.assertEqual((read['game'], read['slots'], read['trays'], read['ui'], read['seq']),
                              ([1, 1], 2, ['0:1', '1:2', '2:3'], '0', 9))
             self.assertEqual(read['first_slot'], 'slot 0 1 1000 0 Brawl')
+            # 0.13.100: the pictures as the app reads them, one of them whole in the result; the look line each time.
+            self.assertEqual((read['look'], read['icons'], read['powers'], read['insps']), ('0', 2, 2, 1))
+            self.assertEqual(read['pictures'], {'keys': 5, 'valid': 3, 'sizes': ['32x32', '64x64'], 'first': 'brawl'})
+            shown = script.result['controller_probe']['picture']
+            self.assertEqual((shown['key'], shown['width'], shown['height'], shown['opaque_pixels'], shown['clear_pixels'], shown['colours']),
+                             ('brawl', 32, 32, 1024, 0, 1))
+            self.assertEqual(base64.b64decode(shown['base64']), picture(32, 32))
+            self.assertNotIn('data', shown)
+            json.dumps(script.result['controller_probe'])
+            self.assertEqual(reopen.read_controller_picture(root / 'socket', 'fire_blast')['clear_pixels'], 1024)
+            for bad in ('heal_1', 'gone', '../brawl', 'Brawl', ''):
+                self.assertIsNone(reopen.read_controller_picture(root / 'socket', bad), bad)
+            for name in ('look_on', 'look_off', 'look_silent'):
+                self.assertEqual(script.result['controller_probe'][name]['look'], '0')
+            # The state file here never says "look 1": the waits for it run out their bound and say what they saw.
+            self.assertEqual([(row['action'], row['expected'], row['seen'], row['seconds']) for row in script.result['controller_probe']['waits']],
+                             [('wait_look_reported_on', '1', '0', 20.0), ('wait_look_reported_off', '0', '0', 0.0),
+                              ('wait_look_reported_on_again', '1', '0', 20.0), ('say_nothing_to_the_game', '0', '0', 0.0)])
+            self.assertEqual([(row['action'], row.get('look'), row.get('pointer_events')) for row in script.result['controller_probe']['looks']],
+                             [('stick_look_on', 'on', None), ('stick_look_turn_right', None, 40), ('stick_look_off', 'off', None),
+                              ('stick_look_on_again', 'on', None)])
+            # What went to the game after the five chords, in order: K = a key event, P = a pointer event.
+            trail = []
+            for item in connection.sent:
+                if item[0] == 4:
+                    trail.append(('K',) + struct.unpack('!BBHI', item)[1::2])
+                elif item[0] == 5:
+                    trail.append(('P',) + struct.unpack('!BBHH', item)[2:])
+            on = [('K', 1, 0xffe3), ('K', 1, 0xffc8), ('K', 0, 0xffc8), ('K', 0, 0xffe3)]
+            off = [('K', 1, 0xffe3), ('K', 1, 0xffc9), ('K', 0, 0xffc9), ('K', 0, 0xffe3)]
+            find = lambda part, start=0: next(i for i in range(start, len(trail)) if trail[i:i + len(part)] == part)
+            first_on = find(on); first_off = find(off, first_on); second_on = find(on, first_off)
+            # Look on: the pointer at the middle, then CTRL+F11 (as CpInput parks before it asks).
+            self.assertEqual(trail[first_on - 1], ('P', 400, 300))
+            held = trail[first_on + 4:first_off]
+            self.assertTrue(all(event[0] == 'P' for event in held))
+            # While it waits for "look 1" the script keeps the beat going at the middle; then forty events at the
+            # full reach to the right (240), every one a step of the beat; then one at rest; then CTRL+F12.
+            turn = [event for event in held if event[1] >= 640]
+            rest = held[:held.index(turn[0])]
+            self.assertEqual(len(rest), 10)
+            self.assertTrue(all(event[1] in (400, 401) and event[2] in (300, 301) for event in rest))
+            self.assertEqual(len(turn), 40)
+            self.assertEqual(held[len(rest):len(rest) + 40], turn)
+            self.assertTrue(all(event[1] in (640, 641) and event[2] in (300, 301) for event in turn))
+            beats = [(event[1] & 1) | (event[2] & 1) << 1 for event in rest + turn + held[-1:]]
+            self.assertTrue(all((before + 1) % 4 == after for before, after in zip(beats, beats[1:])), beats)
+            self.assertEqual(len(held), 51)
+            self.assertIn(held[-1][1:], ((400, 300), (401, 300), (400, 301), (401, 301)))
+            # After the second look-on: the beat at the middle while waiting for the report, then silence until
+            # the pointer goes back (the "say nothing" wait sends no event).
+            after = trail[second_on + 4:]
+            self.assertEqual(trail[second_on - 1], ('P', 400, 300))
+            self.assertEqual(len(after), 11)
+            self.assertTrue(all(event[0] == 'P' and event[1] in (400, 401) and event[2] in (300, 301) for event in after[:-1]))
+            self.assertEqual(after[-1], ('P', 600, 100))
+            self.assertEqual(len([i for i in range(len(trail)) if trail[i:i + 4] == on]), 2)
+            self.assertEqual(len([i for i in range(len(trail)) if trail[i:i + 4] == off]), 1)
             for broken in (b'', b'COHHUD 1\nseq 1\n', b'x' * 20000):
                 state.write_bytes(broken)
                 with self.assertRaises(ValueError):

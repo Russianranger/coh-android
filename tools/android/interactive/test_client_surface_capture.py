@@ -315,7 +315,7 @@ class ClientSurfaceCaptureTests(unittest.TestCase):
             sources.append(str(path))
         host = cls.output / 'SurfaceCaptureHost.java'
         host.write_text(HOST)
-        sources += [str(JAVA / 'ClientSurface.java'), str(JAVA / 'ClientInput.java'), str(host)]
+        sources += [str(JAVA / 'ClientSurface.java'), str(JAVA / 'ClientInput.java'), str(JAVA / 'CpLook.java'), str(host)]
         subprocess.run(['java', '-m', 'jdk.compiler/com.sun.tools.javac.Main', '--release', '8',
                         '-d', str(cls.output), *sources], check=True, capture_output=True, text=True)
 

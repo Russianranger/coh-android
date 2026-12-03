@@ -1,12 +1,14 @@
 package io.github.russianranger.cohclientinteractive;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RadialGradient;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
@@ -20,8 +22,12 @@ import java.util.*;
  * pills; the set banner; the radial ring while one is open; a small row for L3, View and R3.
  *
  * Geometry is the mockup's 1280x720 design scaled to the view and anchored to its bottom
- * centre. With the game's HUD state (client patch 0140) tray slots show the power's initials,
- * a recharge sweep, a dashed ring for a toggle that is on and a blue tint without endurance.
+ * centre. With the game's HUD state (client patch 0140) tray slots show a recharge sweep, a
+ * dashed ring for a toggle that is on and a blue tint without endurance; and they show the
+ * game's own picture of what the slot holds (client patch 0142; owner, 2026-12-03: "I would like
+ * powers to maintain the graphics you would see normally"), as do buttons and ring slices bound
+ * to a power or an inspiration by name. Until a picture has been read the slot shows the
+ * power's initials, as in 0.13.99.
  * The view never takes touch, focus or accessibility focus; ClientActivity adds it between the
  * game surface and the cursor (the cursor stays on top) and below the options menu.
  */
@@ -45,6 +51,10 @@ final class CpHudView extends View {
     private final Paint fill=new Paint(Paint.ANTI_ALIAS_FLAG),stroke=new Paint(Paint.ANTI_ALIAS_FLAG),icon=new Paint(Paint.ANTI_ALIAS_FLAG),text=new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Map<String,Path> paths=new HashMap<>();
     private final Map<String,Shader> shaders=new HashMap<>();
+    /** The game's pictures by key (CpIconStore), for the session shown. */
+    private final Map<String,Bitmap> pictures=new HashMap<>();
+    private final Paint picture=new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path clip=new Path();
     private final RectF rect=new RectF();
     private final Path wedge=new Path();
     private final DashPathEffect dashes=new DashPathEffect(new float[]{6,5},0);
@@ -54,12 +64,37 @@ final class CpHudView extends View {
         super(context);
         setWillNotDraw(false);setClickable(false);setFocusable(false);
         setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        stroke.setStyle(Paint.Style.STROKE);
+        stroke.setStyle(Paint.Style.STROKE);picture.setFilterBitmap(true);
         icon.setStyle(Paint.Style.STROKE);icon.setStrokeCap(Paint.Cap.ROUND);icon.setStrokeJoin(Paint.Join.ROUND);icon.setColor(Color.WHITE);
         text.setTextAlign(Paint.Align.CENTER);text.setTypeface(Typeface.create(Typeface.DEFAULT,Typeface.BOLD));
     }
     void bind(CpInput input){this.input=input;invalidate();}
     void setState(CpHudState next){state=next==null?CpHudState.EMPTY:next;invalidate();}
+    boolean hasPicture(String key){return pictures.containsKey(key);}
+    int pictureCount(){return pictures.size();}
+    /** A picture the game wrote: kept as a bitmap until the session changes. */
+    void setPicture(String key,CpIconStore.Icon icon){
+        if(key==null||icon==null)return;
+        pictures.put(key,Bitmap.createBitmap(icon.argb,icon.width,icon.height,Bitmap.Config.ARGB_8888));
+        invalidate();
+    }
+    void clearPictures(){if(pictures.isEmpty())return;pictures.clear();invalidate();}
+    /** The game's picture for an action, when the state names one and it has been read. */
+    private Bitmap picture(CpAction action){
+        String key=state.icon(action);
+        return key==null?null:pictures.get(key);
+    }
+    /** A picture inside the round slot: a dark disc under it (the pictures have clear corners), clipped to the circle. */
+    private void drawPicture(Canvas canvas,Bitmap bitmap,float cx,float cy,float radius,int alpha){
+        fill.setShader(null);fill.setStyle(Paint.Style.FILL);fill.setColor(0xff12151b);fill.setAlpha(alpha);
+        canvas.drawCircle(cx,cy,radius,fill);
+        clip.reset();clip.addCircle(cx,cy,radius,Path.Direction.CW);
+        canvas.save();canvas.clipPath(clip);
+        rect.set(cx-radius,cy-radius,cx+radius,cy+radius);
+        picture.setAlpha(alpha);
+        canvas.drawBitmap(bitmap,(Rect)null,rect,picture);
+        canvas.restore();
+    }
 
     @Override protected void onSizeChanged(int w,int h,int oldW,int oldH){super.onSizeChanged(w,h,oldW,oldH);shaders.clear();}
     private float X(float x){return ox+(x-640)*s;}
@@ -121,18 +156,24 @@ final class CpHudView extends View {
         fill.setColor(0xbf000000);fill.setAlpha(Math.round(alpha*150));canvas.drawCircle(cx,cy+3*s,r*s,fill);  // drop shadow
         if(action==null){fill.setColor(0xff12151b);fill.setAlpha(a);canvas.drawCircle(cx,cy,r*s,fill);}
         else{
-            fill.setShader(gradient(action.color,r*s));fill.setAlpha(a);
-            canvas.save();canvas.translate(cx,cy);canvas.drawCircle(0,0,r*s,fill);canvas.restore();
-            fill.setShader(null);
             int[] where=state.locate(action);
+            Bitmap own=picture(action);
             String label=action.trayKind()>=0||where!=null&&"star".equals(action.icon)?trayLabel(action,where):null;
-            if(label!=null){
-                text.setColor(Color.WHITE);text.setAlpha(a);text.setTextSize(r*s*(label.length()>1?.78f:1f));
-                text.setShadowLayer(2*s,0,s,0xff000000);
-                canvas.drawText(label,cx,cy+text.getTextSize()*.36f,text);text.clearShadowLayer();
-            }else{
-                float box=iconBox*s*(r/(iconBox==20?20:iconBox==16?15:30));
-                drawIcon(canvas,CpIcons.get(action.icon),cx,cy,box,iconBox==20?2.2f:2f,0xffffffff,a);
+            if(own!=null)drawPicture(canvas,own,cx,cy,r*s,a);        // the game's own picture says what the slot holds
+            else{
+                fill.setShader(gradient(action.color,r*s));fill.setAlpha(a);
+                canvas.save();canvas.translate(cx,cy);canvas.drawCircle(0,0,r*s,fill);canvas.restore();
+                fill.setShader(null);
+                if(label!=null){
+                    text.setColor(Color.WHITE);text.setAlpha(a);text.setTextSize(r*s*(label.length()>1?.78f:1f));
+                    text.setShadowLayer(2*s,0,s,0xff000000);
+                    canvas.drawText(label,cx,cy+text.getTextSize()*.36f,text);text.clearShadowLayer();
+                }else{
+                    float box=iconBox*s*(r/(iconBox==20?20:iconBox==16?15:30));
+                    // The right stick's switch shows the mode it is in: an eye for mouse look, an arrow for the free cursor.
+                    String shown=CpAction.LOOK_TOGGLE.equals(action.target)&&action.kind==CpAction.Kind.NATIVE?(input.lookMode()?"look":"cursor"):action.icon;
+                    drawIcon(canvas,CpIcons.get(shown),cx,cy,box,iconBox==20?2.2f:2f,0xffffffff,a);
+                }
             }
             if(where!=null){
                 int ready=state.ready(where[0],where[1]),flags=state.flags(where[0],where[1]);
@@ -216,7 +257,7 @@ final class CpHudView extends View {
         if(!input.hint().isEmpty()){label=input.hint();color=0xffaab3c2;}
         else if(ring!=null){label=ring.sticky?"A uses · B closes":"Point · release to use · B cancels";color=0xffe0b85a;}
         else if(set==0&&input.pointerAwake()){label="Cursor · A clicks · B closes";color=0xffe9edf3;}
-        else{label=set==0?"Hold LT or RT for more":CpScheme.setLabel(set)+" set";color=SET_COLORS[set];}
+        else{label=set==0?(input.lookMode()?"Mouse look":"Free cursor")+" · hold LT or RT for more":CpScheme.setLabel(set)+" set";color=SET_COLORS[set];}
         banner(canvas,label,color);
     }
     private void banner(Canvas canvas,String label,int color){
@@ -249,9 +290,12 @@ final class CpHudView extends View {
             double angle=Math.toRadians(-90+i*45);
             float x=cx+(float)(118*s*Math.cos(angle)),y=cy+(float)(118*s*Math.sin(angle)),r=25*(on?1.18f:1f);
             CpAction action=CpAction.find(scheme.slice(ring.id,i));
+            Bitmap own=action==null?null:picture(action);
             if(action==null){fill.setColor(0xff12151b);canvas.drawCircle(x,y,r*s,fill);}
+            else if(own!=null)drawPicture(canvas,own,x,y,r*s,255);
             else{fill.setShader(gradient(action.color,r*s));canvas.save();canvas.translate(x,y);canvas.drawCircle(0,0,r*s,fill);canvas.restore();fill.setShader(null);
-                drawIcon(canvas,CpIcons.get(action.icon),x,y,24*s*(on?1.18f:1f),2f,0xffffffff,255);}
+                String shown=CpAction.LOOK_TOGGLE.equals(action.target)&&action.kind==CpAction.Kind.NATIVE?(input.lookMode()?"look":"cursor"):action.icon;
+                drawIcon(canvas,CpIcons.get(shown),x,y,24*s*(on?1.18f:1f),2f,0xffffffff,255);}
             stroke.setStrokeWidth((on?3:2)*s);stroke.setColor(on?0xffffd56b:0x59ffffff);canvas.drawCircle(x,y,r*s,stroke);
         }
         CpAction selected=ring.selected<0?null:CpAction.find(scheme.slice(ring.id,ring.selected));

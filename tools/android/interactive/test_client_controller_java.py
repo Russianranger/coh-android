@@ -474,7 +474,7 @@ class ClientControllerJavaTests(unittest.TestCase):
                 sources.append(str(path))
             host = output / 'SurfaceWheelHost.java'
             host.write_text(SURFACE_HOST)
-            sources += [str(JAVA / 'ClientSurface.java'), str(JAVA / 'ClientInput.java'), str(host)]
+            sources += [str(JAVA / 'ClientSurface.java'), str(JAVA / 'ClientInput.java'), str(JAVA / 'CpLook.java'), str(host)]
             subprocess.run(['java', '-m', 'jdk.compiler/com.sun.tools.javac.Main', '--release', '8', '-d', folder, *sources],
                            check=True, capture_output=True, text=True, timeout=120)
             result = subprocess.run(['java', '-cp', folder, PACKAGE + '.SurfaceWheelHost'],

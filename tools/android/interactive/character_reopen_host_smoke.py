@@ -2,6 +2,7 @@
 """Create and save through the UI, fully restart, then reopen the same character."""
 from __future__ import annotations
 import argparse
+import base64
 import copy
 import hashlib
 import importlib.util
@@ -88,6 +89,17 @@ CONTROLLER_CHORDS = (('ctrl_f3', 'CTRL+F3', 0xffe3, 0xffc0), ('shift_f12', 'SHIF
                      ('ctrl_0', 'CTRL+0', 0xffe3, 0x30), ('ctrl_y', 'CTRL+Y', 0xffe3, 0x79),
                      ('shift_z', 'SHIFT+Z', 0xffe1, 0x5a))
 CONTROLLER_COMMAND = 'interact_nearest'
+# 0.13.100: the pictures of what the trays hold (patch 0142), read as the app reads them, and the
+# stick's mouse look (patch 0143) with the script in the app's place: the look-on chord, the
+# pointer parked at the middle and offset to the right by the full reach with the beat in the
+# lowest bits (CpLook), the state file's look line, the look-off chord; then on again and
+# silence, which the game must end by itself. The waits follow the state file: the game counts
+# quiet time in frames, and CI's frame rate is not known here.
+CONTROLLER_ICON_PREFIX, CONTROLLER_ICON_SUFFIX, CONTROLLER_ICON_HEAD = 'consoleport-icon-', '.rgba', 16
+CONTROLLER_ICON_KEY = re.compile(r'[a-z0-9_-]{1,40}')
+LOOK_CHORDS = {'on': (0xffe3, 0xffc8, 'CTRL+F11 "stick_look 180"'), 'off': (0xffe3, 0xffc9, 'CTRL+F12 "stick_look 0"')}
+LOOK_SPEED = 180
+LOOK_TURN_SECONDS, LOOK_REPORT_SECONDS, LOOK_SILENT_SECONDS = 4, 20, 90
 # 0.13.99, COH_RELOG_PROBE=1: the hero goes to the game's character list ("/quittocharacterselect",
 # the Quit menu's "Quit to character select") and comes back. The guest must count one more login
 # and the save check must pass with it. With two heroes (the heroes probe sets OTHER_HERO_SLOT)
@@ -111,6 +123,8 @@ def controller_probe_binds():
     keys = [line.split(' ', 1)[0] for line in lines]
     require(len(lines) == 73 and len(set(keys)) == 73 and lines[2] == 'CTRL+F3 "%s"' % CONTROLLER_COMMAND
             and lines[-1] == 'LCTRL "nop"', 'The default controller bind file differs from the one this probe knows')
+    require(lines[10] == LOOK_CHORDS['on'][2] and lines[11] == LOOK_CHORDS['off'][2],
+            'The default controller bind file has other mouse look chords than this probe presses')
     for _, key, _, _ in CONTROLLER_CHORDS:
         lines[keys.index(key)] = '%s "%s"' % (key, CONTROLLER_COMMAND)
     require(sum(line.endswith('"%s"' % CONTROLLER_COMMAND) for line in lines) == len(CONTROLLER_CHORDS),
@@ -123,7 +137,16 @@ def controller_probe_actions():
                ('key', 0xff0d, 'submit_bind_load'), ('pause', 3, 'wait_binds_loaded')]
     for label, _, modifier, key in CONTROLLER_CHORDS:
         actions += [('chord', (modifier, key), 'chord_' + label), ('pause', 1, 'settle_chord_' + label)]
-    return actions + [('hud_state', None, 'read_controller_state')]
+    return actions + [('pause', 4, 'wait_controller_pictures'), ('hud_state', None, 'read_controller_state'),
+                      ('look', 'on', 'stick_look_on'), ('look_wait', ('1', LOOK_REPORT_SECONDS), 'wait_look_reported_on'),
+                      ('look_turn', LOOK_TURN_SECONDS, 'stick_look_turn_right'), ('hud_state', 'look_on', 'read_state_while_looking'),
+                      ('look', 'off', 'stick_look_off'), ('look_wait', ('0', LOOK_REPORT_SECONDS), 'wait_look_reported_off'),
+                      ('hud_state', 'look_off', 'read_state_after_look'),
+                      ('look', 'on', 'stick_look_on_again'), ('look_wait', ('1', LOOK_REPORT_SECONDS), 'wait_look_reported_on_again'),
+                      # Not a pointer event from here: the game ends a look it hears nothing from.
+                      ('look_wait', ('0', LOOK_SILENT_SECONDS), 'say_nothing_to_the_game'),
+                      ('hud_state', 'look_silent', 'read_state_after_silence'),
+                      ('move', (600, 100), 'pointer_back_after_look')]
 
 
 def relog_probe_actions():
@@ -250,7 +273,8 @@ class ReopenInteraction(character.CharacterInteraction):
             require(folder.is_dir() and not folder.is_symlink(), 'The shared socket folder is missing')
             (folder / CONTROLLER_BINDS_NAME).write_text(controller_probe_binds())
             self.result['controller_probe'] = {'binds_sha256': hashlib.sha256(controller_probe_binds().encode()).hexdigest(),
-                                               'chords': [], 'state': None}
+                                               'chords': [], 'state': None, 'looks': [], 'picture': None, 'waits': []}
+        self.look_wait_started, self.look_beat_at, self.look_beat = None, 0.0, 0
         if probe_requested(RELOG_PROBE_ENV):
             self.result['relog_probe'] = {'other_hero_asked': False, 'message_checks': [], 'reentries': [],
                                           'help_checks': []}
@@ -288,7 +312,7 @@ class ReopenInteraction(character.CharacterInteraction):
                 host.pointer_click(connection, *self.modal_position)
             self.modal_position = None
             return True
-        if kind == 'pause':                     # on_frame held this action until its seconds had passed
+        if kind in ('pause', 'look_wait'):      # on_frame held this action until its seconds had passed
             return True
         if kind == 'chord':
             # Modifier first and last, as ControllerBridge sends a chord.
@@ -300,8 +324,36 @@ class ReopenInteraction(character.CharacterInteraction):
                                                                'frame_sequence': sequence})
             return True
         if kind == 'hud_state':
-            self.result['controller_probe']['state'] = read_controller_state(
-                self.finish_path.parent.parent / 'socket' / CONTROLLER_HUD_NAME)
+            folder = self.finish_path.parent.parent / 'socket'
+            state = read_controller_state(folder / CONTROLLER_HUD_NAME)
+            self.result['controller_probe'][value or 'state'] = state
+            if value is None and state['pictures']['first']:
+                # One picture goes into the result whole (base64), so a person can look at it.
+                picture = read_controller_picture(folder, state['pictures']['first'])
+                if picture is not None and len(picture['data']) <= 24 * 1024:
+                    picture['base64'] = base64.b64encode(picture.pop('data')).decode('ascii')
+                    self.result['controller_probe']['picture'] = picture
+            return True
+        if kind == 'look':
+            # As CpInput: the pointer goes to the middle first, then the chord (modifier first and last).
+            modifier, key, _ = LOOK_CHORDS[value]
+            if value == 'on':
+                host.pointer_move(connection, host.WIDTH // 2, host.HEIGHT // 2)
+            for code, down in ((modifier, 1), (key, 1), (key, 0), (modifier, 0)):
+                connection.sendall(character.struct.pack('!BBHI', 4, down, 0, code))
+                time.sleep(character.KEY_SETTLE_SECONDS)
+            self.result['controller_probe']['looks'].append({'action': name, 'look': value, 'frame_sequence': sequence})
+            return True
+        if kind == 'look_turn':
+            # Full deflection to the right, as CpLook parks the pointer: the reach is two fifths of the height
+            # (even), and the beat steps ten times a second. It ends at rest, at the middle.
+            reach, events_sent = (host.HEIGHT * 2 // 5) & ~1, int(round(value * 10))
+            for _ in range(events_sent):
+                self.look_beat_event(connection, reach)
+                time.sleep(.1)
+            self.look_beat_event(connection)
+            self.result['controller_probe']['looks'].append({'action': name, 'seconds': value, 'pointer_events': events_sent,
+                                                              'offset': reach, 'frame_sequence': sequence})
             return True
         if kind == 'other_hero':
             if self.OTHER_HERO_SLOT is None:
@@ -326,11 +378,39 @@ class ReopenInteraction(character.CharacterInteraction):
             name = 'world_after_stuck_captures'
         return super().proof_frames(name, event_generation, request_generation, frame, events, sequence, now)
 
-    def probe_wait(self, frame, events, sequence, now):
+    def look_reported(self):
+        """The state file's look line now ('0', '1'), or None while the file is not there or not whole."""
+        try:
+            return read_controller_state(self.finish_path.parent.parent / 'socket' / CONTROLLER_HUD_NAME)['look']
+        except (OSError, ValueError, IndexError):
+            return None
+
+    def look_beat_event(self, connection, offset=0):
+        """One pointer event of the app's beat (CpLook): the lowest bits of both offsets count 0 to 3."""
+        self.look_beat = (self.look_beat + 1) % 4
+        host.pointer_move(connection, host.WIDTH // 2 + offset + (self.look_beat & 1), host.HEIGHT // 2 + (self.look_beat >> 1))
+
+    def probe_wait(self, frame, events, sequence, now, connection=None):
         """True while the current probe action must still wait (nothing is recorded for a waiting frame)."""
         if self.action >= len(self.ACTIONS):
             return False
         kind, value, name = self.ACTIONS[self.action]
+        if kind == 'look_wait':
+            # Until the state file says what is expected, or the bound: the host's check reads what was seen.
+            # Waiting for "1" the script keeps the app's beat going, at rest at the middle; waiting for "0"
+            # after the look-off chord it does too; waiting for the game's own end it sends nothing.
+            expected, bound = value
+            if self.look_wait_started is None:
+                self.look_wait_started = now
+            seen = self.look_reported()
+            if seen != expected and now - self.look_wait_started < bound:
+                if name != 'say_nothing_to_the_game' and connection is not None and now - self.look_beat_at >= .1:
+                    self.look_beat_at = now
+                    self.look_beat_event(connection)
+                return True
+            self.result['controller_probe']['waits'].append({'action': name, 'expected': expected, 'seen': seen,
+                                                              'seconds': round(now - self.look_wait_started, 3)})
+            self.look_wait_started = None
         if kind == 'pause':
             if self.pause_started is None:
                 self.pause_started = now
@@ -360,7 +440,7 @@ class ReopenInteraction(character.CharacterInteraction):
         return False
 
     def on_frame(self, connection, frame, events, sequence, captures, now):
-        if self.probe_wait(frame, events, sequence, now):
+        if self.probe_wait(frame, events, sequence, now, connection):
             return
         if self.ACTIONS[min(self.action, len(self.ACTIONS)-1)][0] == 'relocated' and events.relocated_generation == 0:
             require(self.stuck_delivered_at is not None and now-self.stuck_delivered_at < 180,
@@ -456,12 +536,41 @@ def read_controller_state(path):
     fields = [line.split(' ') for line in lines[1:-2]]
     game = next((row for row in fields if row[0] == 'game' and len(row) == 3), None)
     slots = [row for row in fields if row[0] == 'slot' and len(row) >= 6]
-    return {'bytes': path.stat().st_size, 'age_seconds': round(time.time() - path.stat().st_mtime, 3),
+    # 0.13.100: the pictures the state names (slots, the hero's powers, inspirations) and the look line.
+    icons = [row for row in fields if row[0] == 'icon' and len(row) == 4]
+    named = [row for row in fields if row[0] in ('power', 'insp') and len(row) >= 3]
+    keys = sorted({row[3] for row in icons} | {row[1] for row in named})
+    pictures = [read_controller_picture(path.parent, key) for key in keys]
+    return {'look': next((row[1] for row in fields if row[0] == 'look' and len(row) == 2), None),
+            'icons': len(icons), 'powers': sum(row[0] == 'power' for row in named), 'insps': sum(row[0] == 'insp' for row in named),
+            'pictures': {'keys': len(keys), 'valid': sum(item is not None for item in pictures),
+                         'sizes': sorted({'%dx%d' % (item['width'], item['height']) for item in pictures if item is not None}),
+                         'first': icons[0][3] if icons else None},
+            'bytes': path.stat().st_size, 'age_seconds': round(time.time() - path.stat().st_mtime, 3),
             'seq': next((int(row[1]) for row in fields if row[0] == 'seq' and len(row) == 2 and row[1].isdigit()), None),
             'game': None if game is None else [int(game[1]), int(game[2])],
             'ui': next((row[1] for row in fields if row[0] == 'ui' and len(row) == 2), None),
             'trays': sorted(row[1] + ':' + row[2] for row in fields if row[0] == 'tray' and len(row) == 3),
             'slots': len(slots), 'first_slot': ' '.join(slots[0])[:80] if slots else None}
+
+
+def read_controller_picture(folder, key):
+    """One picture file of the client (patch 0142) as the app's CpIconStore reads it, or None."""
+    if not CONTROLLER_ICON_KEY.fullmatch(key):
+        return None
+    path = folder / (CONTROLLER_ICON_PREFIX + key + CONTROLLER_ICON_SUFFIX)
+    if not path.is_file() or path.is_symlink() or not CONTROLLER_ICON_HEAD + 4 <= path.stat().st_size <= CONTROLLER_ICON_HEAD + 128 * 128 * 4:
+        return None
+    data = path.read_bytes()
+    width, height = int.from_bytes(data[8:10], 'little'), int.from_bytes(data[10:12], 'little')
+    if (data[:8] != b'COHICON1' or data[12:16] != bytes(4) or not 1 <= width <= 128 or not 1 <= height <= 128
+            or len(data) != CONTROLLER_ICON_HEAD + width * height * 4):
+        return None
+    pixels = data[CONTROLLER_ICON_HEAD:]
+    return {'key': key, 'width': width, 'height': height, 'sha256': hashlib.sha256(data).hexdigest(),
+            'opaque_pixels': sum(1 for at in range(3, len(pixels), 4) if pixels[at] == 255),
+            'clear_pixels': sum(1 for at in range(3, len(pixels), 4) if pixels[at] == 0),
+            'colours': len({pixels[at:at + 3] for at in range(0, len(pixels), 4)}), 'data': data}
 
 
 class ReopenEvents(character.CharacterEvents):

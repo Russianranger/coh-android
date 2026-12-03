@@ -1332,6 +1332,13 @@ def require_controller_probe(report, observer):
     ran its bind, which the client's log answers with one ARMPORT_INTERACT_V1 line each; and the
     state file read while the hero was in the world is fresh and names the hero and its tray.
     Not shown here: the Android classes (controller events, the HUD), which CI does not run.
+
+    0.13.100: the pictures (patch 0142): the state names one for a slot, and every picture it
+    names is a whole file as the app reads it; one is printed (CONTROLLER_PICTURE_V1, base64) so
+    a person can look at it. The stick's mouse look (patch 0143): the state says look 1 after the
+    look-on chord, look 0 after the look-off chord, and look 0 again after a second look that was
+    left without a pointer event; the client counted a turn to the right for the first (the
+    pointer was held at the full reach) and ended the second by itself ("silent").
     """
     if not reopen.probe_requested(reopen.CONTROLLER_PROBE_ENV):
         return
@@ -1341,7 +1348,16 @@ def require_controller_probe(report, observer):
     state = script.get('state') if isinstance(script.get('state'), dict) else {}
     answers = client.get('interact_found', 0) + client.get('interact_nothing', 0)
     print('CONTROLLER_PROBE_V1 ' + json.dumps({'guest': {key: record.get(key) for key in ('binds_linked', 'hud_requested', 'error_type')},
-          'client': client, 'chords': len(script.get('chords', [])), 'state': state}, sort_keys=True)[:1500], flush=True)
+          'client': client, 'chords': len(script.get('chords', [])), 'state': state}, sort_keys=True)[:2400], flush=True)
+    looks = {name: (script.get(name) or {}).get('look') for name in ('look_on', 'look_off', 'look_silent')}
+    print('CONTROLLER_LOOK_V1 ' + json.dumps({'state_look': looks, 'waits': script.get('waits'), 'script': script.get('looks'),
+                                              'client': client.get('looks')}, sort_keys=True)[:2400], flush=True)
+    picture = script.get('picture') if isinstance(script.get('picture'), dict) else {}
+    encoded = picture.get('base64') if type(picture.get('base64')) is str else ''
+    parts = [encoded[at:at + 4000] for at in range(0, len(encoded), 4000)]
+    for number, part in enumerate(parts):
+        print('CONTROLLER_PICTURE_V1 key=%s width=%s height=%s part=%d/%d %s' % (
+            picture.get('key'), picture.get('width'), picture.get('height'), number + 1, len(parts), part), flush=True)
     require(record.get('binds_linked') is True and record.get('hud_requested') is True,
             'The guest did not link the bind file or name the state file')
     require(len(script.get('chords', [])) == len(reopen.CONTROLLER_CHORDS) and answers == len(reopen.CONTROLLER_CHORDS),
@@ -1349,6 +1365,23 @@ def require_controller_probe(report, observer):
     require(state.get('game') == [1, 1] and type(state.get('slots')) is int and state['slots'] >= 1
             and type(state.get('age_seconds')) in (int, float) and state['age_seconds'] < 15 and state.get('trays'),
             'The controller state file does not show the hero in the world with its tray: ' + json.dumps(state)[:200])
+    pictures = state.get('pictures') if isinstance(state.get('pictures'), dict) else {}
+    require(type(state.get('icons')) is int and state['icons'] >= 1 and type(pictures.get('keys')) is int
+            and pictures['keys'] >= 1 and pictures.get('valid') == pictures['keys']
+            and type(client.get('icons_written')) is int and client['icons_written'] >= pictures['keys'],
+            'The pictures of the tray are not all there: ' + json.dumps({'state': {key: state.get(key) for key in (
+                'icons', 'powers', 'insps', 'pictures')}, 'client': {key: client.get(key) for key in ('icons_written', 'icons_refused')}})[:300])
+    require(picture.get('key') == pictures.get('first') and encoded, 'No picture of the first slot was read')
+    turned = client.get('looks') if isinstance(client.get('looks'), list) else []
+    require(looks == {'look_on': '1', 'look_off': '0', 'look_silent': '0'} and client.get('look_on') == 2
+            and client.get('look_off') == 2 and len(turned) == 2,
+            'The stick look did not follow its chords: ' + json.dumps({'state_look': looks, 'client': client})[:300])
+    # The pointer was held at the full reach for four seconds: 720 degrees at any frame rate above ten a second,
+    # 18 degrees for every frame below that. One frame is the least that shows the path.
+    require(turned[0].get('why') == 'command' and type(turned[0].get('yaw_degrees')) is int and turned[0]['yaw_degrees'] >= 10
+            and turned[0].get('pitch_degrees') == 0 and type(turned[0].get('frames')) is int and turned[0]['frames'] >= 1,
+            'The camera did not turn right with the pointer at the full reach: ' + json.dumps(turned)[:300])
+    require(turned[1].get('why') == 'silent', 'The game did not end a stick look it heard nothing from: ' + json.dumps(turned)[:300])
 
 
 def require_relog_probe(report, observer):

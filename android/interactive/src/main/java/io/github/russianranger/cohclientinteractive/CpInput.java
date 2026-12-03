@@ -7,7 +7,8 @@ import java.util.*;
  *
  * ControllerManager hands this class the face buttons, shoulders, triggers, stick presses,
  * Start, Select and the D-pad; the sticks stay with ControllerInput (left stick W A S D, right
- * stick cursor), whose base layer has nothing else while the mode is on.
+ * stick cursor), whose base layer has nothing else while the mode is on. In mouse look the
+ * right stick comes here instead (look).
  *
  *  - LT and RT are modifiers: the set is none, LT, RT or LT+RT (CpScheme.setIndex).
  *  - A COMMAND presses its spare key chord (CpBindFile) on button down. Only one chord is down
@@ -23,6 +24,21 @@ import java.util.*;
  *    moves the cursor, or while the game reports a dialog (CpHudState), A is a left click and
  *    B is Escape when no trigger is held.
  *  - Start always opens the options menu.
+ *  - The right stick has two modes (0.13.100; owner: "a way to alternate the cursor from a
+ *    mouselook mode and a free cursor mode ... the cursor needs to pin itself in the middle and
+ *    hide itself"). Free cursor: the stick moves the cursor, as above. Mouse look: the stick
+ *    turns the camera. The app's pointer is absolute, so the game takes the turning from where
+ *    the pointer is held (client patch 0143): this class parks the pointer at the middle of the
+ *    game, hidden, and offsets it by the stick (Look.aim); the game turns at a rate read from
+ *    that offset. The action native:LookToggle switches the mode (R3 by default). The game's
+ *    look follows through two chords of the bind file (CpBindFile.LOOK_ON, LOOK_OFF), pressed
+ *    here whenever the look wanted differs from the look the game reports (or, without a
+ *    report, a few times). The look is wanted while the mode is mouse look, a hero is in the
+ *    world with the binds loaded, and no dialog of the game is up; a touch on the game also
+ *    ends it. The pointer stays parked until the game reports the look off (LOOK_SETTLE_MS
+ *    without a report), so leaving never turns the camera; the cursor then shows at the middle,
+ *    where it was held. While parked the pointer's beat (two bits, CpLook) steps about every
+ *    LOOK_BEAT_MS: the game ends a look it hears nothing from.
  *  - Menus (setMenus): while the game shows a full-screen menu (login, character list, creator,
  *    level-up) nothing there takes a bind, so the buttons are pointer buttons: A is a left
  *    click, B is Escape, X is Enter, Y and L3 open the text dialog, the D-pad is the arrow keys.
@@ -34,12 +50,23 @@ import java.util.*;
 public final class CpInput {
     public interface Listener {void changed();}
     public interface Clock {long now();}
+    /** What mouse look needs of the game view (ClientSurface, through the activity). */
+    public interface Look {
+        /** Parked: the cursor is hidden and held at the middle of the game. Free: it shows again, at the middle. */
+        void parked(boolean parked);
+        /** While parked: the right stick's turn, -1 to 1 on each axis, and the beat (0 to 3, CpLook). */
+        void aim(float x,float y,int beat);
+    }
     static final Set<String> SOURCES=Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
             "A","B","X","Y","L1","R1","L2","R2","L3","R3","Start","Select","DpadUp","DpadDown","DpadLeft","DpadRight")));
     /** Same analog-as-button hysteresis as ControllerInput (triggers and hat). */
     static final float PRESS=ControllerInput.PRESS,RELEASE=ControllerInput.RELEASE;
     static final long FLASH_MS=160,TAP_MS=80,RING_TAP_MS=350,POINTER_AWAKE_MS=4000,HINT_MS=1600;
     static final float RING_POINT=.5f;
+    /** Mouse look: waits before the look chord is pressed again, tries, the pointer's stay after "off", the beat's period (it varies by LOOK_BEAT_VARY_MS so no steady frame time of the game falls in step with it), the stick's curve. */
+    static final long LOOK_RETRY_MS=800,LOOK_SLOW_RETRY_MS=5000,LOOK_BLIND_RETRY_MS=1500,LOOK_SETTLE_MS=350,LOOK_BEAT_MS=120,LOOK_BEAT_VARY_MS=32;
+    static final int LOOK_FAST_TRIES=6,LOOK_BLIND_TRIES=3;
+    static final double LOOK_CURVE=1.5;
     private static final Map<String,Integer> DPAD_SLICE=new HashMap<>();
     static {DPAD_SLICE.put("DpadUp",0);DPAD_SLICE.put("DpadRight",2);DPAD_SLICE.put("DpadDown",4);DPAD_SLICE.put("DpadLeft",6);}
 
@@ -65,6 +92,13 @@ public final class CpInput {
     private final List<Tap> nativeTaps=new ArrayList<>();
     private final Map<String,Long> flash=new HashMap<>();
     private long pointerUntil,hintUntil;private String hint="";
+    // Mouse look: the player's mode; whether the game can take the chords; the game's own word;
+    // what the last chord asked; the pointer's state; the stick.
+    private Look look;
+    private boolean lookMode=scheme.look,lookReady,lookKnown,lookReported,lookSent,lookParked;
+    private long lookSentAt,lookOffAt,lookBeatAt;
+    private int lookTries,lookBeat,lookBeats;
+    private float stickX,stickY,aimedX,aimedY;
 
     public CpInput(ControllerInput.Sink sink,Listener listener,Clock clock){this.sink=sink;this.listener=listener;this.clock=clock;}
 
@@ -84,7 +118,8 @@ public final class CpInput {
     }
 
     /** A new scheme: everything held is released first. */
-    public void configure(CpScheme next){releaseAll();scheme=next;binds=CpBindFile.generate(next);changed();}
+    public void configure(CpScheme next){releaseAll();scheme=next;binds=CpBindFile.generate(next);lookMode=next.look;changed();}
+    public void setLook(Look target){look=target;}
     public CpScheme scheme(){return scheme;}
     public CpBindFile.Result binds(){return binds;}
     public void activate(boolean enabled){if(!enabled)releaseAll();active=enabled;}
@@ -112,6 +147,70 @@ public final class CpInput {
         }
         return true;
     }
+    /**
+     * Right stick in mouse look: returns true while the pointer is parked (the cursor must not
+     * move). The deflection past the deadzone, rescaled and curved, is what tick() aims with.
+     */
+    public boolean look(float x,float y,float deadzone){
+        if(!Float.isFinite(x)||!Float.isFinite(y)){x=0;y=0;}
+        double size=Math.hypot(x,y),dead=Math.max(0,Math.min(.95,deadzone));
+        if(size<=dead){stickX=0;stickY=0;}
+        else{
+            double turn=Math.pow((Math.min(1,size)-dead)/(1-dead),LOOK_CURVE);
+            stickX=(float)(x/size*turn);stickY=(float)(y/size*turn);
+        }
+        return active&&lookParked;
+    }
+    /** The hero is in the world and this hero's binds are loaded: the look chords will be taken. */
+    public void setLookReady(boolean ready){lookReady=ready;}
+    /** The game's own word on the stick look (HUD state, client patch 0143); known is false without it. */
+    public void setLookReport(boolean known,boolean on){lookKnown=known;lookReported=known&&on;}
+    /** A finger on the game while the pointer is parked: the player wants the cursor. */
+    public void touched(){
+        if(!lookMode||!lookParked)return;
+        lookMode=false;showHint("Free cursor",clock.now());changed();
+    }
+    /** Another session, or the layer was switched off: nothing is known and the pointer is free. */
+    public void lookReset(){
+        lookMode=scheme.look;lookReady=false;lookKnown=false;lookReported=false;lookSent=false;lookTries=0;lookOffAt=0;
+        stickX=0;stickY=0;
+        if(lookParked){lookParked=false;if(look!=null)look.parked(false);changed();}
+    }
+    public boolean lookMode(){return lookMode;}
+    public boolean lookParked(){return lookParked;}
+    private boolean lookWanted(){return active&&lookMode&&lookReady&&!menus&&!dialogOpen;}
+    private void park(boolean parked){
+        lookParked=parked;lookBeatAt=0;aimedX=0;aimedY=0;
+        if(look!=null)look.parked(parked);
+        changed();
+    }
+    private void lookChord(boolean on,long now){
+        pressChord(on?CpBindFile.LOOK_ON:CpBindFile.LOOK_OFF,null,now);
+        lookSent=on;lookSentAt=now;
+        if(!on)lookOffAt=now;
+    }
+    private void lookTick(long now){
+        boolean want=lookWanted();
+        // The pointer parks before the look-on chord goes out: the place the game keeps for its cursor is the middle.
+        if(want&&!lookParked)park(true);
+        if(lookKnown&&lookReported==lookSent&&lookTries>1)lookTries=1;
+        if(want!=lookSent){
+            if(chord==null){lookChord(want,now);lookTries=1;}
+        }else if(lookTries>0&&chord==null&&(lookKnown?lookReported!=lookSent:lookTries<LOOK_BLIND_TRIES)){
+            // Not taken yet (the game was busy, the chord met a closed gate), or the game ended the look by itself.
+            long wait=lookKnown?(lookTries<LOOK_FAST_TRIES?LOOK_RETRY_MS:LOOK_SLOW_RETRY_MS):LOOK_BLIND_RETRY_MS;
+            if(now-lookSentAt>=wait){lookChord(want,now);lookTries++;}
+        }
+        boolean parked=want||lookSent||lookKnown&&lookReported||lookOffAt!=0&&now-lookOffAt<LOOK_SETTLE_MS;
+        if(parked!=lookParked)park(parked);
+        if(!parked||look==null)return;
+        // The stick turns only while the look is wanted; an open ring has the stick.
+        float x=want&&ring==null?stickX:0,y=want&&ring==null?stickY:0;
+        // The beat: every LOOK_BEAT_MS, every third time LOOK_BEAT_VARY_MS later.
+        boolean beat=now-lookBeatAt>=LOOK_BEAT_MS+(lookBeats%3==2?LOOK_BEAT_VARY_MS:0);
+        if(beat){lookBeat=(lookBeat+1)%CpLook.BEATS;lookBeats++;lookBeatAt=now;}
+        if(beat||x!=aimedX||y!=aimedY){aimedX=x;aimedY=y;look.aim(x,y,lookBeat);}
+    }
     /** The right stick moved the cursor (ControllerManager, beyond the deadzone). */
     public void pointerActivity(){
         if(!active||!scheme.pointerWake)return;
@@ -136,6 +235,7 @@ public final class CpInput {
         boolean awake=pointerAwake(now);
         if(awake!=awakeShown){awakeShown=awake;changed();}
         if(hintUntil!=0&&now>=hintUntil){hintUntil=0;hint="";changed();}
+        lookTick(now);
     }
     public void releaseAll(){
         releaseChord();
@@ -143,6 +243,9 @@ public final class CpInput {
         heldNatives.clear();
         for(Tap tap:nativeTaps)sink.button(tap.action,false);
         nativeTaps.clear();held.clear();ring=null;hint="";hintUntil=0;
+        // A parked pointer goes back to the middle: nothing turns while this class is not listening.
+        stickX=0;stickY=0;
+        if(lookParked&&look!=null&&(aimedX!=0||aimedY!=0)){aimedX=0;aimedY=0;look.aim(0,0,lookBeat);}
     }
 
     private void onDown(String b){
@@ -206,6 +309,7 @@ public final class CpInput {
         releaseChord();
         switch(action){
             case "ClientMenu":case "SendEnter":case "TextEntry":case "ChatEntry":sink.button(action,true);return;
+            case CpAction.LOOK_TOGGLE:lookMode=!lookMode;showHint(lookMode?"Mouse look":"Free cursor",now);return;
             case "WheelUp":sink.wheel(1);return;
             case "WheelDown":sink.wheel(-1);return;
             default:
@@ -250,7 +354,7 @@ public final class CpInput {
     public Ring ring(){return ring;}
     public boolean flashing(String source){Long until=flash.get(source);return until!=null&&clock.now()<until;}
     public boolean pointerAwake(){return pointerAwake(clock.now());}
-    private boolean pointerAwake(long now){return active&&!menus&&scheme.pointerWake&&(now<pointerUntil||dialogOpen);}
+    private boolean pointerAwake(long now){return active&&!menus&&scheme.pointerWake&&(dialogOpen||now<pointerUntil&&!lookParked);}
     public String hint(){return hint;}
     private void showHint(String text,long now){hint=text;hintUntil=now+HINT_MS;}
     private void changed(){if(listener!=null)listener.changed();}

@@ -13,7 +13,8 @@ import java.util.*;
  * ConsolePort controller layer: edits consoleport.json without closing the game, in the style of
  * ControllerDialog (touch, or the D-pad's ordinary focus while capture is off). Buttons: four
  * actions each (no trigger, LT, RT, LT+RT). Rings: eight slices each. Settings: the HUD and its
- * size and opacity, swapping icons, the small icons, ring style and pointer wake. Save
+ * size and opacity, swapping icons, the small icons, ring style, pointer wake, and mouse look
+ * (start mode, turning speed). Save
  * validates, writes the file and the bind file, and loads the binds into the game again.
  */
 final class CpBindingsDialog {
@@ -27,7 +28,7 @@ final class CpBindingsDialog {
     private final List<String> named=new ArrayList<>();
     private LinearLayout root,rows,ringRows;
     private Spinner buttonPicker,ringPicker;
-    private EditText scale,opacity;
+    private EditText scale,opacity,lookSpeed;
     private TextView keys;
     private String editingButton=CpScheme.BUTTONS.get(0),editingRing=CpAction.RINGS.get(0);
 
@@ -62,12 +63,15 @@ final class CpBindingsDialog {
         root=new LinearLayout(activity);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(20,8,20,12);
         label(root,"Hold LT, RT or both to switch every button to another set; the HUD shows what each button does. "
                 +"Game commands reach the game through spare keys the app binds for you: the bind file loads when your hero enters the game, and again after Save. "
-                +"Start always opens the options menu. The left stick walks and the right stick moves the cursor as before.");
+                +"Start always opens the options menu. The left stick walks. The right stick turns the camera (mouse look: the cursor is hidden) or moves the cursor (free cursor); "
+                +"the action \"Right stick: mouse look / free cursor\" switches between the two, on R3 unless you move it. A touch on the game, or a dialog of the game, also brings the cursor.");
         check("Show the button HUD",new Flag(){public boolean get(){return draft.hud;}public void set(boolean on){draft.hud=on;}});
         check("Big icons switch to the held set (off: the small icons light up)",new Flag(){public boolean get(){return draft.swap;}public void set(boolean on){draft.swap=on;}});
         check("Show the small LT, RT and LT + RT icons",new Flag(){public boolean get(){return draft.petals;}public void set(boolean on){draft.petals=on;}});
         check("Rings: press, point with the right stick, release (off: a tap opens, A uses, B closes)",new Flag(){public boolean get(){return draft.hold;}public void set(boolean on){draft.hold=on;}});
         check("The right stick wakes the cursor for 4 seconds: A clicks, B closes (also while the game shows a dialog)",new Flag(){public boolean get(){return draft.pointerWake;}public void set(boolean on){draft.pointerWake=on;}});
+        check("The right stick starts in mouse look when a hero enters the world (off: it starts as the free cursor)",new Flag(){public boolean get(){return draft.look;}public void set(boolean on){draft.look=on;}});
+        label(root,"Mouse look: fastest turn, in degrees a second ("+CpScheme.MIN_LOOK_SPEED+"–"+CpScheme.MAX_LOOK_SPEED+")");lookSpeed=number(Integer.toString(draft.lookSpeed));
         label(root,"HUD size (0.6–1.4)");scale=number(Float.toString(draft.scale));
         label(root,"HUD opacity (0.3–1.0)");opacity=number(Float.toString(draft.opacity));
         label(root,"Button");
@@ -88,19 +92,20 @@ final class CpBindingsDialog {
         dialog.setOnDismissListener(d->dismissed.run());dialog.show();
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->{
             CpScheme defaults=CpScheme.defaults();draft=new CpScheme.Draft(defaults);collectNamed();
-            scale.setText(Float.toString(draft.scale));opacity.setText(Float.toString(draft.opacity));renderButton();renderRing();
+            scale.setText(Float.toString(draft.scale));opacity.setText(Float.toString(draft.opacity));lookSpeed.setText(Integer.toString(draft.lookSpeed));renderButton();renderRing();
             for(Runnable r:resync)r.run();
             Toast.makeText(activity,"Defaults in the editor; Save keeps them",Toast.LENGTH_SHORT).show();
         });
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             try{
                 draft.scale=Float.parseFloat(scale.getText().toString().trim());draft.opacity=Float.parseFloat(opacity.getText().toString().trim());
+                draft.lookSpeed=Math.round(Float.parseFloat(lookSpeed.getText().toString().trim()));
                 CpScheme next=draft.build();
                 CpBindFile.Result binds=CpBindFile.generate(next);
                 saver.save(next);
                 if(!binds.unassigned.isEmpty())Toast.makeText(activity,binds.unassigned.size()+" commands have no spare key and will not work: remove some bindings",Toast.LENGTH_LONG).show();
                 dialog.dismiss();
-            }catch(NumberFormatException e){Toast.makeText(activity,"Enter numbers for the HUD size and opacity",Toast.LENGTH_LONG).show();}
+            }catch(NumberFormatException e){Toast.makeText(activity,"Enter numbers for the turning speed, the HUD size and the opacity",Toast.LENGTH_LONG).show();}
             catch(IOException|RuntimeException e){Toast.makeText(activity,String.valueOf(e.getMessage()),Toast.LENGTH_LONG).show();}
         });
     }
