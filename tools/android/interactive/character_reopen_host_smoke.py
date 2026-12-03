@@ -72,6 +72,77 @@ BASE_PROBE_ENV = 'COH_BASE_PROBE'
 BASE_PROBE_GROUP = 'ArmPortProbe'
 
 
+# 0.13.99, COH_CONTROLLER_PROBE=1 (with COH_CONSOLEPORT=1 in the guest): the controller layer's path
+# from the app to the game, with this script in the app's place. It writes the bind file the app
+# writes for the default scheme into the shared folder (the guest links the game's keybinds.txt to
+# it), types "/bind_load" as the app does, and presses one chord of each kind of the app's pool.
+# Each is bound to interact_nearest (patch 0139), whose answer is in the client's log. Then it
+# reads the state file the client writes for the HUD (patch 0140).
+CONTROLLER_PROBE_ENV = 'COH_CONTROLLER_PROBE'
+CONTROLLER_BINDS = Path(__file__).resolve().parents[3] / 'armport/app/consoleport-default-keybinds.txt'
+CONTROLLER_BINDS_NAME = 'consoleport-keybinds.txt'
+CONTROLLER_HUD_NAME = 'consoleport-hud.txt'
+# (label, the bind file's key, modifier keysym, key keysym as ControllerBridge sends it: a Shift
+# letter is the upper-case keysym, a Ctrl letter the lower-case one).
+CONTROLLER_CHORDS = (('ctrl_f3', 'CTRL+F3', 0xffe3, 0xffc0), ('shift_f12', 'SHIFT+F12', 0xffe1, 0xffc9),
+                     ('ctrl_0', 'CTRL+0', 0xffe3, 0x30), ('ctrl_y', 'CTRL+Y', 0xffe3, 0x79),
+                     ('shift_z', 'SHIFT+Z', 0xffe1, 0x5a))
+CONTROLLER_COMMAND = 'interact_nearest'
+# 0.13.99, COH_RELOG_PROBE=1: the hero goes to the game's character list ("/quittocharacterselect",
+# the Quit menu's "Quit to character select") and comes back. The guest must count one more login
+# and the save check must pass with it. With two heroes (the heroes probe sets OTHER_HERO_SLOT)
+# the script first asks to enter with the other one, which the list must refuse (patch 0141).
+RELOG_PROBE_ENV = 'COH_RELOG_PROBE'
+QUIT_TO_LIST = '/quittocharacterselect'
+LOGOUT_TIMER_SECONDS = 40
+REENTRY_SECONDS = 900
+MESSAGE_REGION = (200, 150, 600, 470)
+
+
+def probe_requested(name):
+    value = os.environ.get(name, '')
+    require(value in ('', '0', '1'), name + ' must be empty, 0 or 1')
+    return value == '1'
+
+
+def controller_probe_binds():
+    """The app's default bind file with one chord of each kind bound to the command that answers in the log."""
+    lines = CONTROLLER_BINDS.read_text().splitlines()
+    keys = [line.split(' ', 1)[0] for line in lines]
+    require(len(lines) == 73 and len(set(keys)) == 73 and lines[2] == 'CTRL+F3 "%s"' % CONTROLLER_COMMAND
+            and lines[-1] == 'LCTRL "nop"', 'The default controller bind file differs from the one this probe knows')
+    for _, key, _, _ in CONTROLLER_CHORDS:
+        lines[keys.index(key)] = '%s "%s"' % (key, CONTROLLER_COMMAND)
+    require(sum(line.endswith('"%s"' % CONTROLLER_COMMAND) for line in lines) == len(CONTROLLER_CHORDS),
+            'The controller probe binds differ')
+    return ''.join(line + '\n' for line in lines)
+
+
+def controller_probe_actions():
+    actions = [('key', 0xff0d, 'open_bind_load_chat'), ('command', '/bind_load', 'type_bind_load'),
+               ('key', 0xff0d, 'submit_bind_load'), ('pause', 3, 'wait_binds_loaded')]
+    for label, _, modifier, key in CONTROLLER_CHORDS:
+        actions += [('chord', (modifier, key), 'chord_' + label), ('pause', 1, 'settle_chord_' + label)]
+    return actions + [('hud_state', None, 'read_controller_state')]
+
+
+def relog_probe_actions():
+    actions = [('key', 0xff0d, 'open_quit_chat'), ('command', QUIT_TO_LIST, 'type_quit_to_character_list'),
+               ('key', 0xff0d, 'submit_quit_to_character_list'), ('pause', LOGOUT_TIMER_SECONDS, 'wait_logout_timer'),
+               ('move', (600, 100), 'clear_cursor_before_character_list'),
+               ('other_hero', 'select', 'select_other_hero'), ('pause', 2, 'settle_other_hero'),
+               ('other_hero', 'play', 'play_other_hero'), ('pause', 3, 'settle_one_hero_message'),
+               ('other_hero', 'dismiss', 'dismiss_one_hero_message'), ('pause', 2, 'settle_after_message'),
+               ('ocr_move', (character.CHARACTER, CHARACTER_REGION), 'preposition_existing_character_again'),
+               ('ocr_click', None, 'select_existing_character_again')]
+    actions += character.click_steps('play_existing_character_again', 757, 579)
+    # The zone may greet the returning hero with a help window again; it would take the next command.
+    return actions + [('reentered', None, 'wait_hero_reentered'), ('pause', 5, 'settle_after_reentry'),
+                      ('move', (600, 100), 'clear_cursor_after_reentry'),
+                      ('optional_ocr_move', None, 'check_reentry_help'),
+                      ('optional_ocr_click', None, 'dismiss_reentry_help')]
+
+
 def travel_trips():
     """(expected map id or MISSION, label, typed command) for each CI trip."""
     if os.environ.get(MISSION_PROBE_ENV) == '1':
@@ -123,8 +194,12 @@ def reopen_actions(stock_travel=False):
         actions += [('optional_ocr_move', None, 'check_atlas_help_'+str(index)),
                     ('optional_ocr_click', None, 'dismiss_atlas_help_'+str(index))]
     actions += [('modal_clear', None, 'verify_atlas_help_dismissed')]
+    if probe_requested(CONTROLLER_PROBE_ENV):
+        actions += controller_probe_actions()
     if stock_travel:
         actions += stock_travel_actions()
+    if probe_requested(RELOG_PROBE_ENV):
+        actions += relog_probe_actions()
     actions += [('key', 0xff0d, 'open_stuck_chat'), ('command', '/stuck', 'type_ordinary_stuck'),
         ('key', 0xff0d, 'submit_ordinary_stuck'),
         ('relocated', None, 'wait_world_after_stuck'),
@@ -164,9 +239,24 @@ class ReopenInteraction(character.CharacterInteraction):
             collision_validated=False, world_after_stuck_captures=[], atlas_help_checks=[])
         self.stuck_delivered_at = None
         self.modal_position = None
+        self.pause_started = self.reentry_wait_started = None
+        self.message_attempts, self.message_ocr_at, self.message_position = 0, 0.0, None
+        if probe_requested(CONTROLLER_PROBE_ENV):
+            # As the app: its generated bind file in the shared folder (mode 0700, made by the host).
+            folder = self.finish_path.parent.parent / 'socket'
+            require(folder.is_dir() and not folder.is_symlink(), 'The shared socket folder is missing')
+            (folder / CONTROLLER_BINDS_NAME).write_text(controller_probe_binds())
+            self.result['controller_probe'] = {'binds_sha256': hashlib.sha256(controller_probe_binds().encode()).hexdigest(),
+                                               'chords': [], 'state': None}
+        if probe_requested(RELOG_PROBE_ENV):
+            self.result['relog_probe'] = {'other_hero_asked': False, 'message_checks': [], 'reentries': [],
+                                          'help_checks': []}
+
+    # The second slot of the character list when the account holds another hero (set by the heroes probe).
+    OTHER_HERO_SLOT = None
 
     def fixture_text(self, connection, value):
-        if value in ('/stuck', '/enterbase', '/exitbase', COMPLETE_MISSION) or value.startswith(('/mapmove ', '/startmission ', '/exitmission',
+        if value in ('/stuck', '/enterbase', '/exitbase', COMPLETE_MISSION, '/bind_load', QUIT_TO_LIST) or value.startswith(('/mapmove ', '/startmission ', '/exitmission',
                                                                   '/sgcreate ')):
             for letter in value: character.key(connection, ord(letter))
         else:
@@ -174,7 +264,8 @@ class ReopenInteraction(character.CharacterInteraction):
 
     def custom_action(self, kind, value, name, connection, frame, events, sequence, now):
         if kind in ('optional_ocr_move', 'modal_clear'):
-            checks = self.result['travel_help_checks' if name.startswith('check_travel_help') else 'atlas_help_checks']
+            checks = (self.result['relog_probe']['help_checks'] if name.startswith('check_reentry_help') else
+                      self.result['travel_help_checks' if name.startswith('check_travel_help') else 'atlas_help_checks'])
             match, stem = character.read_button(frame, self.evidence, 'OK', name,
                 len(checks)+1, ATLAS_HELP_REGION)
             checks.append({'action': name, 'found': match is not None,
@@ -193,6 +284,35 @@ class ReopenInteraction(character.CharacterInteraction):
                 host.pointer_click(connection, *self.modal_position)
             self.modal_position = None
             return True
+        if kind == 'pause':                     # on_frame held this action until its seconds had passed
+            return True
+        if kind == 'chord':
+            # Modifier first and last, as ControllerBridge sends a chord.
+            modifier, key = value
+            for code, down in ((modifier, 1), (key, 1), (key, 0), (modifier, 0)):
+                connection.sendall(character.struct.pack('!BBHI', 4, down, 0, code))
+                time.sleep(character.KEY_SETTLE_SECONDS)
+            self.result['controller_probe']['chords'].append({'action': name, 'modifier': modifier, 'key': key,
+                                                               'frame_sequence': sequence})
+            return True
+        if kind == 'hud_state':
+            self.result['controller_probe']['state'] = read_controller_state(
+                self.finish_path.parent.parent / 'socket' / CONTROLLER_HUD_NAME)
+            return True
+        if kind == 'other_hero':
+            if self.OTHER_HERO_SLOT is None:
+                return True                     # one hero in the account: nothing to refuse
+            if value == 'select':
+                host.pointer_click(connection, *self.OTHER_HERO_SLOT)
+                self.result['relog_probe']['other_hero_asked'] = True
+            elif value == 'play':
+                host.pointer_click(connection, 757, 579)
+            else:
+                host.pointer_click(connection, *self.message_position)
+            return True
+        if kind == 'reentered':
+            self.result['relog_probe']['reentries'].append(dict(events.reentries[-1], frame_sequence=sequence))
+            return True
         return False
 
     def proof_frames(self, name, event_generation, request_generation, frame, events, sequence, now):
@@ -200,7 +320,42 @@ class ReopenInteraction(character.CharacterInteraction):
             name = 'world_after_stuck_captures'
         return super().proof_frames(name, event_generation, request_generation, frame, events, sequence, now)
 
+    def probe_wait(self, frame, events, sequence, now):
+        """True while the current probe action must still wait (nothing is recorded for a waiting frame)."""
+        if self.action >= len(self.ACTIONS):
+            return False
+        kind, value, name = self.ACTIONS[self.action]
+        if kind == 'pause':
+            if self.pause_started is None:
+                self.pause_started = now
+            if now - self.pause_started < value:
+                return True
+            self.pause_started = None
+        elif kind == 'reentered':
+            if self.reentry_wait_started is None:
+                self.reentry_wait_started = now
+            if not getattr(events, 'reentries', None):
+                require(now - self.reentry_wait_started < REENTRY_SECONDS,
+                        'The hero did not come back from the character list within %d seconds' % REENTRY_SECONDS)
+                return True
+        elif kind == 'other_hero' and value == 'dismiss' and self.OTHER_HERO_SLOT is not None:
+            # The list must have answered with its message: find its OK button.
+            if now - self.message_ocr_at < 2:
+                return True
+            self.message_ocr_at = now
+            self.message_attempts += 1
+            match, stem = character.read_button(frame, self.evidence, 'OK', name, self.message_attempts, MESSAGE_REGION)
+            self.result['relog_probe']['message_checks'].append({'attempt': self.message_attempts,
+                'found': match is not None, 'evidence': stem, 'frame_sequence': sequence})
+            if match is None:
+                require(self.message_attempts < 15, 'The character list showed no message after another hero was asked for')
+                return True
+            self.message_position = match[:2]
+        return False
+
     def on_frame(self, connection, frame, events, sequence, captures, now):
+        if self.probe_wait(frame, events, sequence, now):
+            return
         if self.ACTIONS[min(self.action, len(self.ACTIONS)-1)][0] == 'relocated' and events.relocated_generation == 0:
             require(self.stuck_delivered_at is not None and now-self.stuck_delivered_at < 180,
                     'Ordinary stuck recovery lacked native stable-position proof within 180 seconds')
@@ -286,12 +441,39 @@ class StockTravelReopenInteraction(ReopenInteraction):
         return super().custom_action(kind, value, name, connection, frame, events, sequence, now)
 
 
+def read_controller_state(path):
+    """The client's state file for the controller HUD (patch 0140), as the app reads it: a summary."""
+    require(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= 16 * 1024,
+            'The client wrote no controller state file')
+    lines = path.read_bytes().decode('ascii', errors='replace').replace('\r\n', '\n').split('\n')
+    require(lines[0] == 'COHHUD 1' and lines[-2:] == ['end', ''], 'The controller state file is not whole')
+    fields = [line.split(' ') for line in lines[1:-2]]
+    game = next((row for row in fields if row[0] == 'game' and len(row) == 3), None)
+    slots = [row for row in fields if row[0] == 'slot' and len(row) >= 6]
+    return {'bytes': path.stat().st_size, 'age_seconds': round(time.time() - path.stat().st_mtime, 3),
+            'seq': next((int(row[1]) for row in fields if row[0] == 'seq' and len(row) == 2 and row[1].isdigit()), None),
+            'game': None if game is None else [int(game[1]), int(game[2])],
+            'ui': next((row[1] for row in fields if row[0] == 'ui' and len(row) == 2), None),
+            'trays': sorted(row[1] + ':' + row[2] for row in fields if row[0] == 'tray' and len(row) == 3),
+            'slots': len(slots), 'first_slot': ' '.join(slots[0])[:80] if slots else None}
+
+
 class ReopenEvents(character.CharacterEvents):
     def __init__(self, path, session):
         super().__init__(path, session)
         self.relocated_generation = 0
+        self.reentries = []
 
     def consume(self, event):
+        if event.get('session_id') == self.session and event.get('type') == 'hero_reentered':
+            # 0.13.99: the session's hero came back from the game's character list.
+            require(self.active and self.connected_generation == 1 and self.saved_generation == 0
+                    and event.get('character_id') == self.character_id == 1 and event.get('name') == character.CHARACTER
+                    and event.get('account') == 'COHLOCAL' and type(event.get('map_id')) is int
+                    and event.get('logins_in_session') == len(self.reentries) + 2,
+                    'The return from the character list is foreign or out of order')
+            self.reentries.append({key: event[key] for key in ('map_id', 'logins_in_session')})
+            return
         if event.get('session_id') == self.session:
             if event.get('type') == 'character_connected':
                 require(event.get('character_id') == 1 and type(event.get('baseline_character_id')) is int
@@ -434,8 +616,10 @@ def validate_report(report, session, manifest, *, finish_request=None, heroes=1)
             'Reopening lost the original character identity, powers, costume or native CLIENT_READY')
     require(type(baseline.get('login_count')) is int and baseline['login_count'] >= 1
             and type(proof.get('before_login_count')) is int and proof['before_login_count'] == baseline['login_count']
-            and type(proof.get('login_count')) is int and proof['login_count'] == baseline['login_count']+1,
-            'Character reopening did not increment the existing ordinary login count exactly once')
+            and type(proof.get('login_count')) is int
+            and proof.get('logins_in_session', 1) == (2 if probe_requested(RELOG_PROBE_ENV) else 1)
+            and proof['login_count'] == baseline['login_count'] + proof.get('logins_in_session', 1),
+            'Character reopening did not increment the existing ordinary login count once for each login')
     for name in ('snapshot_sha256', 'identity_sha256'):
         require(isinstance(baseline.get(name), str) and re.fullmatch('[0-9a-f]{64}', baseline[name]),
                 'Missing saved baseline identity: '+name)
@@ -463,7 +647,8 @@ def validate_observer(observer, report, interaction=None):
     expected = names[:retry_start]+names[retry_start:account_check]*len(checks)+names[account_check:]
     require(script.get('script_completed') is True and [step['action'] for step in script['steps']] == expected
             and script.get('finish_request', {}).get('client_pid') == observer['client_pid']
-            and len(script.get('ocr_buttons', [])) == 1 and script['ocr_buttons'][0].get('label') == character.CHARACTER,
+            and len(script.get('ocr_buttons', [])) == (2 if probe_requested(RELOG_PROBE_ENV) else 1)
+            and all(button.get('label') == character.CHARACTER for button in script['ocr_buttons']),
             'Existing-character UI script did not finish')
     modal = script.get('atlas_help_checks', [])
     require(len(modal) == 4 and modal[-1].get('found') is False

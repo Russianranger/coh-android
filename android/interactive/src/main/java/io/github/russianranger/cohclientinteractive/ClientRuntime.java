@@ -3734,7 +3734,9 @@ public final class ClientRuntime {
                 if(!Boolean.TRUE.equals(proof.get(name)))return false;
             if(preparationInteger(proof.get("before_character_id"))!=id || preparationInteger(proof.get("baseline_character_id"))!=id)return false;
             long beforeLogin=preparationInteger(proof.get("before_login_count")),afterLogin=preparationInteger(proof.get("login_count"));
-            if(beforeLogin<=0 || beforeLogin>=2147483647L || afterLogin!=beforeLogin+1)return false;
+            // 0.13.99: one login, and one more for each time the hero came back from the game's character list.
+            long logins=proof.get("logins_in_session")==null?1:preparationInteger(proof.get("logins_in_session"));
+            if(beforeLogin<=0 || beforeLogin>=2147483647L || logins<1 || logins>64 || afterLogin!=beforeLogin+logins)return false;
             boolean recovered=Boolean.TRUE.equals(proof.get("recovery_requested"));
             for(String name:new String[]{"recovery_verified","ordinary_stuck_observed","on_atlas_safe_position","stable_ground_verified","committed_safe_position_verified"})
                 if(!Boolean.valueOf(recovered).equals(proof.get(name)))return false;

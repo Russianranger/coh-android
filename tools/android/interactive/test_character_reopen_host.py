@@ -362,7 +362,171 @@ class CharacterReopenHostTests(unittest.TestCase):
         self.assertRegex(reopen.BASE_PROBE_GROUP, r'\A[A-Za-z]{4,20}\Z')
         # The commands are typed letter by letter, like the other chat commands.
         source = Path(reopen.__file__).read_text()
-        self.assertIn("if value in ('/stuck', '/enterbase', '/exitbase', COMPLETE_MISSION) or value.startswith(('/mapmove ', '/startmission ', '/exitmission',", source)
+        self.assertIn("if value in ('/stuck', '/enterbase', '/exitbase', COMPLETE_MISSION, '/bind_load', QUIT_TO_LIST) or value.startswith(('/mapmove ', '/startmission ', '/exitmission',", source)
+
+    def probe_script(self, root, other_slot=None):
+        """A reopen script with the controller and return probes (0.13.99), driven frame by frame."""
+        (root / 'state').mkdir(); (root / 'socket').mkdir(); (root / 'evidence').mkdir()
+        with mock.patch.dict('os.environ', {reopen.CONTROLLER_PROBE_ENV: '1', reopen.RELOG_PROBE_ENV: '1'}):
+            actions = character.CharacterInteraction.LOGIN_ACTIONS + reopen.reopen_actions()
+            probe = type('Probe', (reopen.ReopenInteraction,), {'ACTIONS': actions, 'OTHER_HERO_SLOT': other_slot})
+            script = probe(SESSION, root / 'evidence', root / 'state/finish.json')
+        frame = host.ClientFramebuffer(); frame.pixels[:] = bytes((32, 64, 96, 0)) * (800 * 600)
+        frame.request_login_generation = frame.request_connected_generation = 1
+        frame.request_relocated_generation = frame.request_saved_generation = 0
+        proof = SimpleNamespace(client_pid=PID, character_id=1, login_generation=1, connected_generation=1,
+                                relocated_generation=0, saved_generation=0, reentries=[])
+        return script, frame, proof
+
+    def test_the_controller_probe_loads_the_apps_binds_presses_its_chords_and_reads_the_state(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            script, frame, proof = self.probe_script(root)
+            names = [action[2] for action in script.ACTIONS]
+            # After the help windows, before anything else: /bind_load, five chords, the state file.
+            self.assertEqual(names[names.index('verify_atlas_help_dismissed') + 1:names.index('open_quit_chat')],
+                ['open_bind_load_chat', 'type_bind_load', 'submit_bind_load', 'wait_binds_loaded',
+                 'chord_ctrl_f3', 'settle_chord_ctrl_f3', 'chord_shift_f12', 'settle_chord_shift_f12', 'chord_ctrl_0',
+                 'settle_chord_ctrl_0', 'chord_ctrl_y', 'settle_chord_ctrl_y', 'chord_shift_z', 'settle_chord_shift_z',
+                 'read_controller_state'])
+            # The file is the app's default one with one chord of each kind on the command that answers in the log.
+            written = (root / 'socket/consoleport-keybinds.txt').read_text().splitlines()
+            default = reopen.CONTROLLER_BINDS.read_text().splitlines()
+            changed = [(a, b) for a, b in zip(default, written) if a != b]
+            self.assertEqual(len(written), 73)
+            self.assertEqual(sorted(line for line in written if line.endswith('"interact_nearest"')),
+                             ['CTRL+0 "interact_nearest"', 'CTRL+F3 "interact_nearest"', 'CTRL+Y "interact_nearest"',
+                              'SHIFT+F12 "interact_nearest"', 'SHIFT+Z "interact_nearest"'])
+            self.assertEqual(len(changed), 4)
+            self.assertEqual(written[-1], 'LCTRL "nop"')
+            self.assertEqual(script.result['controller_probe']['binds_sha256'],
+                             hashlib.sha256(reopen.controller_probe_binds().encode()).hexdigest())
+            connection = Connection(); clock = [0.0]; sequence = [0]
+            def tick(step=2):
+                sequence[0] += 1; clock[0] += step
+                script.on_frame(connection, frame, proof, sequence[0], [{}, {}, {}], clock[0])
+            state = root / 'socket/consoleport-hud.txt'
+            state.write_bytes(b'COHHUD 1\nseq 9\ngame 1 1\nui 0\ntray 0 1\ntray 1 2\ntray 2 3\n'
+                              b'slot 0 1 1000 0 Brawl\nslot 0 2 640 1 Fire Blast\nend\n')
+            with mock.patch.object(host.time, 'monotonic', side_effect=lambda: clock[0]), \
+                    mock.patch.object(host.time, 'time', side_effect=lambda: 1000000 + clock[0]), \
+                    mock.patch.object(host.time, 'sleep', side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)), \
+                    mock.patch.object(reopen.time, 'monotonic', side_effect=lambda: clock[0]), \
+                    mock.patch.object(reopen.time, 'sleep', side_effect=lambda seconds: None), \
+                    mock.patch.object(host, 'save_png', side_effect=save), \
+                    mock.patch.object(character, 'read_rendered_account', return_value=(True, 'whole-account-ocr')), \
+                    mock.patch.object(character, 'read_button', side_effect=lambda _f, _e, label, *_args:
+                        (((200, 72, 95), 'actual-thorhero-ocr') if label == 'THORHERO' else (None, 'no-help-dialog'))):
+                target = names.index('open_quit_chat')
+                for _ in range(400):
+                    if script.action == names.index('chord_ctrl_f3'):
+                        connection.sent.clear()
+                    tick()
+                    if script.action == target: break
+                self.assertEqual(script.action, target)
+            key = lambda code, down: struct.pack('!BBHI', 4, down, 0, code)
+            sent = b''.join(connection.sent)
+            # Each chord: modifier down, key down, key up, modifier up (a Shift letter is the upper-case keysym).
+            for modifier, code in ((0xffe3, 0xffc0), (0xffe1, 0xffc9), (0xffe3, 0x30), (0xffe3, 0x79), (0xffe1, 0x5a)):
+                self.assertIn(key(modifier, 1) + key(code, 1) + key(code, 0) + key(modifier, 0), sent)
+            self.assertEqual([row['action'] for row in script.result['controller_probe']['chords']],
+                             ['chord_ctrl_f3', 'chord_shift_f12', 'chord_ctrl_0', 'chord_ctrl_y', 'chord_shift_z'])
+            read = script.result['controller_probe']['state']
+            self.assertEqual((read['game'], read['slots'], read['trays'], read['ui'], read['seq']),
+                             ([1, 1], 2, ['0:1', '1:2', '2:3'], '0', 9))
+            self.assertEqual(read['first_slot'], 'slot 0 1 1000 0 Brawl')
+            for broken in (b'', b'COHHUD 1\nseq 1\n', b'x' * 20000):
+                state.write_bytes(broken)
+                with self.assertRaises(ValueError):
+                    reopen.read_controller_state(state)
+
+    def test_the_return_probe_quits_to_the_list_asks_for_the_other_hero_and_waits_for_the_hero(self):
+        for other in (None, (200, 112)):
+            with self.subTest(other=other), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                script, frame, proof = self.probe_script(root, other)
+                names = [action[2] for action in script.ACTIONS]
+                self.assertIn(('command', '/quittocharacterselect', 'type_quit_to_character_list'), script.ACTIONS)
+                self.assertLess(names.index('wait_hero_reentered'), names.index('open_stuck_chat'))
+                connection = Connection(); clock = [0.0]; sequence = [0]; clicks = []
+                def tick(step=2):
+                    sequence[0] += 1; clock[0] += step
+                    script.on_frame(connection, frame, proof, sequence[0], [{}, {}, {}], clock[0])
+                def button(_frame, _evidence, label, step, attempt, region):
+                    if label == 'THORHERO': return (200, 72, 95), 'actual-thorhero-ocr'
+                    if step == 'dismiss_one_hero_message':
+                        return ((400, 330, 90), 'message-ok') if attempt >= 2 else (None, 'not-yet')
+                    return None, 'no-help-dialog'
+                (root / 'socket/consoleport-hud.txt').write_bytes(b'COHHUD 1\nseq 1\ngame 1 1\nui 0\nend\n')
+                with mock.patch.object(host.time, 'monotonic', side_effect=lambda: clock[0]), \
+                        mock.patch.object(host.time, 'time', side_effect=lambda: 1000000 + clock[0]), \
+                        mock.patch.object(host.time, 'sleep', side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)), \
+                        mock.patch.object(reopen.time, 'monotonic', side_effect=lambda: clock[0]), \
+                        mock.patch.object(reopen.time, 'sleep', side_effect=lambda seconds: None), \
+                        mock.patch.object(host, 'save_png', side_effect=save), \
+                        mock.patch.object(host, 'pointer_click', side_effect=lambda _c, x, y: clicks.append((x, y))), \
+                        mock.patch.object(host, 'pointer_move'), \
+                        mock.patch.object(character, 'read_rendered_account', return_value=(True, 'whole-account-ocr')), \
+                        mock.patch.object(character, 'read_button', side_effect=button):
+                    pause = names.index('wait_logout_timer')
+                    for _ in range(600):
+                        if script.action == names.index('open_quit_chat'): clicks.clear()
+                        tick()
+                        if script.action == pause: break
+                    self.assertEqual(script.action, pause)
+                    started = clock[0]
+                    while script.action == pause: tick()
+                    self.assertGreaterEqual(clock[0] - started, reopen.LOGOUT_TIMER_SECONDS)     # the game's 30 s timer
+                    wait = names.index('wait_hero_reentered')
+                    for _ in range(200):
+                        tick()
+                        if script.action == wait: break
+                    self.assertEqual(script.action, wait)
+                    for _ in range(5): tick()
+                    self.assertEqual(script.action, wait)                         # waits for the guest's event
+                    proof.reentries.append({'map_id': 1, 'logins_in_session': 2})
+                    tick(); self.assertGreater(script.action, wait)
+                    done = names.index('open_stuck_chat')
+                    for _ in range(40):
+                        tick()
+                        if script.action == done: break
+                    self.assertEqual(script.action, done)
+                result = script.result['relog_probe']
+                self.assertEqual(result['reentries'][0]['logins_in_session'], 2)
+                self.assertEqual([check['found'] for check in result['help_checks']], [False])
+                if other is None:
+                    self.assertEqual((result['other_hero_asked'], result['message_checks']), (False, []))
+                    self.assertEqual(clicks, [(200, 72), (757, 579)])                 # the hero, then Play
+                else:
+                    # The other hero's slot, Play, the message's OK; then the hero and Play.
+                    self.assertTrue(result['other_hero_asked'])
+                    self.assertEqual([check['found'] for check in result['message_checks']], [False, True])
+                    self.assertEqual(clicks, [(200, 112), (757, 579), (400, 330), (200, 72), (757, 579)])
+        # A hero that does not come back is a failure with a bound.
+        with tempfile.TemporaryDirectory() as temporary:
+            script, frame, proof = self.probe_script(Path(temporary))
+            script.action = [action[2] for action in script.ACTIONS].index('wait_hero_reentered')
+            self.assertTrue(script.probe_wait(frame, proof, 1, 10.0))
+            with self.assertRaisesRegex(ValueError, 'did not come back from the character list within 900 seconds'):
+                script.probe_wait(frame, proof, 2, 10.0 + reopen.REENTRY_SECONDS)
+
+    def test_the_guests_return_event_is_counted_in_order(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            proof = reopen.ReopenEvents(Path(temporary) / 'events.log', SESSION)
+            proof.active, proof.connected_generation, proof.saved_generation = True, 1, 0
+            proof.client_pid, proof.character_id = PID, 1
+            event = {'type': 'hero_reentered', 'session_id': SESSION, 'character_id': 1, 'name': character.CHARACTER,
+                     'account': 'COHLOCAL', 'map_id': 1, 'logins_in_session': 2}
+            proof.consume(event)
+            self.assertEqual(proof.reentries, [{'map_id': 1, 'logins_in_session': 2}])
+            for wrong in (dict(event), dict(event, logins_in_session=4), dict(event, logins_in_session=3, name='Somebody'),
+                          dict(event, logins_in_session=3, character_id=2)):
+                with self.assertRaisesRegex(ValueError, 'foreign or out of order'):
+                    proof.consume(wrong)
+            proof.consume(dict(event, logins_in_session=3))
+            self.assertEqual(len(proof.reentries), 2)
+            proof.consume(dict(event, session_id='0' * 32))                      # another session's: not this one's
+            self.assertEqual(len(proof.reentries), 2)
 
     def test_stock_travel_script_types_mapmove_and_waits_for_each_arrival_with_a_bound(self):
         with tempfile.TemporaryDirectory() as temporary:

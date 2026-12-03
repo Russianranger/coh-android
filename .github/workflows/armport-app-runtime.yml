@@ -90,9 +90,9 @@ on:
         required: false
         default: false
       single_player_probe:
-        description: Both sessions run with the Primalist archetype and "Unlock all content" on (0.13.85); unlock or primalist runs one of the two; heroes adds two sessions with a second hero (0.13.87); account is heroes with the launcher login, quick login and the second hero deleted in the character list (0.13.94); update makes the Primalist with the previous version's content and reopens it with this one (0.13.89)
+        description: Both sessions run with the Primalist archetype and "Unlock all content" on (0.13.85); unlock or primalist runs one of the two; heroes adds two sessions with a second hero (0.13.87); account is heroes with the launcher login, quick login and the second hero deleted in the character list (0.13.94); update makes the Primalist with the previous version's content and reopens it with this one (0.13.89); controller loads the controller layer's binds, presses its chords and has the hero go to the character list and back (0.13.99); switch is heroes with that return, asking for the other hero first
         type: choice
-        options: ['false', 'true', unlock, primalist, heroes, account, update]
+        options: ['false', 'true', unlock, primalist, heroes, account, update, controller, switch]
         required: false
         default: 'false'
       client_group_bins:
@@ -159,7 +159,9 @@ env:
   COH_SINGLE_PLAYER_PROBE: ${{ (inputs.single_player_probe == 'true' || inputs.single_player_probe == 'unlock' || inputs.single_player_probe == 'primalist' || inputs.single_player_probe == 'update') && '1' || '' }}
   COH_UPDATE_PROBE: ${{ inputs.single_player_probe == 'update' && '1' || '' }}
   COH_SINGLE_PLAYER_PROBE_PART: ${{ (inputs.single_player_probe == 'unlock' || inputs.single_player_probe == 'primalist') && inputs.single_player_probe || 'both' }}
-  COH_HEROES_PROBE: ${{ inputs.single_player_probe == 'heroes' && '1' || '' }}
+  COH_HEROES_PROBE: ${{ (inputs.single_player_probe == 'heroes' || inputs.single_player_probe == 'switch') && '1' || '' }}
+  COH_CONTROLLER_PROBE: ${{ inputs.single_player_probe == 'controller' && '1' || '' }}
+  COH_RELOG_PROBE: ${{ (inputs.single_player_probe == 'controller' || inputs.single_player_probe == 'switch') && '1' || '' }}
   COH_ACCOUNT_PROBE: ${{ inputs.single_player_probe == 'account' && '1' || '' }}
   COH_TRAP_SAMPLER: ${{ inputs.trap_sampler && '1' || '' }}
   COH_PROOT_IOCTL_FILTER: ${{ inputs.proot_ioctl_filter && '1' || '' }}

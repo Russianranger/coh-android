@@ -50,7 +50,7 @@ class UpdateProbe(unittest.TestCase):
         with environment(COH_UPDATE_PROBE='yes'), self.assertRaises(ValueError):
             host.update_probe_requested()
         workflow = (ROOT / '.github/workflows/armport-app-runtime.yml').read_text()
-        self.assertIn("options: ['false', 'true', unlock, primalist, heroes, account, update]", workflow)
+        self.assertIn("options: ['false', 'true', unlock, primalist, heroes, account, update, controller, switch]", workflow)
         self.assertIn("COH_UPDATE_PROBE: ${{ inputs.single_player_probe == 'update' && '1' || '' }}", workflow)
         line = next(line for line in workflow.splitlines() if line.startswith('  COH_SINGLE_PLAYER_PROBE:'))
         self.assertIn("inputs.single_player_probe == 'update'", line)       # a Primalist is made, with both options

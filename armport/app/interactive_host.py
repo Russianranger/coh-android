@@ -1320,6 +1320,69 @@ def require_finished_mission(report):
             "The hero's return from the finished mission was not counted")
 
 
+def require_controller_probe(report, observer):
+    """The controller layer's path into the game, with the script in the app's place (0.13.99).
+
+    Required: the guest linked the game's keybinds.txt to the bind file and asked for the state
+    file; each of the five chords (one of each kind of the app's pool, typed after "/bind_load")
+    ran its bind, which the client's log answers with one ARMPORT_INTERACT_V1 line each; and the
+    state file read while the hero was in the world is fresh and names the hero and its tray.
+    Not shown here: the Android classes (controller events, the HUD), which CI does not run.
+    """
+    if not reopen.probe_requested(reopen.CONTROLLER_PROBE_ENV):
+        return
+    record = report.get('controller_consoleport') if isinstance(report.get('controller_consoleport'), dict) else {}
+    script = (observer.get('interaction_script') or {}).get('controller_probe') or {}
+    client = record.get('client') if isinstance(record.get('client'), dict) else {}
+    state = script.get('state') if isinstance(script.get('state'), dict) else {}
+    answers = client.get('interact_found', 0) + client.get('interact_nothing', 0)
+    print('CONTROLLER_PROBE_V1 ' + json.dumps({'guest': {key: record.get(key) for key in ('binds_linked', 'hud_requested', 'error_type')},
+          'client': client, 'chords': len(script.get('chords', [])), 'state': state}, sort_keys=True)[:1500], flush=True)
+    require(record.get('binds_linked') is True and record.get('hud_requested') is True,
+            'The guest did not link the bind file or name the state file')
+    require(len(script.get('chords', [])) == len(reopen.CONTROLLER_CHORDS) and answers == len(reopen.CONTROLLER_CHORDS),
+            'The game answered %d of %d controller chords' % (answers, len(reopen.CONTROLLER_CHORDS)))
+    require(state.get('game') == [1, 1] and type(state.get('slots')) is int and state['slots'] >= 1
+            and type(state.get('age_seconds')) in (int, float) and state['age_seconds'] < 15 and state.get('trays'),
+            'The controller state file does not show the hero in the world with its tray: ' + json.dumps(state)[:200])
+
+
+def require_relog_probe(report, observer):
+    """The hero went to the game's character list and came back in the same launch (0.13.99).
+
+    Required: one return counted (the hero's logout line before its resume), two logins in the
+    proof and a saved LoginCount two above the one before the launch; the client named the hero
+    of the launch when it left the world. With another hero in the account the script asked for
+    that one first: the list must have refused it and shown its message.
+    """
+    if not reopen.probe_requested(reopen.RELOG_PROBE_ENV):
+        return
+    proof = report.get('character_reopen') if isinstance(report.get('character_reopen'), dict) else {}
+    zoning = report.get('character_zoning') if isinstance(report.get('character_zoning'), dict) else {}
+    rows = [row for row in zoning.get('reentries', []) if isinstance(row, dict)]
+    one = report.get('one_hero_per_launch') if isinstance(report.get('one_hero_per_launch'), dict) else {}
+    client = one.get('client') if isinstance(one.get('client'), dict) else {}
+    script = (observer.get('interaction_script') or {}).get('relog_probe') or {}
+    print('RELOG_PROBE_V1 ' + json.dumps({'reentries': rows[:4], 'logins_in_session': proof.get('logins_in_session'),
+          'before_login_count': proof.get('before_login_count'), 'login_count': proof.get('login_count'),
+          'client': client, 'other_hero_asked': script.get('other_hero_asked'),
+          'message_found': any(check.get('found') for check in script.get('message_checks', []))},
+          sort_keys=True)[:1500], flush=True)
+    require([row.get('counted') for row in rows] == [True] and rows[0].get('logins_in_session') == 2,
+            "The hero's return from the character list was not counted once: " + json.dumps(rows[:3])[:200])
+    require(proof.get('logins_in_session') == 2 and type(proof.get('before_login_count')) is int
+            and proof.get('login_count') == proof['before_login_count'] + 2,
+            'The saved login count is not two above the one before the launch')
+    require(client.get('switch_on', 0) >= 1 and client.get('hero_remembered', 0) >= 1,
+            'The client did not name the hero of this launch when it left the world')
+    if script.get('other_hero_asked'):
+        require(client.get('other_hero_refused', 0) >= 1
+                and any(check.get('found') for check in script.get('message_checks', [])),
+                'The character list did not refuse the other hero with its message')
+    else:
+        require(client.get('other_hero_refused', 0) == 0, 'The character list refused a hero nobody asked for')
+
+
 NETLINK_DESCRIPTOR_FLOOR = 960      # SOCKET_FD_FLOOR in PRoot patch 0007 (socket_fd_filter.h)
 
 
@@ -1960,6 +2023,8 @@ def run_session(command, work, evidence, proot, session, runtime_manifest, clien
                 require_early_zone_decision(report)
                 require_mission_navigation(report)
                 require_finished_mission(report)
+                require_controller_probe(report, observer)
+                require_relog_probe(report, observer)
             else:
                 armport_validate_observer(observer, report, PrimalistCharacterInteraction
                                           if primalist_creation_requested() else None)
@@ -2169,6 +2234,9 @@ def main():
         if single_player_probe_requested():
             for option in single_player_probe_options():
                 command.insert(command.index('/usr/bin/python3'), option)
+        if reopen.probe_requested(reopen.CONTROLLER_PROBE_ENV):
+            # As the app's "ConsolePort-style controller" option: the client writes its state file.
+            command.insert(command.index('/usr/bin/python3'), 'COH_CONSOLEPORT=1')
         if shared_server_requested():
             command.insert(command.index('/usr/bin/python3'), 'COH_SHARED_SERVER_DATA=1')
         if serverdata_probe_requested():
@@ -2234,6 +2302,9 @@ def main():
                 # The driver's checks follow one name: the new hero's while it is made.
                 character.CHARACTER = SECOND_HERO if made else first_hero
                 SecondHeroInteraction.FIRST_HERO = first_hero
+                # 0.13.99, with the relog probe: back at the character list the script asks for the
+                # other hero first (the second slot), which the list must refuse.
+                reopen.ReopenInteraction.OTHER_HERO_SLOT = None if made else SECOND_SLOT
                 try:
                     probe_report = run_session(probe_command, args.work, args.evidence / label, args.proot,
                                                session, runtime_manifest, client_manifest, deadline,
@@ -2242,6 +2313,7 @@ def main():
                                                if account and not made else None)
                 finally:
                     character.CHARACTER = first_hero
+                    reopen.ReopenInteraction.OTHER_HERO_SLOT = None
                 if account and not made:
                     summary[label] = account_probe_validate(probe_report, label=label)
                 else:

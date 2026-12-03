@@ -544,6 +544,13 @@ MISSION_START_LIMIT = 96       # per session
 # server, as on the Thor, an arrival is seen within seconds. The time a zone the game asked for
 # is still starting does not count (its start has its own limit).
 MISSION_RETURN_SECONDS = 300
+# 0.13.99 (owner, 2026-12-03: "if i switch heroes mid session by using the in game log out to
+# character screen, will there be any issues?"). The session follows one hero. That hero may
+# go to the game's character list and come back (each time is one more login; the save check
+# expects the saved LoginCount to have risen by as many). Another hero is refused by the list
+# itself (client patch 0141, ARMPORT_ONE_HERO=1). More returns than this are not followed.
+MAX_LOGINS = 64
+REENTRY_LOGOUT_SECONDS = 150
 MISSION_REPORT_ROWS = 16
 # 0.13.95, test option: a supergroup's base. The DbServer asks for it like a mission map
 # (mapxfer.c startInstancedMap): a non-static container named "Base(supergroupid=N,userid=0)" with
@@ -735,6 +742,19 @@ def stock_logout(logs, map_id, minimum_ms, now_ms):
         for message, record in entity_records(logs, map_id, minimum_ms=minimum_ms, now_ms=now_ms)
         if re.fullmatch('^' + character.entity_name_prefix() + r' -?\d+ \[Disconnect:Logout timer expired\] [^\r\n]+$', message)]
     return max(rows, key=lambda r: (r['utc_ms'], r['line_ordinal'])) if rows else None
+
+
+def stock_disconnects(logs, map_id, minimum_ms, now_ms, logout_only=False):
+    """Times (UTC ms) of this character's disconnect lines in one map's stock entity log.
+
+    Every departure writes one: "NetLink was closed" for a trip to another map and for a lost
+    connection, "Logout timer expired" (and then "NetLink was closed") for the game's own logout.
+    Thor 0.13.98, export 20261203-060353: both kinds, on a zone's route and on a mission's.
+    """
+    reason = 'Logout timer expired' if logout_only else r'[^\]\r\n]{1,80}'
+    pattern = re.compile('^' + character.entity_name_prefix() + r' -?\d+ \[Disconnect:' + reason + r'\](?: [^\r\n]*)?$')
+    return [record['utc_ms'] for message, record in entity_records(logs, map_id, minimum_ms=minimum_ms, now_ms=now_ms)
+            if pattern.fullmatch(message)]
 
 
 def terminal_position(logs, map_id, delivery, minimum_ms, now_ms):
@@ -2684,6 +2704,11 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
             # The zone to return to is being started (its own start has its own time limit).
             pending['waiting_since'] = now
             pending['row']['zone_was_starting'] = True
+        elif self.hero_at_the_character_list(map_id):
+            # The hero logged out inside the mission ("Quit to character select") and is at the
+            # game's character list: there is no arrival to wait for until the player enters again.
+            pending['waiting_since'] = now
+            pending['row']['hero_at_the_character_list'] = True
         require(now - pending['waiting_since'] <= MISSION_RETURN_SECONDS,
                 "The mission was over and its server left, but the hero's arrival back in a zone was not seen "
                 'within %d s; export the report' % MISSION_RETURN_SECONDS)
@@ -3995,6 +4020,8 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
             if record is not None:
                 arrivals.append(record)
         if not arrivals:
+            # No trip: the hero may be back from the game's character list on the zone it left.
+            self._poll_reentry(logs, now_ms)
             return None
         record = max(arrivals, key=lambda r: (r['utc_ms'], r['line_ordinal']))
         self.stock_last_arrival_ms = record['utc_ms']
@@ -4006,9 +4033,110 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                                                'line_sha256': record['line_sha256']})
         return record
 
+    def _poll_reentry(self, logs, now_ms, settle=False):
+        """The session's hero came back from the game's character list ("Quit to character select").
+
+        The game puts the hero back on the map it left, so its resume line appears once more on
+        the server of the zone it is already in, later than the last arrival there. (A resume on
+        another zone is a trip's arrival, read by the caller.) A server that prints the line on
+        its console is read there; the stock entity log tells of a server that does not, never
+        of one that does: the log repeats the console's line a minute later with another time.
+
+        It is a login only if the hero had left: its disconnect line stands in the stock entity
+        log between the last arrival and this resume. That log is up to a minute late, so the
+        resume waits for it (REENTRY_LOGOUT_SECONDS, or until the save check settles it); a
+        resume without one is recorded and not counted. The caller looks for a trip first: a
+        trip away and back also leaves a disconnect and a resume here, but a resume on the other
+        zone too. Entity log lines of two servers do not arrive in order, so for a server read
+        from that log only the game's own logout counts.
+        """
+        map_id = self.active_map_id
+        owned = self.maps.get(map_id)
+        if owned is None or owned.get('ready') is not True or getattr(self, 'stock_last_arrival_ms', None) is None:
+            return None
+        floor = self.stock_last_arrival_ms + 1
+        try:
+            output, launch = owned['process'].output, owned['launch_utc_ms'] - 999
+            printed = console_ready(output, map_id, launch, now_ms) is not None
+            if printed:
+                record = console_ready(output, map_id, floor, now_ms)
+            else:
+                record = stock_ready(logs, map_id, floor, now_ms) if supported(map_id) else None
+            left = None if record is None or not supported(map_id) else [value for value in stock_disconnects(
+                logs, map_id, self.stock_last_arrival_ms // 1000 * 1000, now_ms, logout_only=not printed)
+                if value <= record['utc_ms'] + 999]
+        except base.Cancelled:
+            raise
+        except (base.DiagnosticError, OSError, KeyError, AttributeError, TypeError, ValueError):
+            return None
+        if record is None:
+            return None
+        seen = getattr(self, 'reentry_seen', None)
+        if seen is None or seen[0] != record['utc_ms']:
+            seen = self.reentry_seen = (record['utc_ms'], time.monotonic())
+        if not left and not settle and time.monotonic() - seen[1] < REENTRY_LOGOUT_SECONDS:
+            return None
+        self.stock_last_arrival_ms, self.reentry_seen = record['utc_ms'], None
+        rows = self.zoning_report.setdefault('reentries', [])
+        row = {'map_id': map_id, 'resume_utc_ms': record['utc_ms'], 'log_route': record['log_route'],
+               'observed_utc_ms': now_ms, 'counted': bool(left)}
+        rows.append(row)
+        del rows[:-16]
+        if not left:
+            row['reason'] = 'no_disconnect_line_before_this_resume'
+            return None
+        logins = self.creation_report.get('logins_in_session', 1) + 1
+        require(type(logins) is int and logins <= MAX_LOGINS,
+                'The hero came back from the character list more often than a session follows (%d times); '
+                'use Save character / log out, then Play' % MAX_LOGINS)
+        self.creation_report['logins_in_session'] = logins
+        owned['last_occupied'] = time.monotonic()
+        row.update(logins_in_session=logins, left_utc_ms=max(left))
+        self.ctx.event('hero_reentered', format=1, session_id=self.owner.args.session_id,
+                       character_id=self.CHARACTER_ID, name=character.CHARACTER, account=character.ACCOUNT,
+                       map_id=map_id, logins_in_session=logins)
+        return record
+
+    def settle_reentry(self):
+        """Before the save check: a return from the character list still waiting for its logout line is decided now."""
+        if getattr(self, 'stock', {}).get('enabled') and self.creation_report.get('connected_on_atlas'):
+            self._poll_reentry(self.current_logs(), int(time.time() * 1000), settle=True)
+
+    def validate_saved_rows(self, rows, inventory):
+        self.settle_reentry()
+        return super().validate_saved_rows(rows, inventory)
+
+    def hero_at_the_character_list(self, map_id):
+        """Whether the hero left this map by the game's own logout and no arrival has been seen since.
+
+        Read from the stock entity log (it reaches the guest up to a minute late), at most once in
+        five seconds.
+        """
+        now = time.monotonic()
+        cached = getattr(self, '_at_list_check', None)
+        if cached is not None and cached[0] == map_id and now < cached[1]:
+            return cached[2]
+        result = False
+        try:
+            floor = getattr(self, 'stock_last_arrival_ms', None)
+            floor = getattr(self, 'ready_floor_ms', 0) if floor is None else floor
+            result = stock_logout(self.current_logs(), map_id, floor, int(time.time() * 1000)) is not None
+        except base.Cancelled:
+            raise
+        except (base.DiagnosticError, OSError, ValueError, KeyError, TypeError, AttributeError):
+            result = False
+        self._at_list_check = (map_id, now + 5, result)
+        return result
+
     def _stock_arrival(self, target, sample):
         now, now_ms = time.monotonic(), int(time.time() * 1000)
         origin = self.active_map_id
+        # No resume line of the new zone that is as old as this arrival is a later return from the
+        # character list (_poll_reentry); an arrival read without its line counts from now.
+        resume = sample.get('resume_utc_ms') if isinstance(sample, dict) else None
+        self.stock_last_arrival_ms = max(getattr(self, 'stock_last_arrival_ms', None) or 0,
+                                         resume if type(resume) is int else now_ms)
+        self.reentry_seen = None
         self.maps[origin]['last_occupied'] = now
         self._activate(target)
         self.maps[target]['last_occupied'] = now
@@ -4175,6 +4303,7 @@ class LocalCharacterZoningCreationServer(LocalCharacterZoningServer):
         return character.LocalCharacterServer.verify_current_identity(self, identity, inventory)
 
     def validate_saved_rows(self, rows, inventory):
+        self.settle_reentry()
         return character.LocalCharacterServer.validate_saved_rows(self, rows, inventory)
 
     def remember_reward_connection(self):
@@ -4273,5 +4402,6 @@ def save_verified(proof, session):
                 'stable_ground_verified', 'committed_safe_position_verified')
     if not all(proof.get(k) is proof['recovery_requested'] for k in recovery):
         return False
-    before, after = proof.get('before_login_count'), proof.get('login_count')
-    return type(before) is int and 0 < before < 2**31 - 1 and type(after) is int and after == before + 1
+    before, after, logins = proof.get('before_login_count'), proof.get('login_count'), proof.get('logins_in_session', 1)
+    return (type(before) is int and 0 < before < 2**31 - 1 and type(logins) is int and 1 <= logins <= MAX_LOGINS
+            and type(after) is int and after == before + logins)

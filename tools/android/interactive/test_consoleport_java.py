@@ -600,6 +600,7 @@ public final class CpDesktopTest {
         if(only.isEmpty()||only.equals("hudstate"))hudState();
         if(only.isEmpty()||only.equals("svg"))svg();
         if(only.isEmpty()||only.equals("hud"))hud();
+        if(only.equals("bindtext"))System.out.print(CpBindFile.generate(CpScheme.defaults()).text());
     }
 }'''
 
@@ -650,6 +651,14 @@ class ConsolePortJava(unittest.TestCase):
     def test_hud_state_file_parse(self): self.run_case('hudstate')
     def test_icon_paths_and_arcs(self): self.run_case('svg')
     def test_hud_draws_every_state(self): self.run_case('hud')
+
+    def test_the_default_bind_file_is_the_one_ci_loads_into_the_game(self):
+        # CI's controller probe (armport/app/interactive_host.py) plays the app's part with this file:
+        # it must be what the app writes for the default scheme.
+        result = subprocess.run(['java', '-cp', str(self.classes), PACKAGE + '.CpDesktopTest', 'bindtext'],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, (ROOT / 'armport/app/consoleport-default-keybinds.txt').read_text())
 
 
 class ConsolePortMockup(unittest.TestCase):

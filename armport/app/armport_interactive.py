@@ -463,6 +463,18 @@ def client_login_lines(log, tail=b''):
     return {name: max(head.count(line), tail.count(line)) for name, line in LOGIN_LINES.items()}
 
 
+# 0.13.99: what the client printed for the controller layer (patch 0139) and for the one hero of a
+# launch (patch 0141), counted in the part of its log that is kept (the last 4 MB).
+CONTROLLER_LINES = {'interact_found': b'ARMPORT_INTERACT_V1 found=1', 'interact_nothing': b'ARMPORT_INTERACT_V1 found=0'}
+ONE_HERO_LINES = {'switch_on': b'ArmPort heroes: one hero per launch on',
+                  'hero_remembered': b'ArmPort heroes: this launch plays one hero from here on',
+                  'other_hero_refused': b'ArmPort heroes: another hero was refused'}
+
+
+def client_line_counts(captured, lines):
+    return {name: captured.count(line) for name, line in lines.items()}
+
+
 def client_skips_server_folders():
     value = os.environ.get('COH_CLIENT_SKIP_SERVER_FOLDERS', '')
     require(value in ('', '0', '1'), 'COH_CLIENT_SKIP_SERVER_FOLDERS must be empty, 0 or 1')
@@ -714,6 +726,9 @@ class ArmPortClient:
         self.armport_fps_cap_file = self.armport_work / FPS_CAP_FILE
         self.armport_fps_cap_file.unlink(missing_ok=True)
         environment['ARMPORT_FPS_CAP_FILE'] = FPS_CAP_FILE
+        # 0.13.99, client patch 0141: after a hero has been in the world, the game's character list
+        # lets only that hero enter again in this launch (the session follows one hero).
+        environment['ARMPORT_ONE_HERO'] = '1'
         environment = self.controller_environment(environment)
         environment = self.armport_gpu_environment(environment, label)
         environment = self.armport_gameplay_fps(environment)
@@ -935,6 +950,12 @@ class ArmPortClient:
                 login = self.ctx.report.get('client_login')
                 if isinstance(login, dict):
                     login['client'] = client_login_lines(log, captured)
+                controller = self.ctx.report.get('controller_consoleport')
+                if isinstance(controller, dict):
+                    controller['client'] = client_line_counts(captured, CONTROLLER_LINES)
+                self.ctx.report['one_hero_per_launch'] = {
+                    'format': 1, 'policy': 'the_character_list_refuses_another_hero_after_one_was_in_the_world_v1',
+                    'client': client_line_counts(captured, ONE_HERO_LINES)}
         cache = self.ctx.report.get('wineserver_path_cache')
         if isinstance(cache, dict) and cache.get('installed') is True:
             try:

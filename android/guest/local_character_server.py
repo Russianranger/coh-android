@@ -4463,8 +4463,11 @@ class LocalCharacterServer(login.LocalLoginServer):
         return dict(unentered, removed=True, character_id_high_water_after=0)
 
     def validate_saved_rows(self, rows, inventory):
+        # logins_in_session (0.13.99): one, and one more for each time the hero came back from the
+        # game's character list (character_zoning._poll_reentry).
         return validate_character_rows(rows, self.baseline, inventory,
-                                       self.schema['expected_attributes'], self.auth_id)
+                                       self.schema['expected_attributes'], self.auth_id,
+                                       expected_login_count=self.creation_report.get('logins_in_session', 1))
 
     def connection_metadata(self):
         return {}
@@ -5279,7 +5282,8 @@ class LocalCharacterReopenServer(LocalCharacterServer):
         before = self.baseline_snapshot
         after = validate_character_rows(rows, self.baseline, inventory,
             self.schema['expected_attributes'], self.auth_id,
-            existing_identity=before['identity'], expected_login_count=before['login_count'] + 1)
+            existing_identity=before['identity'],
+            expected_login_count=before['login_count'] + self.creation_report.get('logins_in_session', 1))
         if after is None:
             return None
         location = self.observe_saved_location()
@@ -5714,6 +5718,7 @@ class LocalCharacterReopenServer(LocalCharacterServer):
         result = {'preserved_existing_identity': True, 'powers_preserved': True, 'costume_preserved': True,
             'selected_rows_preserved': True, 'login_count': snapshot['login_count'],
             'before_login_count': self.baseline_snapshot['login_count'],
+            'logins_in_session': self.creation_report.get('logins_in_session', 1),
             'evidence_scope': 'existing_committed_character_native_ready_then_requested_logout_and_preserved_committed_rows'}
         credit = getattr(self, 'native_reward_credit', None)
         if credit is not None:
