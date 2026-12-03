@@ -833,7 +833,10 @@ class ConsolePortWiring(unittest.TestCase):
         self.assertIn('System.currentTimeMillis()-modified>STALE_MS', controller)
         self.assertIn('boolean inGame=game.gameKnown?game.inGame:world;', controller)
         self.assertIn('input.setMenus(enabled&&!inGame);', controller)
-        self.assertIn('String key=session+"/"+(game.gameKnown?game.heroId:0);', controller)
+        # The last hero named counts, so a stale state file during a zone load does not load the binds again.
+        self.assertIn('String key=session+"/"+heroId;', controller)
+        self.assertIn('if(next.gameKnown&&next.heroId>0)heroId=next.heroId;', controller)
+        self.assertIn('seenSession=session;game=CpHudState.EMPTY;shownBytes=null;heroId=0;', controller)
         state = cp_source('CpHudState').read_text()
         self.assertIn('FLAG_ACTIVE=1,FLAG_AUTO=2,FLAG_LOW_ENDURANCE=4', state)
         self.assertIn('flags |= 1;', hud)

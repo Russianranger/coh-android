@@ -1218,54 +1218,78 @@ class MissionMapTests(unittest.TestCase):
             # The resume is there but the entity log (up to a minute late) has no logout yet: it waits.
             self.assertIsNone(value._poll_stock_logs(now=100.0))
             self.assertNotIn('logins_in_session', value.creation_report)
-            self.assertEqual(value.stock_last_arrival_ms, 1795495700000)
+            self.assertEqual(value.stock_last_arrival_ms, 1795495900123)        # the line is not found twice
+            self.assertEqual(len(value.resumes_pending), 1)
             self.assertEqual(left.call_args.args[1:], (5, 1795495700000, now))
-            self.assertEqual(left.call_args.kwargs, {'logout_only': False})      # a server that prints the line
-            # A disconnect line later than the resume is not this departure.
+            self.assertEqual(left.call_args.kwargs, {'logout_only': True})       # the game's own logout only
+            # A logout line later than the resume is not this departure.
             left.return_value = [1795495902000]
             self.assertIsNone(value._poll_stock_logs(now=200.0))
             self.assertNotIn('logins_in_session', value.creation_report)
             left.return_value = [1795495860000]
             self.assertIsNone(value._poll_stock_logs(now=300.0))
         self.assertEqual(value.creation_report['logins_in_session'], 2)
-        self.assertEqual(value.stock_last_arrival_ms, 1795495900123)
+        self.assertEqual(value.resumes_pending, [])
         self.assertEqual(value.zoning_report['reentries'], [{'map_id': 5, 'resume_utc_ms': 1795495900123,
             'log_route': 'owned_zone_server_console', 'observed_utc_ms': now, 'counted': True,
             'logins_in_session': 2, 'left_utc_ms': 1795495860000}])
         value.ctx.event.assert_called_with('hero_reentered', format=1, session_id=SESSION, character_id=1,
             name=zoning.character.CHARACTER, account='COHLOCAL', map_id=5, logins_in_session=2)
         self.assertEqual((value.stock['arrivals'], value.active_map_id, value.epoch), (0, 5, 0))     # no trip
-        # The same line is not counted twice; the next return is the third login.
-        with patch.object(zoning, 'stock_disconnects', return_value=[1795495860000, 1795495950000]), \
+        # The same line is not counted twice; the next return is the third login, and its window
+        # starts at the last resume (the earlier logout is before it).
+        with patch.object(zoning, 'stock_disconnects', return_value=[1795495950000]) as left, \
                 patch.object(zoning, 'stock_transfers_begun', return_value=[]), \
                 patch.object(zoning.time, 'time', return_value=now / 1000):
             value._poll_stock_logs(now=400.0)
             self.assertEqual(value.creation_report['logins_in_session'], 2)
+            left.assert_not_called()
             value.resume(1795495990000)
             value._poll_stock_logs(now=500.0)
+            self.assertEqual(left.call_args.args[1:], (5, 1795495900000, now))
         self.assertEqual(value.creation_report['logins_in_session'], 3)
 
-    def test_a_trip_away_and_back_is_not_a_return_from_the_character_list(self):
-        # Both resumes are unread when the session looks: the trip is read first, so the resume on
-        # the zone the hero "is in" is the arrival back and no login.
+    def test_a_trip_is_not_a_login_and_a_return_onto_another_map_is(self):
         value = self.reentry_instance()
         now = 1795496000000
-        value.resume(1795495900000, 101)
-        value.resume(1795495950000, 5)
         value._stock_arrival = Mock(side_effect=lambda target, sample: setattr(value, 'active_map_id', target))
-        with patch.object(zoning, 'stock_disconnects', return_value=[1795495890000]) as left, \
+        with patch.object(zoning, 'stock_disconnects', return_value=[]) as left, \
                 patch.object(zoning, 'stock_transfers_begun', return_value=[]), \
-                patch.object(zoning, 'supported', return_value=True), \
-                patch.object(zoning.time, 'time', return_value=now / 1000):
+                patch.object(zoning.time, 'time', return_value=now / 1000), \
+                patch.object(zoning.time, 'monotonic', return_value=1000.0):
+            # A trip away and back, both resumes unread: read as two arrivals, the zone left is asked
+            # for a logout line each time, and there is none ("NetLink was closed" is not one).
+            value.resume(1795495900000, 101)
+            value.resume(1795495950000, 5)
             self.assertEqual(value._poll_stock_logs(now=1.0)['map_id'], 101)
-            left.assert_not_called()
+            self.assertEqual(left.call_args.args[1:], (5, 1795495700000, now))
             value.stock_log_next = 0
             self.assertEqual(value._poll_stock_logs(now=2.0)['map_id'], 5)
-            left.assert_not_called()
+            self.assertEqual(left.call_args.args[1:], (101, 1795495900000, now))
+            self.assertEqual([item['arrival'] for item in value.resumes_pending], [True, True])
+        with patch.object(zoning, 'stock_disconnects', return_value=[]), \
+                patch.object(zoning, 'stock_transfers_begun', return_value=[]), \
+                patch.object(zoning.time, 'time', return_value=now / 1000), \
+                patch.object(zoning.time, 'monotonic', return_value=1000.0 + zoning.REENTRY_LOGOUT_SECONDS):
+            value.stock_log_next = 0
+            value._poll_stock_logs(now=3.0)
+        self.assertEqual(value.resumes_pending, [])
+        self.assertNotIn('reentries', value.zoning_report)                       # ordinary trips leave no record
         self.assertNotIn('logins_in_session', value.creation_report)
         self.assertEqual([call.args[0] for call in value._stock_arrival.call_args_list], [101, 5])
+        # The hero logged out inside a mission that ended meanwhile: the game puts it on its zone, which
+        # reads like an arrival; the logout line of the map it left makes it a login.
+        value.resume(1795495980000, 101)
+        with patch.object(zoning, 'stock_disconnects', return_value=[1795495970000]) as left, \
+                patch.object(zoning, 'stock_transfers_begun', return_value=[]), \
+                patch.object(zoning.time, 'time', return_value=now / 1000):
+            value.stock_log_next = 0
+            self.assertEqual(value._poll_stock_logs(now=4.0)['map_id'], 101)
+        self.assertEqual(value.creation_report['logins_in_session'], 2)
+        self.assertEqual(value.zoning_report['reentries'][0]['left_map_id'], 5)
+        self.assertEqual(value.zoning_report['reentries'][0]['map_id'], 101)
 
-    def test_a_resume_without_a_departure_is_recorded_and_not_counted(self):
+    def test_a_resume_without_a_logout_is_recorded_and_not_counted(self):
         value = self.reentry_instance()
         now = 1795496000000
         value.resume(1795495900000)
@@ -1274,7 +1298,7 @@ class MissionMapTests(unittest.TestCase):
                 patch.object(zoning.time, 'time', return_value=now / 1000), \
                 patch.object(zoning.time, 'monotonic', return_value=1000.0):
             value._poll_stock_logs(now=1.0)
-            self.assertEqual(value.reentry_seen, (1795495900000, 1000.0))
+            self.assertEqual(value.resumes_pending[0]['seen'], 1000.0)
             with patch.object(zoning.time, 'monotonic', return_value=1000.0 + zoning.REENTRY_LOGOUT_SECONDS - 1):
                 value.stock_log_next = 0
                 value._poll_stock_logs(now=2.0)
@@ -1284,7 +1308,7 @@ class MissionMapTests(unittest.TestCase):
                 value._poll_stock_logs(now=3.0)
         self.assertEqual(value.zoning_report['reentries'], [{'map_id': 5, 'resume_utc_ms': 1795495900000,
             'log_route': 'owned_zone_server_console', 'observed_utc_ms': now, 'counted': False,
-            'reason': 'no_disconnect_line_before_this_resume'}])
+            'reason': 'no_logout_line_before_this_resume'}])
         self.assertNotIn('logins_in_session', value.creation_report)
         self.assertEqual(value.stock_last_arrival_ms, 1795495900000)
         value.ctx.event.assert_not_called()
@@ -1300,32 +1324,38 @@ class MissionMapTests(unittest.TestCase):
                 patch.object(zoning.time, 'time', return_value=now / 1000):
             value.validate_saved_rows({'ents': []}, [])
         self.assertEqual(seen, {'logins': 2})
+        # Without the line at the save check the resume is settled as no login.
+        other = self.reentry_instance()
+        other.resume(1795495900000)
+        with patch.object(zoning, 'stock_disconnects', return_value=[]), \
+                patch.object(zoning.character.LocalCharacterReopenServer, 'validate_saved_rows', Mock(), create=False), \
+                patch.object(zoning.time, 'time', return_value=now / 1000):
+            other.validate_saved_rows({'ents': []}, [])
+        self.assertEqual((other.resumes_pending, other.zoning_report['reentries'][0]['counted']), ([], False))
         # The expected saved LoginCount: the count before the launch, one login, and one for each return.
         source = (ROOT / 'android/guest/local_character_server.py').read_text()
         self.assertIn("expected_login_count=before['login_count'] + self.creation_report.get('logins_in_session', 1))", source)
         self.assertIn("expected_login_count=self.creation_report.get('logins_in_session', 1))", source)
         self.assertIn("'logins_in_session': self.creation_report.get('logins_in_session', 1),", source)
-        proof = {'before_login_count': 7, 'login_count': 9, 'logins_in_session': 2}
         text = (ROOT / 'android/guest/character_zoning.py').read_text()
         self.assertIn("and type(after) is int and after == before + logins)", text)
         self.assertEqual(zoning.MAX_LOGINS, 64)
+        value.creation_report['logins_in_session'] = zoning.MAX_LOGINS
+        value.resume(1795495990000)
         with self.assertRaisesRegex(zoning.base.DiagnosticError, 'more often than a session follows'):
-            value.creation_report['logins_in_session'] = zoning.MAX_LOGINS
-            value.resume(1795495990000)
             with patch.object(zoning, 'stock_disconnects', return_value=[1795495980000]), \
                     patch.object(zoning.time, 'time', return_value=now / 1000):
-                value._poll_reentry([], now, settle=True)
-        self.assertEqual(proof['login_count'], proof['before_login_count'] + proof['logins_in_session'])
+                value.settle_reentry()
 
-    def test_a_server_read_from_the_entity_log_counts_only_the_games_own_logout(self):
+    def test_a_server_read_from_the_entity_log_is_followed_the_same_way(self):
         value = self.reentry_instance(console=False)
         now = 1795496000000
-        record = {'utc_ms': 1795495900000, 'line_ordinal': 3, 'log_route': 'embedded_dbserver_logserver'}
+        record = {'utc_ms': 1795495900000, 'line_ordinal': 3, 'log_route': 'embedded_dbserver_logserver', 'map_id': 5}
         with patch.object(zoning, 'stock_ready', return_value=record) as ready, \
-                patch.object(zoning, 'supported', return_value=True), \
                 patch.object(zoning, 'stock_disconnects', return_value=[1795495880000]) as left, \
                 patch.object(zoning.time, 'time', return_value=now / 1000):
             self.assertEqual(value._poll_reentry([], now), record)
+            value._settle_resumes([], now)
         self.assertEqual(ready.call_args.args[1:], (5, 1795495700001, now))
         self.assertEqual(left.call_args.kwargs, {'logout_only': True})
         self.assertEqual(value.creation_report['logins_in_session'], 2)
@@ -1355,10 +1385,9 @@ class MissionMapTests(unittest.TestCase):
         value.mark_startup_timing = Mock()
         value._activate = lambda target: setattr(value, 'active_map_id', target)
         value.stock_last_arrival_ms = 5
-        value.reentry_seen = (1, 1.0)
         with patch.object(zoning.time, 'time', return_value=1795496000.0):
             value._stock_arrival(8, {'source': 'stock_occupied_probe', 'map_id': 8})
-        self.assertEqual((value.stock_last_arrival_ms, value.reentry_seen), (1795496000000, None))
+        self.assertEqual(value.stock_last_arrival_ms, 1795496000000)
         with patch.object(zoning.time, 'time', return_value=1795496100.0):
             value._stock_arrival(7, {'source': 'zone_console', 'map_id': 7, 'resume_utc_ms': 1795496050000})
         self.assertEqual(value.stock_last_arrival_ms, 1795496050000)

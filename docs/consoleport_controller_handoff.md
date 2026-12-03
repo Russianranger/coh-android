@@ -8,6 +8,50 @@ For the agent integrating it. Written 2026-12-03 against `x86/perf-round3` at `7
 
 ---
 
+## 0. Integration (0.13.99, 2026-12-03)
+
+The layer is installed (`4b96ffe2d` as staged, `71bb68aa8` and `ca80d2e17` the review). The staged
+copies and `install.py` are gone from `integrations/consoleport/`; the mockup stays. Sections 1 to 14
+below are the handoff as written, for the design and its reasons. Where they differ from the code,
+this section is right.
+
+**Changed in review**
+
+| Finding | Change |
+|---|---|
+| At the login screen, the character list, the creator and the level-up screen nothing takes a bind, and A clicked only for 4 s after the right stick moved. | `CpInput.setMenus`: there A is a left click, B Escape, X Enter, Y and L3 the text dialog, the D-pad the arrow keys; no sets, no rings. The HUD shows one line. The game says which it is (0140's new line `game 0|1 <hero id>`); without the state file the guest's "connected" decides. |
+| `/bind_load` was typed once per session, but the game keeps binds with the hero. | Typed once for each hero id that enters the world in the session (`CpController.refresh`). |
+| A chord stays down 80 ms; a click or key inside that time met its modifier (a Ctrl-click in the tray makes a power the automatic one). | Every native output releases the chord first (`nativeAction`, `holdNative`). |
+| The game's default profile binds Left Ctrl alone to `+alt2tray` (`upstream/i24/data/menu/defaultkey/defaultkeybindings.kb`): every Ctrl chord flashed the third tray, and holding jump showed it. | The bind file ends with `LCTRL "nop"` (`CpBindFile.FIXED`), 73 lines. |
+| 0139 took the nearest clickable entity: the player's own pet for anyone with pets, often a passer-by in a zone. | Own pets are left out (`entIsMyPet`); a contact or other persistent NPC (`contactOrPnpc`), mission item, base detail or door entity is preferred to the rest. |
+| A state file left by an earlier client was read as the current state. | 0140 writes the file again every 5 s when nothing changed; the app ignores a file older than 15 s (`STALE_MS`); the guest removes the file at every launch. |
+| The state was read only while the HUD was drawn, and compared by the file's counter (each client restarts it). | Read whenever the game is in front and the mode is on; compared by content. |
+| The glow of the held set's small icon was drawn with an unscaled radius. | `(r+7)*s`. |
+| Five tests in `armport/tests` pinned a patch's place from the end of the series and failed with 0139 and 0140 after them; `test_client_commands_java` still expected 0.13.95. | They name the place from the start. |
+
+**Added**
+
+- The keyboard (owner, 2026-12-03: "make sure there is a function to bring up the keyboard in one of
+  the radial menus"): `native:ChatEntry`, the top slice of the Windows ring and LT + L3. It opens a
+  dialog with the Android keyboard; with a hero in the world it types Enter, the line, Enter (a chat
+  line or slash command, up to 64 characters), or, unticked, types into the game field that was
+  selected. Outside the world it is the text dialog. It is also an action of the ordinary controller
+  profile. `native:TextEntry` stays as "Keyboard: type into the selected field".
+- CI, `single_player_probe=controller`: the script writes the app's default bind file
+  (`armport/app/consoleport-default-keybinds.txt`, tied to `CpBindFile` by a test) into the shared
+  folder, types `/bind_load`, presses one chord of each kind of the pool, and reads the state file.
+
+**Still as the handoff says**
+
+- Doors that are world geometry need the cursor. Sending the hero's own position to the server would
+  let it pick any door within 90 ft (`MAX_DOOR_BEACON_DIST`), so 0139 was not extended.
+- Inspirations ring: small inspirations by name. Travel ring: example powers.
+- The 72-chord limit; chords type into an open chat line.
+- CI does not run the Android classes: controller events, the HUD's drawing on a device and the
+  bindings editor are untested there.
+
+---
+
 ## 1. Status at a glance
 
 | Part | Where (staged) | Installed to | State |

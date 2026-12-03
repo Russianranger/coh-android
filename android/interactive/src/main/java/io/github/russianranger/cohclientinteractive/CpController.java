@@ -52,6 +52,8 @@ final class CpController {
     private long nextLoadAttempt;
     private byte[] shownBytes;
     private CpHudState game=CpHudState.EMPTY;
+    /** The last hero the game named in this session (0: none yet). It stays while the state file is stale. */
+    private int heroId;
     private final Runnable poll=new Runnable(){@Override public void run(){
         if(!polling)return;
         final File file=new File(socketDir,CpHudState.FILE_NAME);
@@ -105,7 +107,7 @@ final class CpController {
      * is connected (used until the game's own state file says where the hero is).
      */
     void refresh(String session,boolean commandReady,boolean inFront,boolean world){
-        if(!session.equals(seenSession)){seenSession=session;game=CpHudState.EMPTY;shownBytes=null;}   // another client: nothing is known yet
+        if(!session.equals(seenSession)){seenSession=session;game=CpHudState.EMPTY;shownBytes=null;heroId=0;}   // another client: nothing is known yet
         boolean live=enabled&&inFront&&!dialogOpen&&!session.isEmpty();
         boolean show=live&&input.scheme().hud;
         if(show!=(hud.getVisibility()==View.VISIBLE))hud.setVisibility(show?View.VISIBLE:View.GONE);
@@ -116,7 +118,9 @@ final class CpController {
         input.setMenus(enabled&&!inGame);
         if(!enabled||session.isEmpty()||!commandReady||!inGame)return;
         // Once for each hero that enters the world in this session (the game keeps binds with the hero).
-        String key=session+"/"+(game.gameKnown?game.heroId:0);
+        // The last hero named counts: while a zone loads the client writes no state for longer than
+        // STALE_MS, and that pause must not read as another hero and type /bind_load again.
+        String key=session+"/"+heroId;
         if(key.equals(loadedFor)&&!bindsDirty)return;
         long now=SystemClock.uptimeMillis();
         if(now<nextLoadAttempt)return;
@@ -156,6 +160,7 @@ final class CpController {
         // Compared by content, not by the file's counter: each client starts counting again.
         if(next==game&&shownBytes!=null)return;
         shownBytes=data;game=next;hud.setState(next);input.setDialogOpen(next.dialog);
+        if(next.gameKnown&&next.heroId>0)heroId=next.heroId;
     }
     private void changed(){hud.invalidate();}
     void close(){stopPolling();reader.shutdownNow();if(enabled)controller.consolePort(null);}
