@@ -125,5 +125,26 @@ class MissionNavigationProbe(unittest.TestCase):
         self.assertIn('arguments+=(--base out/pack-base)', pack)
 
 
+class ReturnProbe(unittest.TestCase):
+    def report(self, rows, logins=2, after=3):
+        return {'character_reopen': {'logins_in_session': logins, 'before_login_count': 1, 'login_count': after},
+                'character_zoning': {'reentries': rows},
+                'one_hero_per_launch': {'client': {'switch_on': 1, 'hero_remembered': 1, 'other_hero_refused': 0}}}
+
+    def test_one_counted_return_passes_and_a_resume_without_a_logout_is_only_reported(self):
+        # Run 47081651651: the save was verified with two logins, and the check failed on a second,
+        # uncounted row (the mission server's own line after an arrival read from the status).
+        counted = {'counted': True, 'logins_in_session': 2, 'map_id': 1}
+        other = {'counted': False, 'map_id': 915, 'reason': 'no_logout_line_before_this_resume'}
+        with patch.dict(os.environ, {host.reopen.RELOG_PROBE_ENV: '1'}), patch('builtins.print'):
+            host.require_relog_probe(self.report([other, counted]), {})
+            host.require_relog_probe(self.report([counted]), {})
+            for rows in ([], [other], [counted, counted]):
+                with self.assertRaisesRegex(Exception, 'not counted once'):
+                    host.require_relog_probe(self.report(rows), {})
+            with self.assertRaisesRegex(Exception, 'not two above'):
+                host.require_relog_probe(self.report([counted], after=2), {})
+
+
 if __name__ == '__main__':
     unittest.main()

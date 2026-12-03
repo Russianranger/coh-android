@@ -1368,7 +1368,10 @@ def require_relog_probe(report, observer):
           'client': client, 'other_hero_asked': script.get('other_hero_asked'),
           'message_found': any(check.get('found') for check in script.get('message_checks', []))},
           sort_keys=True)[:1500], flush=True)
-    require([row.get('counted') for row in rows] == [True] and rows[0].get('logins_in_session') == 2,
+    # A resume without a logout line before it is reported and is no login (run 47081651651: the
+    # zone's own line after an arrival read from the DbServer's status; 0.13.99 leaves no row for it).
+    counted = [row for row in rows if row.get('counted') is True]
+    require(len(counted) == 1 and counted[0].get('logins_in_session') == 2,
             "The hero's return from the character list was not counted once: " + json.dumps(rows[:3])[:200])
     require(proof.get('logins_in_session') == 2 and type(proof.get('before_login_count')) is int
             and proof.get('login_count') == proof['before_login_count'] + 2,

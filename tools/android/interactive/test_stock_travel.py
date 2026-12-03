@@ -1392,6 +1392,73 @@ class MissionMapTests(unittest.TestCase):
             value._stock_arrival(7, {'source': 'zone_console', 'map_id': 7, 'resume_utc_ms': 1795496050000})
         self.assertEqual(value.stock_last_arrival_ms, 1795496050000)
 
+    def status_arrival(self, left_by_map):
+        value = self.reentry_instance()
+        value.zoning_report = {'transfers': [], 'events': []}
+        value._emit = Mock()
+        value.note_mission_beacons = Mock()
+        value.mark_startup_timing = Mock()
+        value._activate = lambda target: setattr(value, 'active_map_id', target)
+        value.left = patch.object(zoning, 'stock_disconnects',
+                                  side_effect=lambda logs, map_id, floor, now, logout_only=False: left_by_map.get(map_id, []))
+        with patch.object(zoning.time, 'time', return_value=1795495800.0), \
+                patch.object(zoning.time, 'monotonic', return_value=1000.0):
+            value._stock_arrival(101, {'source': 'dbserver_status', 'map_id': 101})
+        return value
+
+    def poll_after(self, value, seconds):
+        with value.left, patch.object(zoning, 'stock_transfers_begun', return_value=[]), \
+                patch.object(zoning.time, 'time', return_value=1795496000.0), \
+                patch.object(zoning.time, 'monotonic', return_value=1000.0 + seconds):
+            value.stock_log_next = 0
+            return value._poll_stock_logs(now=seconds)
+
+    def test_the_zones_own_line_after_an_arrival_read_from_the_status_is_no_return(self):
+        # CI 47081651651: the hero's arrival in a mission was read from the DbServer's status 0.9 s
+        # before the mission server printed its resume line; the line was then taken for a return
+        # from the character list and left an uncounted row.
+        value = self.status_arrival({})
+        self.assertEqual((value.stock_own_line_due, value.stock_last_arrival_ms), (101, 1795495800000))
+        self.assertEqual([(i['left_map_id'], i['map_id'], i['arrival']) for i in value.resumes_pending], [(5, 101, True)])
+        value.resume(1795495800930, 101)
+        self.assertIsNone(self.poll_after(value, 1))
+        self.assertEqual((value.stock_own_line_due, value.stock_last_arrival_ms), (None, 1795495800930))
+        self.assertEqual([(i['left_map_id'], i['floor_ms'], i['arrival']) for i in value.resumes_pending],
+                         [(5, 1795495700000, True), (101, 1795495800000, True)])
+        self.poll_after(value, 1 + zoning.REENTRY_LOGOUT_SECONDS)
+        self.assertEqual(value.resumes_pending, [])
+        self.assertNotIn('reentries', value.zoning_report)
+        self.assertNotIn('logins_in_session', value.creation_report)
+        # The next resume line there is a return like any other.
+        value.resume(1795495950000, 101)
+        self.poll_after(value, 400)
+        self.assertEqual([i['arrival'] for i in value.resumes_pending], [False])
+
+    def test_a_logout_before_or_after_an_arrival_read_from_the_status_is_one_login_each(self):
+        # The hero logged out of the map it left (a mission that ended meanwhile): one login, read
+        # at the arrival; the zone's own line that follows is not a second one.
+        value = self.status_arrival({5: [1795495790000]})
+        value.resume(1795495800930, 101)
+        self.poll_after(value, 1)
+        self.assertEqual(value.creation_report['logins_in_session'], 2)
+        self.assertEqual([(row['map_id'], row['left_map_id'], row['log_route'], row['counted'])
+                          for row in value.zoning_report['reentries']], [(101, 5, 'dbserver_status', True)])
+        self.poll_after(value, 1 + zoning.REENTRY_LOGOUT_SECONDS)
+        self.assertEqual((value.resumes_pending, len(value.zoning_report['reentries'])), ([], 1))
+        # The zone's line was older than the arrival and is never read; the hero then logs out
+        # there and comes back: the first line after the arrival is that return.
+        value = self.status_arrival({101: [1795495850000]})
+        value.resume(1795495900000, 101)
+        self.poll_after(value, 1)
+        self.assertEqual(value.creation_report['logins_in_session'], 2)
+        self.assertEqual([(row['map_id'], row['left_map_id'], row['left_utc_ms'])
+                          for row in value.zoning_report['reentries']], [(101, 101, 1795495850000)])
+        # An arrival read with its line expects no further line.
+        value.stock_own_line_due = 101
+        with patch.object(zoning.time, 'time', return_value=1795496100.0):
+            value._stock_arrival(5, {'source': 'zone_console', 'map_id': 5, 'resume_utc_ms': 1795496050000})
+        self.assertIsNone(value.stock_own_line_due)
+
     def test_a_hero_at_the_character_list_does_not_run_out_the_wait_for_a_missions_server(self):
         value = self.finished_mission()
         value.stock_last_arrival_ms = 1000

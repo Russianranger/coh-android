@@ -4064,7 +4064,12 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
             return None
         if record is None:
             return None
-        self._note_resume(map_id, self.stock_last_arrival_ms, record, arrival=False)
+        # An arrival read from the DbServer's status comes before the zone's own resume line
+        # (CI 47081651651: 0.9 s): the first line after it is the arrival's, unless the hero
+        # logged out of this zone since. Such a line leaves no record when it is no login.
+        own_line = getattr(self, 'stock_own_line_due', None) == map_id
+        self.stock_own_line_due = None
+        self._note_resume(map_id, self.stock_last_arrival_ms, record, arrival=own_line)
         self.stock_last_arrival_ms = record['utc_ms']
         owned['last_occupied'] = time.monotonic()
         return record
@@ -4161,6 +4166,18 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         # No resume line of the new zone that is as old as this arrival is a later return from the
         # character list (_poll_reentry); an arrival read without its line counts from now.
         resume = sample.get('resume_utc_ms') if isinstance(sample, dict) else None
+        if type(resume) is int:
+            self.stock_own_line_due = None
+        else:
+            # Read without its line (the DbServer's status): the hero may have logged out of the
+            # map it left (a mission that ended meanwhile), and this zone's line is still to come.
+            floor = getattr(self, 'stock_last_arrival_ms', None)
+            if floor is not None:
+                source = sample.get('source') if isinstance(sample, dict) else None
+                self._note_resume(origin, floor, {'utc_ms': now_ms, 'map_id': target,
+                                                  'log_route': source if type(source) is str else 'dbserver_status'},
+                                  arrival=True)
+            self.stock_own_line_due = target
         self.stock_last_arrival_ms = max(getattr(self, 'stock_last_arrival_ms', None) or 0,
                                          resume if type(resume) is int else now_ms)
         self.maps[origin]['last_occupied'] = now
