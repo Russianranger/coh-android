@@ -1,0 +1,1002 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Controller HUD, ConsolePort style</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600;700&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap">
+<style>
+body{margin:0;background:#07090d}
+a{color:#ffd56b}a:hover{color:#ffe49c}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;cursor:pointer;-webkit-tap-highlight-color:transparent}
+button:focus-visible{outline:2px solid #ffd56b;outline-offset:2px}
+.mono{font-family:'JetBrains Mono',ui-monospace,Menlo,monospace}
+@keyframes spin{to{transform:rotate(360deg)}}
+.spin{animation:spin 2.4s linear infinite}
+@keyframes pulse{0%,100%{opacity:.5}50%{opacity:1}}
+.pulse{animation:pulse 1.2s ease-in-out infinite}
+</style>
+</helmet>
+<div style="position:relative; width:1280px; height:1100px; overflow:hidden; background:#07090d; color:#e9edf3; font-family:'Barlow Semi Condensed', system-ui, sans-serif; user-select:none; -webkit-user-select:none">
+
+<div tabIndex="0" aria-label="Game screen. Click it, then use the keyboard." onKeyDown="{{ onKeyDown }}" onKeyUp="{{ onKeyUp }}" onFocus="{{ onFocus }}" onBlur="{{ onBlur }}" style="position:absolute; left:0; top:0; width:1280px; height:720px; overflow:hidden; outline:none; background:linear-gradient(180deg, #0e1325 0%, #221b33 30%, #3b2731 41%, #16171d 41.2%, #0f1014 100%)">
+
+<div style="position:absolute; left:-90px; top:0; width:1460px; height:296px; transform:translateX({{ par1 }}px)">
+<sc-for list="{{ farB }}" as="fb" hint-placeholder-count="12"><div style="position:absolute; bottom:0; background:#171b2c; {{ fb.css }}"></div></sc-for>
+</div>
+<div style="position:absolute; left:-120px; top:0; width:1520px; height:300px; transform:translateX({{ par2 }}px)">
+<sc-for list="{{ nearB }}" as="nb" hint-placeholder-count="6"><div style="position:absolute; bottom:0; background-color:#0d1019; {{ nb.css }}"></div></sc-for>
+</div>
+<div style="position:absolute; left:0; top:296px; width:1280px; height:424px; background:linear-gradient(180deg, #2b2d35, #18191e); clip-path:polygon(44% 0, 56% 0, 98% 100%, 2% 100%)"></div>
+<div style="position:absolute; left:636px; top:300px; width:8px; height:190px; opacity:.3; background:repeating-linear-gradient(180deg, #9aa0ab 0 16px, rgba(0,0,0,0) 16px 38px)"></div>
+<div style="position:absolute; left:150px; top:150px; width:120px; height:120px; border-radius:50%; background:radial-gradient(circle, rgba(255,214,140,.55), rgba(255,214,140,0) 65%)"></div>
+<div style="position:absolute; left:208px; top:205px; width:4px; height:120px; background:#2a2d36"></div>
+<div style="position:absolute; left:1010px; top:150px; width:120px; height:120px; border-radius:50%; background:radial-gradient(circle, rgba(255,214,140,.55), rgba(255,214,140,0) 65%)"></div>
+<div style="position:absolute; left:1068px; top:205px; width:4px; height:120px; background:#2a2d36"></div>
+
+<sc-for list="{{ ents }}" as="en" hint-placeholder-count="6">
+<div style="position:absolute; pointer-events:none; {{ en.css }}">
+<sc-if value="{{ en.isSel }}" hint-placeholder-val="{{ false }}"><div style="position:absolute; left:50%; bottom:-10px; width:100px; height:24px; margin-left:-50px; border-radius:50%; border:2px solid {{ en.selCol }}; box-shadow:0 0 14px {{ en.selCol }}"></div></sc-if>
+<sc-if value="{{ en.immob }}" hint-placeholder-val="{{ false }}"><div style="position:absolute; left:50%; bottom:-6px; width:76px; height:18px; margin-left:-38px; border-radius:50%; border:3px solid #ff922b; box-shadow:0 0 12px #ff922b"></div></sc-if>
+<sc-if value="{{ en.hotfeet }}" hint-placeholder-val="{{ false }}"><div class="pulse" style="position:absolute; left:50%; bottom:-14px; width:150px; height:36px; margin-left:-75px; border-radius:50%; background:radial-gradient(ellipse, rgba(255,120,30,.6), rgba(255,120,30,0) 70%)"></div></sc-if>
+<sc-if value="{{ en.isEnemy }}" hint-placeholder-val="{{ true }}">
+<svg viewBox="0 0 60 110" width="60" height="110" style="position:absolute; left:0; top:0; overflow:visible" aria-hidden="true"><ellipse cx="30" cy="107" rx="17" ry="3.5" fill="rgba(0,0,0,.5)"></ellipse><path d="M30 5a9 9 0 1 1-.01 0zM17 26h26l7 33h-7l-4-21-1 23 3 46h-8l-4-33-4 33h-8l3-46-1-23-4 21h-7z" fill="{{ en.body }}" stroke="{{ en.edge }}" stroke-width="1.5" stroke-linejoin="round"></path><path d="M24.5 12h11" stroke="#ff6b4a" stroke-width="2.4" stroke-linecap="round"></path><path d="M20 30h20l-2 10H22z" fill="#5a1d15"></path></svg>
+</sc-if>
+<sc-if value="{{ en.isBot }}" hint-placeholder-val="{{ false }}">
+<svg viewBox="0 0 70 110" width="70" height="110" style="position:absolute; left:0; top:0; overflow:visible" aria-hidden="true"><ellipse cx="35" cy="107" rx="20" ry="4" fill="rgba(0,0,0,.5)"></ellipse><path d="M24 6h22v16H24zM14 26h42v38H14zM18 64h12v40H18zM40 64h12v40H40zM5 28h8v30H5zM57 28h8v30h-8z" fill="#1e2a3d" stroke="#4dabf7" stroke-width="1.5" stroke-linejoin="round"></path><path d="M28 13h14" stroke="#74c0fc" stroke-width="3" stroke-linecap="round"></path><path d="M26 38h18v14H26z" fill="#4dabf7" opacity=".5"></path></svg>
+</sc-if>
+<sc-if value="{{ en.isHero }}" hint-placeholder-val="{{ false }}">
+<svg viewBox="0 0 90 150" width="90" height="150" style="position:absolute; left:0; top:0; overflow:visible" aria-hidden="true"><ellipse cx="45" cy="146" rx="26" ry="5" fill="rgba(0,0,0,.55)"></ellipse><path d="M45 9a11 11 0 1 1-.01 0zM27 35h36l11 50h-9l-6-29-2 31 6 54H52l-7-40-7 40H27l6-54-2-31-6 29h-9z" fill="#20263a" stroke="#ff922b" stroke-width="1.5" stroke-linejoin="round"></path><path d="M31 36l-9 74 23 9 23-9-9-74z" fill="#8a2414" stroke="#c2410c" stroke-width="1.2"></path><path d="M14 86a6 6 0 1 1-.01 0zM76 86a6 6 0 1 1-.01 0z" fill="#ffb347"></path></svg>
+</sc-if>
+<sc-if value="{{ en.isGlow }}" hint-placeholder-val="{{ false }}">
+<svg class="pulse" viewBox="0 0 40 40" width="40" height="40" style="position:absolute; left:0; top:0" aria-hidden="true"><circle cx="20" cy="20" r="9" fill="#74c0fc" opacity=".85"></circle><path d="M20 2v10M20 28v10M2 20h10M28 20h10" stroke="#d0ebff" stroke-width="2.5" stroke-linecap="round"></path></svg>
+</sc-if>
+<sc-if value="{{ en.plate }}" hint-placeholder-val="{{ true }}">
+<div style="position:absolute; left:50%; bottom:100%; margin-bottom:4px; transform:translateX(-50%) scale({{ en.inv }}); transform-origin:50% 100%; text-align:center; white-space:nowrap">
+<div style="font-size:15px; font-weight:700; color:{{ en.nCol }}; text-shadow:0 1px 3px #000, 0 0 2px #000">{{ en.n }}</div>
+<sc-if value="{{ en.showSub }}" hint-placeholder-val="{{ false }}"><div style="font-size:12px; color:#ced4da; text-shadow:0 1px 2px #000">{{ en.sub }}</div></sc-if>
+<sc-if value="{{ en.showHp }}" hint-placeholder-val="{{ false }}"><div style="margin:3px auto 0; width:66px; height:6px; background:#3b1111; border-radius:3px; overflow:hidden"><div style="height:100%; width:{{ en.hpPct }}%; background:{{ en.hpCol }}"></div></div></sc-if>
+</div>
+</sc-if>
+<sc-if value="{{ en.prompt }}" hint-placeholder-val="{{ false }}">
+<div style="position:absolute; left:50%; bottom:100%; margin-bottom:10px; transform:translateX(-50%) scale({{ en.inv }}); transform-origin:50% 100%; display:flex; align-items:center; gap:6px; padding:5px 12px 5px 6px; border-radius:18px; background:rgba(8,10,15,.92); border:1px solid #1c7ed6; white-space:nowrap; font-size:16px; font-weight:600">
+<sc-for list="{{ en.pgl }}" as="pg" hint-placeholder-count="1"><span style="display:inline-flex; align-items:center; justify-content:center; box-sizing:border-box; flex:none; font-weight:700; line-height:1; {{ pg.css }}"><sc-if value="{{ pg.isD }}" hint-placeholder-val="{{ false }}"><svg viewBox="0 0 24 24" width="{{ pg.ic }}" height="{{ pg.ic }}" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ pg.chev }}"></path></svg></sc-if><sc-if value="{{ pg.isT }}" hint-placeholder-val="{{ true }}">{{ pg.txt }}</sc-if></span></sc-for>
+<span>{{ en.ptext }}</span>
+</div>
+</sc-if>
+</div>
+</sc-for>
+
+<sc-for list="{{ floaters }}" as="fl" hint-placeholder-count="2"><div style="position:absolute; width:150px; margin-left:-75px; text-align:center; font-size:21px; font-weight:700; text-shadow:0 2px 4px #000; pointer-events:none; z-index:900; {{ fl.css }}">{{ fl.text }}</div></sc-for>
+
+<div style="position:absolute; left:0; top:468px; width:1280px; height:252px; background:linear-gradient(180deg, rgba(5,6,9,0), rgba(5,6,9,.85)); z-index:950; pointer-events:none"></div>
+<sc-if value="{{ lowHp }}" hint-placeholder-val="{{ false }}"><div class="pulse" style="position:absolute; left:0; top:0; width:1280px; height:720px; pointer-events:none; z-index:1050; box-shadow:inset 0 0 130px rgba(220,30,30,.7)"></div></sc-if>
+
+<div style="position:absolute; left:18px; top:16px; width:300px; padding:10px 12px; box-sizing:border-box; background:rgba(10,13,20,.8); border:1px solid #2c3442; border-radius:10px; z-index:1000">
+<div style="display:flex; align-items:baseline; justify-content:space-between; gap:8px"><span style="font-size:21px; font-weight:700">Ember Rook</span><span style="font-size:14px; color:#aab3c2">Lv {{ st.lvl }} Blaster · Fire/Fire</span></div>
+<div style="margin-top:8px; display:flex; align-items:center; gap:8px"><span style="width:34px; font-size:13px; font-weight:700; color:#8ce99a">HP</span><div style="flex:1; height:12px; background:#1b2a1f; border-radius:6px; overflow:hidden"><div style="height:100%; width:{{ st.hpPct }}%; background:linear-gradient(90deg, #2f9e44, #69db7c)"></div></div><span style="width:34px; text-align:right; font-size:14px">{{ st.hp }}</span></div>
+<div style="margin-top:6px; display:flex; align-items:center; gap:8px"><span style="width:34px; font-size:13px; font-weight:700; color:#74c0fc">END</span><div style="flex:1; height:12px; background:#16243a; border-radius:6px; overflow:hidden"><div style="height:100%; width:{{ st.endPct }}%; background:linear-gradient(90deg, #1c7ed6, #74c0fc)"></div></div><span style="width:34px; text-align:right; font-size:14px">{{ st.end }}</span></div>
+<div style="margin-top:8px; display:flex; gap:6px; flex-wrap:wrap; min-height:24px">
+<sc-for list="{{ st.effects }}" as="fx" hint-placeholder-count="2"><span title="{{ fx.n }}" style="width:24px; height:24px; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; background:{{ fx.bg }}; border:1.5px solid rgba(255,255,255,.45)"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#fff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ fx.d }}"></path></svg></span></sc-for>
+</div>
+</div>
+
+<div style="position:absolute; left:440px; top:14px; width:400px; z-index:1000; text-align:center">
+<sc-if value="{{ tg.has }}" hint-placeholder-val="{{ true }}">
+<div style="padding:8px 12px 10px; background:rgba(10,13,20,.82); border:1px solid {{ tg.border }}; border-radius:10px">
+<div style="font-size:21px; font-weight:700; color:{{ tg.col }}">{{ tg.n }}</div>
+<div style="font-size:14px; color:#aab3c2">{{ tg.sub }}</div>
+<div style="margin-top:6px; height:10px; background:#2a1515; border-radius:5px; overflow:hidden"><div style="height:100%; width:{{ tg.pct }}%; background:{{ tg.bar }}"></div></div>
+<div style="margin-top:7px; display:flex; justify-content:center; align-items:center; gap:12px; font-size:14px; color:#c9d1dc">
+<sc-for list="{{ tg.hints }}" as="th" hint-placeholder-count="4"><span style="display:inline-flex; align-items:center; gap:4px"><sc-for list="{{ th.gls }}" as="tgl" hint-placeholder-count="1"><span style="display:inline-flex; align-items:center; justify-content:center; box-sizing:border-box; flex:none; font-weight:700; line-height:1; {{ tgl.css }}"><sc-if value="{{ tgl.isD }}" hint-placeholder-val="{{ false }}"><svg viewBox="0 0 24 24" width="{{ tgl.ic }}" height="{{ tgl.ic }}" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ tgl.chev }}"></path></svg></sc-if><sc-if value="{{ tgl.isT }}" hint-placeholder-val="{{ true }}">{{ tgl.txt }}</sc-if></span></sc-for>{{ th.t }}</span></sc-for>
+</div>
+</div>
+</sc-if>
+<sc-if value="{{ tg.none }}" hint-placeholder-val="{{ false }}">
+<div style="display:inline-block; padding:7px 14px; background:rgba(10,13,20,.7); border:1px solid #2c3442; border-radius:10px; font-size:15px; color:#aab3c2">No target. Attacks pick the nearest enemy; RB cycles, R3 picks the nearest.</div>
+</sc-if>
+</div>
+
+<div style="position:absolute; left:912px; top:14px; width:352px; z-index:1000">
+<div style="font-size:12px; letter-spacing:.08em; color:#8b95a5; text-transform:uppercase; margin-bottom:6px; text-align:right">Sent to the game</div>
+<sc-for list="{{ logs }}" as="lg" hint-placeholder-count="2">
+<div style="margin-bottom:6px; padding:7px 10px; background:rgba(10,13,20,.82); border:1px solid #2c3442; border-radius:8px; opacity:{{ lg.op }}">
+<div style="display:flex; align-items:center; gap:4px; font-size:15px; font-weight:600; white-space:nowrap; overflow:hidden">
+<sc-for list="{{ lg.combo }}" as="cg" hint-placeholder-count="2"><sc-if value="{{ cg.plus }}" hint-placeholder-val="{{ false }}"><span style="color:#8b95a5">+</span></sc-if><span style="display:inline-flex; align-items:center; justify-content:center; box-sizing:border-box; flex:none; font-weight:700; line-height:1; {{ cg.gl.css }}"><sc-if value="{{ cg.gl.isD }}" hint-placeholder-val="{{ false }}"><svg viewBox="0 0 24 24" width="{{ cg.gl.ic }}" height="{{ cg.gl.ic }}" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ cg.gl.chev }}"></path></svg></sc-if><sc-if value="{{ cg.gl.isT }}" hint-placeholder-val="{{ true }}">{{ cg.gl.txt }}</sc-if></span></sc-for>
+<span style="margin-left:4px; overflow:hidden; text-overflow:ellipsis">{{ lg.name }}</span>
+</div>
+<div class="mono" style="font-size:11.5px; color:#9aa5b4; margin-top:3px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis">{{ lg.line }}</div>
+</div>
+</sc-for>
+</div>
+
+<div style="position:absolute; left:340px; top:132px; width:600px; z-index:1000; display:flex; flex-direction:column; align-items:center; gap:6px; pointer-events:none">
+<sc-for list="{{ toasts }}" as="ts" hint-placeholder-count="1"><div style="padding:6px 14px; border-radius:16px; font-size:16px; font-weight:600; background:rgba(10,13,20,.88); border:1px solid {{ ts.border }}; color:{{ ts.col }}; opacity:{{ ts.op }}">{{ ts.text }}</div></sc-for>
+</div>
+
+<sc-if value="{{ needFocus }}" hint-placeholder-val="{{ true }}"><div style="position:absolute; left:18px; top:446px; z-index:1000; padding:5px 10px; border-radius:8px; background:rgba(8,10,15,.8); border:1px solid #2c3442; font-size:13px; color:#aab3c2; pointer-events:none">Click the screen to use the keyboard</div></sc-if>
+
+<div style="position:absolute; left:440px; top:494px; width:400px; text-align:center; z-index:1100; pointer-events:none">
+<div style="display:inline-block; padding:3px 14px; border-radius:14px; background:rgba(8,10,15,.85); border:1px solid {{ hub.col }}; color:{{ hub.col }}; font-size:15px; font-weight:700; letter-spacing:.06em; text-transform:uppercase">{{ hub.name }}</div>
+</div>
+
+<sc-for list="{{ trig }}" as="tr" hint-placeholder-count="2"><div style="position:absolute; z-index:1100; display:flex; align-items:center; justify-content:center; gap:4px; width:62px; height:34px; border-radius:12px; box-sizing:border-box; font-size:16px; font-weight:700; {{ tr.css }}">{{ tr.t }}<sc-if value="{{ tr.lock }}" hint-placeholder-val="{{ false }}"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 11V8a5 5 0 0 1 10 0v3M5 11h14v10H5z"></path></svg></sc-if></div></sc-for>
+
+<sc-for list="{{ clusters }}" as="c" hint-placeholder-count="10">
+<div style="position:absolute; width:60px; height:60px; z-index:1100; {{ c.wrap }}">
+<sc-for list="{{ c.petals }}" as="p" hint-placeholder-count="3">
+<div style="position:absolute; width:40px; height:40px; border-radius:50%; box-sizing:border-box; border:2px solid; overflow:hidden; transition:transform .12s, opacity .12s; {{ p.css }}">
+<sc-if value="{{ p.full }}" hint-placeholder-val="{{ true }}"><div style="position:absolute; left:0; top:0; right:0; bottom:0; display:flex; align-items:center; justify-content:center; background:{{ p.bg }}"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ p.iconD }}"></path></svg></div></sc-if>
+<sc-if value="{{ p.empty }}" hint-placeholder-val="{{ false }}"><div style="position:absolute; left:0; top:0; right:0; bottom:0; background:#12151b"></div></sc-if>
+<sc-if value="{{ p.hasCd }}" hint-placeholder-val="{{ false }}"><div style="position:absolute; left:0; top:0; right:0; bottom:0; {{ p.cdCss }}"></div></sc-if>
+<sc-if value="{{ p.warn }}" hint-placeholder-val="{{ false }}"><div style="position:absolute; left:0; top:0; right:0; bottom:0; {{ p.warnCss }}"></div></sc-if>
+</div>
+</sc-for>
+<div style="position:absolute; left:0; top:0; width:60px; height:60px; border-radius:50%; box-sizing:border-box; border:3px solid; overflow:hidden; box-shadow:0 3px 10px rgba(0,0,0,.75), inset 0 0 0 1px rgba(255,255,255,.12); transition:transform .1s, opacity .12s; {{ c.mainCss }}">
+<sc-if value="{{ c.main.full }}" hint-placeholder-val="{{ true }}"><div style="position:absolute; left:0; top:0; right:0; bottom:0; display:flex; align-items:center; justify-content:center; background:{{ c.main.bg }}"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ c.main.iconD }}"></path></svg></div></sc-if>
+<sc-if value="{{ c.main.empty }}" hint-placeholder-val="{{ false }}"><div style="position:absolute; left:0; top:0; right:0; bottom:0; background:#12151b"></div></sc-if>
+<sc-if value="{{ c.main.hasCd }}" hint-placeholder-val="{{ false }}"><div style="position:absolute; left:0; top:0; right:0; bottom:0; display:flex; align-items:center; justify-content:center; font-size:18px; font-weight:700; color:#fff; text-shadow:0 1px 3px #000; {{ c.main.cdCss }}">{{ c.main.cdTxt }}</div></sc-if>
+<sc-if value="{{ c.main.warn }}" hint-placeholder-val="{{ false }}"><div style="position:absolute; left:0; top:0; right:0; bottom:0; {{ c.main.warnCss }}"></div></sc-if>
+</div>
+<sc-if value="{{ c.main.toggled }}" hint-placeholder-val="{{ false }}"><div class="spin" style="position:absolute; left:-5px; top:-5px; width:70px; height:70px; border-radius:50%; box-sizing:border-box; border:2px dashed #ffd56b; pointer-events:none"></div></sc-if>
+<span style="position:absolute; display:inline-flex; align-items:center; justify-content:center; box-sizing:border-box; font-weight:700; line-height:1; {{ c.glyph.pos }} {{ c.glyph.css }}"><sc-if value="{{ c.glyph.isD }}" hint-placeholder-val="{{ false }}"><svg viewBox="0 0 24 24" width="{{ c.glyph.ic }}" height="{{ c.glyph.ic }}" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ c.glyph.chev }}"></path></svg></sc-if><sc-if value="{{ c.glyph.isT }}" hint-placeholder-val="{{ true }}">{{ c.glyph.txt }}</sc-if></span>
+</div>
+</sc-for>
+
+<div style="position:absolute; left:470px; top:708px; width:340px; height:6px; border-radius:3px; background:#1b1f27; overflow:hidden; z-index:1100"><div style="height:100%; width:{{ st.xpPct }}%; background:linear-gradient(90deg, #845ef7, #b197fc)"></div></div>
+
+<sc-if value="{{ ringOpen }}" hint-placeholder-val="{{ false }}">
+<div style="position:absolute; left:460px; top:120px; width:360px; height:360px; z-index:1200">
+<div style="position:absolute; left:0; top:0; width:360px; height:360px; border-radius:50%; background:radial-gradient(circle, rgba(8,10,16,.94) 0 35%, rgba(14,17,26,.9) 36% 70%, rgba(8,10,16,0) 71%)"></div>
+<div style="position:absolute; left:6px; top:6px; width:348px; height:348px; border-radius:50%; box-sizing:border-box; border:2px solid #8a7440; box-shadow:0 0 30px rgba(0,0,0,.85)"></div>
+<sc-for list="{{ ring.slices }}" as="sl" hint-placeholder-count="8"><svg viewBox="0 0 360 360" width="360" height="360" style="position:absolute; left:0; top:0; pointer-events:none" aria-hidden="true"><path d="{{ sl.d }}" fill="{{ sl.fill }}" stroke="{{ sl.stroke }}" stroke-width="1.5"></path></svg></sc-for>
+<sc-for list="{{ ring.items }}" as="ri" hint-placeholder-count="8">
+<button aria-label="{{ ri.n }}" onClick="{{ ri.pick }}" onPointerEnter="{{ ri.hover }}" style="position:absolute; width:50px; height:50px; border-radius:50%; box-sizing:border-box; display:flex; align-items:center; justify-content:center; transition:transform .1s; {{ ri.css }}"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ ri.d }}"></path></svg><sc-if value="{{ ri.hasCount }}" hint-placeholder-val="{{ false }}"><span style="position:absolute; right:-5px; bottom:-5px; min-width:19px; height:19px; padding:0 4px; box-sizing:border-box; border-radius:10px; background:#0b0d12; border:1px solid #8b95a5; font-size:12px; font-weight:700; line-height:17px; color:#fff">{{ ri.count }}</span></sc-if></button>
+</sc-for>
+<div style="position:absolute; left:108px; top:116px; width:144px; height:128px; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; pointer-events:none">
+<div style="font-size:13px; color:#c9b27a; text-transform:uppercase; letter-spacing:.1em">{{ ring.title }}</div>
+<div style="font-size:20px; font-weight:700; line-height:1.1; margin-top:4px">{{ ring.selName }}</div>
+<div class="mono" style="font-size:10px; color:#9aa5b4; margin-top:5px; max-width:140px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis">{{ ring.selCmd }}</div>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{ menuOpen }}" hint-placeholder-val="{{ false }}">
+<div style="position:absolute; left:0; top:0; width:1280px; height:720px; z-index:1300; background:rgba(3,4,7,.74)">
+<div style="position:absolute; left:40px; top:24px; width:1200px; height:672px; box-sizing:border-box; background:linear-gradient(180deg, #161a23, #0d1016); border:1px solid #3a4252; border-top:3px solid #c9a24a; border-radius:12px; box-shadow:0 20px 60px rgba(0,0,0,.7)">
+<div style="display:flex; align-items:center; justify-content:center; gap:10px; height:58px; border-bottom:1px solid #2a3140">
+<sc-for list="{{ mn.tabL }}" as="tl" hint-placeholder-count="1"><span style="display:inline-flex; align-items:center; justify-content:center; box-sizing:border-box; flex:none; font-weight:700; line-height:1; {{ tl.css }}">{{ tl.txt }}</span></sc-for>
+<sc-for list="{{ mn.tabs }}" as="tb" hint-placeholder-count="3"><button onClick="{{ tb.pick }}" style="padding:13px 24px 11px; font-size:20px; font-weight:600; {{ tb.css }}">{{ tb.n }}</button></sc-for>
+<sc-for list="{{ mn.tabR }}" as="tr2" hint-placeholder-count="1"><span style="display:inline-flex; align-items:center; justify-content:center; box-sizing:border-box; flex:none; font-weight:700; line-height:1; {{ tr2.css }}">{{ tr2.txt }}</span></sc-for>
+</div>
+
+<sc-if value="{{ mn.t0 }}" hint-placeholder-val="{{ true }}">
+<div style="position:absolute; left:18px; top:72px; width:230px; height:530px; overflow:hidden">
+<div style="font-size:13px; color:#c9a24a; text-transform:uppercase; letter-spacing:.08em; margin:0 0 6px 8px">Button</div>
+<sc-for list="{{ mn.btns }}" as="mb" hint-placeholder-count="13">
+<button onClick="{{ mb.pick }}" style="display:flex; align-items:center; gap:10px; width:100%; height:37px; padding:0 8px; box-sizing:border-box; border-radius:7px; font-size:16px; text-align:left; {{ mb.css }}"><span style="display:inline-flex; align-items:center; justify-content:center; box-sizing:border-box; flex:none; font-weight:700; line-height:1; {{ mb.gl.css }}"><sc-if value="{{ mb.gl.isD }}" hint-placeholder-val="{{ false }}"><svg viewBox="0 0 24 24" width="{{ mb.gl.ic }}" height="{{ mb.gl.ic }}" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ mb.gl.chev }}"></path></svg></sc-if><sc-if value="{{ mb.gl.isT }}" hint-placeholder-val="{{ true }}">{{ mb.gl.txt }}</sc-if></span><span>{{ mb.n }}</span></button>
+</sc-for>
+</div>
+<div style="position:absolute; left:262px; top:72px; width:380px; height:530px">
+<div style="font-size:13px; color:#c9a24a; text-transform:uppercase; letter-spacing:.08em; margin:0 0 6px 4px">{{ mn.btnName }} · four sets</div>
+<sc-for list="{{ mn.slots }}" as="ms" hint-placeholder-count="4">
+<button onClick="{{ ms.pick }}" style="display:flex; align-items:center; gap:12px; width:100%; height:74px; margin-bottom:8px; padding:0 12px; box-sizing:border-box; border-radius:9px; text-align:left; {{ ms.css }}">
+<span style="width:46px; height:46px; flex:none; border-radius:50%; box-sizing:border-box; display:flex; align-items:center; justify-content:center; border:2px solid {{ ms.col }}; background:{{ ms.bg }}"><sc-if value="{{ ms.has }}" hint-placeholder-val="{{ true }}"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ ms.d }}"></path></svg></sc-if></span>
+<span style="display:flex; flex-direction:column; min-width:0">
+<span style="font-size:13px; font-weight:700; letter-spacing:.05em; color:{{ ms.col }}">{{ ms.pre }}</span>
+<span style="font-size:19px; font-weight:600; color:{{ ms.nCol }}">{{ ms.n }}</span>
+<span class="mono" style="font-size:11px; color:#8b95a5; white-space:nowrap; overflow:hidden; text-overflow:ellipsis">{{ ms.key }}</span>
+</span>
+</button>
+</sc-for>
+<div style="margin-top:4px; padding:10px 12px; border-radius:9px; background:#0b0e13; border:1px solid #2a3140; font-size:15px; color:#c9d1dc; line-height:1.35">
+<div style="color:#c9a24a; font-size:12px; text-transform:uppercase; letter-spacing:.08em">What the app does</div>
+<div style="margin-top:4px">{{ mn.d1 }}</div>
+<div class="mono" style="margin-top:4px; font-size:12px; color:#ffd56b; word-break:break-all">{{ mn.d2 }}</div>
+</div>
+</div>
+<div style="position:absolute; left:660px; top:72px; width:522px; height:530px">
+<div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px">
+<sc-for list="{{ mn.cats }}" as="mc" hint-placeholder-count="8"><button onClick="{{ mc.pick }}" style="padding:5px 11px; border-radius:14px; font-size:14px; font-weight:600; {{ mc.css }}">{{ mc.n }}</button></sc-for>
+</div>
+<div style="display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:6px">
+<sc-for list="{{ mn.acts }}" as="ma" hint-placeholder-count="12">
+<button onClick="{{ ma.pick }}" style="display:flex; align-items:center; gap:8px; height:46px; padding:0 8px; box-sizing:border-box; border-radius:8px; text-align:left; font-size:14px; {{ ma.css }}"><span style="width:30px; height:30px; flex:none; border-radius:50%; display:flex; align-items:center; justify-content:center; background:{{ ma.bg }}"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="#fff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ ma.d }}"></path></svg></span><span style="line-height:1.1; overflow:hidden">{{ ma.n }}</span></button>
+</sc-for>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{ mn.t1 }}" hint-placeholder-val="{{ false }}">
+<div style="position:absolute; left:28px; top:70px; width:1144px; height:536px; overflow:hidden">
+<div style="font-size:15px; color:#c9d1dc; margin-bottom:8px">Generated from the current bindings. Load it once with <span class="mono" style="color:#ffd56b">/bind_load_file consoleport.txt</span>. After that the app presses the spare key and the game runs the command, with no typing in chat.</div>
+<div class="mono" style="display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); column-gap:28px; font-size:11.5px; line-height:13.6px">
+<sc-for list="{{ mn.lines }}" as="ml" hint-placeholder-count="20"><div style="display:flex; gap:10px; white-space:nowrap; overflow:hidden"><span style="color:#ffd56b; width:70px; flex:none">{{ ml.k }}</span><span style="color:#e9edf3; overflow:hidden; text-overflow:ellipsis">{{ ml.cmd }}</span><span style="color:{{ ml.viaCol }}; margin-left:auto; flex:none">{{ ml.via }}</span></div></sc-for>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{ mn.t2 }}" hint-placeholder-val="{{ false }}">
+<div style="position:absolute; left:120px; top:84px; width:960px">
+<sc-for list="{{ mn.sets }}" as="mt" hint-placeholder-count="5">
+<button onClick="{{ mt.pick }}" style="display:flex; align-items:flex-start; gap:14px; width:100%; padding:12px 14px; margin-bottom:8px; box-sizing:border-box; border-radius:9px; text-align:left; {{ mt.css }}">
+<span style="width:26px; height:26px; flex:none; border-radius:6px; box-sizing:border-box; border:2px solid #8b95a5; display:flex; align-items:center; justify-content:center; background:#0b0e13"><sc-if value="{{ mt.on }}" hint-placeholder-val="{{ true }}"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="#ffd56b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg></sc-if></span>
+<span style="display:flex; flex-direction:column; gap:2px"><span style="font-size:19px; font-weight:600">{{ mt.n }}</span><span style="font-size:15px; color:#aab3c2">{{ mt.d }}</span></span>
+</button>
+</sc-for>
+</div>
+</sc-if>
+
+<div style="position:absolute; left:0; right:0; bottom:0; height:58px; display:flex; align-items:center; gap:16px; padding:0 20px; box-sizing:border-box; border-top:1px solid #2a3140; font-size:15px; color:#c9d1dc">
+<sc-for list="{{ mn.hints }}" as="mh" hint-placeholder-count="4"><span style="display:inline-flex; align-items:center; gap:6px"><span style="display:inline-flex; align-items:center; justify-content:center; box-sizing:border-box; flex:none; font-weight:700; line-height:1; {{ mh.gl.css }}">{{ mh.gl.txt }}</span>{{ mh.t }}</span></sc-for>
+<span style="flex:1; text-align:right; color:#8ce99a; font-size:14px">{{ mn.msg }}</span>
+<button onClick="{{ mn.reset }}" style="padding:8px 16px; border-radius:8px; background:#1d222b; border:1px solid #3a4252; font-size:15px; font-weight:600">Default bindings</button>
+<button onClick="{{ mn.close }}" style="padding:8px 18px; border-radius:8px; background:#c9a24a; color:#1a1406; font-size:15px; font-weight:700">Close</button>
+</div>
+</div>
+</div>
+</sc-if>
+</div>
+
+<div style="position:absolute; left:0; top:720px; width:1280px; height:380px; background:linear-gradient(180deg, #12151b, #0b0d11); border-top:2px solid #262c37">
+<sc-for list="{{ deck.shoulders }}" as="sh" hint-placeholder-count="4"><button aria-label="{{ sh.aria }}" onPointerDown="{{ sh.down }}" onPointerUp="{{ sh.up }}" onPointerCancel="{{ sh.up }}" onContextMenu="{{ noMenu }}" style="position:absolute; touch-action:none; display:flex; align-items:center; justify-content:space-between; padding:0 14px; box-sizing:border-box; border-radius:12px; font-size:18px; font-weight:700; {{ sh.css }}"><span>{{ sh.t }}</span><span style="font-size:12px; font-weight:600; opacity:.85">{{ sh.sub }}</span></button></sc-for>
+<sc-for list="{{ deck.btns }}" as="db" hint-placeholder-count="8"><button aria-label="{{ db.aria }}" onPointerDown="{{ db.down }}" onPointerMove="{{ db.move }}" onPointerUp="{{ db.up }}" onPointerCancel="{{ db.up }}" onContextMenu="{{ noMenu }}" style="position:absolute; touch-action:none; width:58px; height:58px; display:flex; align-items:center; justify-content:center; box-sizing:border-box; font-size:23px; font-weight:700; {{ db.css }}"><sc-if value="{{ db.isD }}" hint-placeholder-val="{{ false }}"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ db.chev }}"></path></svg></sc-if><sc-if value="{{ db.isT }}" hint-placeholder-val="{{ true }}">{{ db.t }}</sc-if></button></sc-for>
+<sc-for list="{{ deck.sticks }}" as="sk" hint-placeholder-count="2"><button aria-label="{{ sk.aria }}" onPointerDown="{{ sk.down }}" onPointerMove="{{ sk.move }}" onPointerUp="{{ sk.up }}" onPointerCancel="{{ sk.up }}" onContextMenu="{{ noMenu }}" style="position:absolute; touch-action:none; width:112px; height:112px; border-radius:50%; box-sizing:border-box; background:radial-gradient(circle, #0b0d11 0 52%, #191d25 53%); border:2px solid #2c3442; {{ sk.css }}"><span style="position:absolute; left:50%; top:50%; width:52px; height:52px; margin:-26px 0 0 -26px; border-radius:50%; box-sizing:border-box; background:radial-gradient(circle at 40% 35%, #4a5262, #252a34); border:2px solid #5c677d; box-shadow:0 4px 10px rgba(0,0,0,.6); {{ sk.knob }}"></span><span style="position:absolute; left:-20px; right:-20px; bottom:-24px; text-align:center; font-size:13px; color:#8b95a5">{{ sk.t }}</span></button></sc-for>
+<sc-for list="{{ deck.small }}" as="sm" hint-placeholder-count="2"><button aria-label="{{ sm.aria }}" onPointerDown="{{ sm.down }}" onPointerUp="{{ sm.up }}" onPointerCancel="{{ sm.up }}" onContextMenu="{{ noMenu }}" style="position:absolute; touch-action:none; width:84px; height:34px; border-radius:17px; font-size:14px; font-weight:700; letter-spacing:.06em; {{ sm.css }}">{{ sm.t }}</button></sc-for>
+<div style="position:absolute; left:430px; top:22px; width:420px; height:290px; box-sizing:border-box; padding:12px 14px; background:#090b0f; border:1px solid #262c37; border-radius:12px">
+<div style="display:flex; align-items:baseline; justify-content:space-between; gap:8px"><span style="font-size:17px; font-weight:700; color:{{ lgd.col }}">{{ lgd.title }}</span><span style="font-size:13px; color:#8b95a5">{{ lgd.sub }}</span></div>
+<div style="display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); column-gap:14px; row-gap:6px; margin-top:10px">
+<sc-for list="{{ lgd.rows }}" as="lr" hint-placeholder-count="10"><div style="display:flex; align-items:center; gap:8px; min-width:0; height:32px"><span style="display:inline-flex; align-items:center; justify-content:center; box-sizing:border-box; flex:none; font-weight:700; line-height:1; {{ lr.gl.css }}"><sc-if value="{{ lr.gl.isD }}" hint-placeholder-val="{{ false }}"><svg viewBox="0 0 24 24" width="{{ lr.gl.ic }}" height="{{ lr.gl.ic }}" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ lr.gl.chev }}"></path></svg></sc-if><sc-if value="{{ lr.gl.isT }}" hint-placeholder-val="{{ true }}">{{ lr.gl.txt }}</sc-if></span><span style="font-size:15px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:{{ lr.col }}">{{ lr.n }}</span></div></sc-for>
+</div>
+<div style="margin-top:10px; font-size:13px; color:#8b95a5; line-height:1.3">{{ lgd.foot }}</div>
+</div>
+<div style="position:absolute; left:40px; top:328px; width:470px; font-size:12.5px; color:#7c8696; line-height:1.35">{{ deck.kb }}</div>
+<div style="position:absolute; left:770px; top:328px; width:470px; text-align:right; font-size:12.5px; line-height:1.35; color:{{ deck.padCol }}">{{ deck.pad }}</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1100}}'>
+const LAYERS = ['', 'LT', 'RT', 'LTRT'];
+const LCOL = { '': '#c9d1dc', LT: '#3bc9db', RT: '#ffa94d', LTRT: '#b197fc' };
+const LNAME = { '': 'Base set · hold LT or RT', LT: 'LT · Fire Blast', RT: 'RT · Fire Manipulation', LTRT: 'LT + RT · Pools' };
+const EDIT_BTNS = ['DUP', 'DLEFT', 'DRIGHT', 'DDOWN', 'A', 'B', 'X', 'Y', 'LB', 'RB', 'L3', 'R3', 'VIEW'];
+const BTN_NAME = { DUP: 'D-pad up', DLEFT: 'D-pad left', DRIGHT: 'D-pad right', DDOWN: 'D-pad down', A: 'A', B: 'B', X: 'X', Y: 'Y', LB: 'Left bumper', RB: 'Right bumper', L3: 'Left stick click', R3: 'Right stick click', VIEW: 'View', MENU: 'Menu', LT: 'Left trigger', RT: 'Right trigger' };
+const CHEV = { DUP: 'M6.5 14.5l5.5-5.5 5.5 5.5', DDOWN: 'M6.5 9.5l5.5 5.5 5.5-5.5', DLEFT: 'M14.5 6.5L9 12l5.5 5.5', DRIGHT: 'M9.5 6.5L15 12l-5.5 5.5' };
+const FACE = { A: ['#2f9e44', '#ffffff'], B: ['#e03131', '#ffffff'], X: ['#1c7ed6', '#ffffff'], Y: ['#f59f00', '#1a1a1a'] };
+const KEYS = { ArrowUp: 'DUP', ArrowDown: 'DDOWN', ArrowLeft: 'DLEFT', ArrowRight: 'DRIGHT', k: 'A', l: 'B', j: 'X', i: 'Y', u: 'LB', o: 'RB', q: 'LT', e: 'RT', c: 'L3', r: 'R3', m: 'VIEW', Enter: 'MENU', Escape: 'MENU' };
+const SETTINGS = [
+  ['swap', 'Swap the big icons while a trigger is held', 'ConsolePort style: the main buttons show the held set. Off: the matching small icons light up instead.'],
+  ['petals', 'Show modifier icons', 'Small icons for the LT, RT and LT + RT sets tucked around each button.'],
+  ['autoTarget', 'Attacks pick the nearest enemy when nothing is targeted', 'No pointer needed to start a fight.'],
+  ['hold', 'Rings: press and hold', 'Press, point, release. Off: a tap opens the ring, A uses, B closes.'],
+  ['fast', 'Short cooldowns for this demo', 'Off: recharge times are about three times longer.'],
+];
+const IC = {
+  flare: 'M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6M12 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5',
+  bolt: 'M13 2L5 13.5h6L10 22l9-12.5h-6z',
+  flame: 'M12 2.5c1.2 3.2 5 5.2 5 10a5 5 0 0 1-10 0c0-2.2 1-3.6 2.2-4.8.2 1.8 1 2.8 2.3 3.1C11 8 11.3 5 12 2.5z',
+  snipe: 'M12 2v5M12 17v5M2 12h5M17 12h5M12 7.5a4.5 4.5 0 1 0 0 9a4.5 4.5 0 1 0 0-9M12 11v2',
+  aim: 'M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8M12 11.2v1.6',
+  rain: 'M8 3l-2 5M13 3l-2 5M18 3l-2 5M7 12l-2 5M12 12l-2 5M17 12l-2 5M6 20.5h12',
+  orb: 'M12 6.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11M12 1.5v2.5M12 20v2.5M1.5 12H4M20 12h2.5M4.6 4.6l1.8 1.8M17.6 17.6l1.8 1.8M4.6 19.4l1.8-1.8M17.6 6.4l1.8-1.8',
+  cone: 'M3 12h3M6 12l14-7.5M6 12l14 7.5M14 8.5v7M18 6.5v11',
+  ring: 'M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17M12 8.5a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7',
+  sword: 'M14.5 4.5L20 4l-.5 5.5L9.5 19.5l-4.5.5.5-4.5zM6 14.5l3.5 3.5M3.5 20.5l2-2',
+  burst: 'M12 2.5v6M12 15.5v6M2.5 12h6M15.5 12h6M5.3 5.3l4.2 4.2M14.5 14.5l4.2 4.2M5.3 18.7l4.2-4.2M14.5 9.5l4.2-4.2',
+  buildup: 'M12 21V6M6.5 11.5L12 6l5.5 5.5M5 3h14',
+  burn: 'M7 20c-2-2-2.5-5 0-8 .5 1.5 1.5 2.5 2.5 2.5C9 10 11 7 13 5c0 3 4 5 4 9 0 3-2 5.5-5 6M5 21.5h14',
+  feet: 'M8 3.5c1.6 0 2.3 2.2 2.3 4.3S9.4 12 8 12s-2.3-2-2.3-4.2.7-4.3 2.3-4.3zM16 9.5c1.6 0 2.3 2.2 2.3 4.3S17.4 18 16 18s-2.3-2-2.3-4.2.7-4.3 2.3-4.3zM6.5 15h3M14.5 21h3',
+  swirl: 'M20 12a8 8 0 1 1-2.6-5.9M17.5 2.5v4h4M12 8.5a3.5 3.5 0 1 0 3.5 3.5',
+  consume: 'M5 7h12v10H5zM17 10h2.5v4H17M8 10v4M11 10v4M14 10v4',
+  inferno: 'M12 2c2 3.5 6 5.5 6 11a6 6 0 0 1-12 0c0-3 1.5-5 3-6.5 0 2 1 3 2.5 3.5C11 7 11 4.5 12 2zM12 14a2 2 0 1 0 0 4a2 2 0 1 0 0-4',
+  hasten: 'M12 4.5a7.5 7.5 0 1 0 0 15a7.5 7.5 0 1 0 0-15M12 8v4l3 2M3 5l2.5-2M21 5l-2.5-2',
+  aid: 'M12 20.5s-7.5-4.6-7.5-10.2A4.2 4.2 0 0 1 12 7.6a4.2 4.2 0 0 1 7.5 2.7c0 5.6-7.5 10.2-7.5 10.2zM12 10v5.5M9.2 12.8h5.6',
+  rest: 'M4 9h5.5L4 15h5.5M13 4.5h4.5l-4.5 5h4.5M5 20h14',
+  shield: 'M12 2.5l7.5 3v6.2c0 4.6-3.2 7.9-7.5 9.8-4.3-1.9-7.5-5.2-7.5-9.8V5.5z',
+  weave: 'M4 5c5 0 4 14 9 14M10 5c5 0 4 14 9 14',
+  cj: 'M12 3.5v9.5M8 7.5l4-4 4 4M5 20.5c2-3.2 4.3-4.5 7-4.5s5 1.3 7 4.5',
+  fist: 'M7.5 11V7.2a1.6 1.6 0 0 1 3.2 0V10M10.7 10V6.2a1.6 1.6 0 0 1 3.2 0V10M13.9 10V7.2a1.6 1.6 0 0 1 3.2 0v5.3c0 4.5-2.6 8-6.6 8-3 0-5.3-2.2-5.3-5.6 0-2.4 1.1-3.9 2.3-4.9',
+  jump: 'M12 3v10M8 7l4-4 4 4M4 20.5h16M7 16.5h10',
+  clear: 'M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17M8.8 8.8l6.4 6.4M15.2 8.8l-6.4 6.4',
+  hand: 'M8.5 12.5V5.8a1.5 1.5 0 0 1 3 0v5M11.5 10.5V4.5a1.5 1.5 0 0 1 3 0v6M14.5 10.5V6.3a1.5 1.5 0 0 1 3 0v7.5c0 4.2-2.6 7.2-6.3 7.2-2.6 0-4.1-1.4-5.6-3.9L3.9 14a1.5 1.5 0 0 1 2.6-1.5l2 2.7',
+  follow: 'M4 12h12.5M12 6.5l5.5 5.5-5.5 5.5M20.5 5v14',
+  next: 'M9 5l7 7-7 7',
+  prev: 'M15 5l-7 7 7 7',
+  near: 'M12 2.5v4M12 17.5v4M2.5 12h4M17.5 12h4M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6',
+  assist: 'M5 12h7M9 8.5L12.5 12 9 15.5M16.5 5.5a6.5 6.5 0 1 1 0 13',
+  autorun: 'M5 6l6 6-6 6M12 6l6 6-6 6',
+  map: 'M3 6.5l6-2.5 6 2.5 6-2.5v13.5l-6 2.5-6-2.5-6 2.5zM9 4v13.5M15 6.5V20',
+  wheel: 'M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17M12 3.5v5M12 15.5v5M3.5 12h5M15.5 12h5',
+  sprint: 'M13 3.5a1.8 1.8 0 1 0 0 3.6a1.8 1.8 0 1 0 0-3.6M9 21l2.5-5.5L9 12l3.5-4 3 3.5H19M11.5 15.5L15 18v3M5 9.5l3-2',
+  speed: 'M3 8h9M1.5 12h10.5M3 16h9M14.5 6l5.5 6-5.5 6',
+  fly: 'M2.5 14c4.5 0 7-3 9.5-8.5 2.5 5.5 5 8.5 9.5 8.5M7 14.5l5 5 5-5',
+  sjump: 'M6 20c1-6 3-11 6-15 3 4 5 9 6 15M9.5 13h5',
+  tele: 'M12 2.5v4M12 17.5v4M4.5 7l3 2M16.5 15l3 2M4.5 17l3-2M16.5 9l3-2M12 9.2a2.8 2.8 0 1 0 0 5.6a2.8 2.8 0 1 0 0-5.6',
+  portal: 'M12 4a8 8 0 1 1-7.4 5M3.5 4v5h5',
+  door: 'M6 21V3.5h12V21M3 21h18M14 12.5h1',
+  base: 'M3 11l9-7 9 7M5 10v10.5h14V10M10 20.5v-6h4v6',
+  insp: 'M12 3c3 4 6.5 7 6.5 11A6.5 6.5 0 0 1 5.5 14C5.5 10 9 7 12 3z',
+  pin: 'M12 21s-6.5-6.2-6.5-11.2a6.5 6.5 0 0 1 13 0C18.5 14.8 12 21 12 21zM12 7.3a2.4 2.4 0 1 0 0 4.8a2.4 2.4 0 1 0 0-4.8',
+  stop: 'M8 3.5h8l4.5 4.5v8L16 20.5H8L3.5 16V8zM8 12h8',
+  passive: 'M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17M6 6l12 12',
+  dismiss: 'M6 6l12 12M18 6L6 18',
+  star: 'M12 2.8l2.7 5.6 6.1.8-4.5 4.2 1.2 6.1L12 16.6l-5.5 2.9 1.2-6.1-4.5-4.2 6.1-.8z',
+  hex: 'M12 2.5l8.2 4.75v9.5L12 21.5l-8.2-4.75v-9.5zM12 8.5a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7',
+  box: 'M3.5 7.5L12 3.5l8.5 4v9L12 20.5l-8.5-4zM3.5 7.5L12 11.5l8.5-4M12 11.5v9',
+  scroll: 'M7 3.5h10.5A2 2 0 0 1 19.5 5.5v15H9a2 2 0 0 1-2-2zM7 3.5a2 2 0 0 0-2 2v2h2M10 9h6.5M10 13h6.5',
+  person: 'M12 3.5a4 4 0 1 0 0 8a4 4 0 1 0 0-8M4 21c1-4.2 4.1-6.5 8-6.5s7 2.3 8 6.5',
+  badge: 'M12 2.5l2.1 3.9 4.4.6-3.2 3 .8 4.3L12 12.2l-4.1 2.1.8-4.3-3.2-3 4.4-.6zM8.5 14.5L7 21.5l5-2.6 5 2.6-1.5-7',
+  gear: 'M12 8.8a3.2 3.2 0 1 0 0 6.4a3.2 3.2 0 1 0 0-6.4M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1',
+};
+const FIRE = '#e8590c', FIRE2 = '#c2255c', EMBER = '#e67700', POOL = '#1971c2', HEAL = '#2b8a3e', TGT = '#5c677d', MOVE = '#0b7285', WIN = '#3b5bdb', PET = '#7048e8', RINGC = '#8d6e1f';
+const P = (n, k, i, c, cd, e, extra) => Object.assign({ n: n, k: k, i: i, c: c, cd: cd, e: e, cmd: 'powexec_name ' + n }, extra || {});
+const ACT = {
+  flares: P('Flares', 'st', 'flare', FIRE, 2, 4, { d: 9, r: 80 }),
+  fireblast: P('Fire Blast', 'st', 'bolt', FIRE, 3, 5, { d: 14, r: 80 }),
+  blaze: P('Blaze', 'st', 'flame', FIRE2, 6, 8, { d: 24, r: 40 }),
+  blazingbolt: P('Blazing Bolt', 'st', 'snipe', FIRE2, 10, 10, { d: 32, r: 100 }),
+  aim: P('Aim', 'buff', 'aim', EMBER, 25, 5, { dur: 10 }),
+  rainoffire: P('Rain of Fire', 'aoe', 'rain', FIRE, 20, 15, { d: 10, r: 80, rad: 30 }),
+  fireball: P('Fire Ball', 'aoe', 'orb', FIRE, 10, 13, { d: 15, r: 80, rad: 25 }),
+  firebreath: P('Fire Breath', 'aoe', 'cone', FIRE2, 10, 12, { d: 16, r: 60, rad: 30 }),
+  inferno: P('Inferno', 'nuke', 'inferno', FIRE2, 60, 20, { d: 60, rad: 55 }),
+  ringoffire: P('Ring of Fire', 'st', 'ring', EMBER, 4, 5, { d: 6, r: 80, immob: true }),
+  firesword: P('Fire Sword', 'st', 'sword', FIRE2, 5, 7, { d: 20, r: 40 }),
+  combustion: P('Combustion', 'pb', 'burst', FIRE, 12, 11, { d: 12, rad: 45 }),
+  buildup: P('Build Up', 'buff', 'buildup', EMBER, 30, 5, { dur: 10 }),
+  burn: P('Burn', 'pb', 'burn', FIRE2, 16, 9, { d: 18, rad: 35 }),
+  hotfeet: P('Hot Feet', 'toggle', 'feet', FIRE, 0, 2, { drain: 0.6 }),
+  swordcircle: P('Fire Sword Circle', 'pb', 'swirl', FIRE2, 14, 14, { d: 17, rad: 40 }),
+  consume: P('Consume', 'drain', 'consume', EMBER, 45, 0, { d: 5, rad: 45 }),
+  hasten: P('Hasten', 'buff', 'hasten', POOL, 45, 8, { dur: 15 }),
+  aidself: P('Aid Self', 'heal', 'aid', HEAL, 12, 9, { heal: 30 }),
+  rest: P('Rest', 'rest', 'rest', HEAL, 30, 0, {}),
+  tough: P('Tough', 'toggle', 'shield', POOL, 0, 2, { drain: 0.25 }),
+  weave: P('Weave', 'toggle', 'weave', POOL, 0, 2, { drain: 0.25 }),
+  combatjumping: P('Combat Jumping', 'toggle', 'cj', POOL, 0, 1, { drain: 0.1 }),
+  brawl: P('Brawl', 'st', 'fist', POOL, 2, 3, { d: 6, r: 40 }),
+  jump: { n: 'Jump', k: 'move', i: 'jump', c: MOVE, cmd: '+up' },
+  autorun: { n: 'Autorun', k: 'move', i: 'autorun', c: MOVE, cmd: 'autorun' },
+  follow: { n: 'Follow target', k: 'move', i: 'follow', c: MOVE, cmd: 'follow' },
+  interact: { n: 'Interact', k: 'interact', i: 'hand', c: MOVE, cmd: 'interact_nearest', isNew: true },
+  unselect: { n: 'Clear target', k: 'target', i: 'clear', c: TGT, cmd: 'unselect' },
+  tnext: { n: 'Next enemy', k: 'target', i: 'next', c: TGT, cmd: 'target_enemy_next' },
+  tprev: { n: 'Previous enemy', k: 'target', i: 'prev', c: TGT, cmd: 'target_enemy_prev' },
+  tnear: { n: 'Nearest enemy', k: 'target', i: 'near', c: TGT, cmd: 'target_enemy_near' },
+  fnext: { n: 'Next ally', k: 'target', i: 'next', c: HEAL, cmd: 'target_friend_next' },
+  fprev: { n: 'Previous ally', k: 'target', i: 'prev', c: HEAL, cmd: 'target_friend_prev' },
+  fnear: { n: 'Nearest ally', k: 'target', i: 'near', c: HEAL, cmd: 'target_friend_near' },
+  assist: { n: 'Assist', k: 'target', i: 'assist', c: TGT, cmd: 'assist' },
+  ring_travel: { n: 'Travel ring', k: 'ring', i: 'wheel', c: RINGC, ring: 'travel' },
+  ring_insp: { n: 'Inspirations ring', k: 'ring', i: 'wheel', c: RINGC, ring: 'insp' },
+  ring_pets: { n: 'Pets and bots ring', k: 'ring', i: 'wheel', c: RINGC, ring: 'pets' },
+  ring_windows: { n: 'Windows ring', k: 'ring', i: 'wheel', c: RINGC, ring: 'windows' },
+  sprint: P('Sprint', 'toggle', 'sprint', MOVE, 0, 0, { drain: 0, note: 'no endurance cost (Solo Experience)' }),
+  superspeed: P('Super Speed', 'toggle', 'speed', MOVE, 0, 2, { drain: 0.3 }),
+  fly: P('Fly', 'toggle', 'fly', MOVE, 0, 2, { drain: 0.4 }),
+  superjump: P('Super Jump', 'toggle', 'sjump', MOVE, 0, 2, { drain: 0.3 }),
+  lrt: P('Long Range Teleport', 'click', 'tele', MOVE, 0, 0, { msg: 'Long Range Teleport: pick a destination' }),
+  ouro: P('Ouroboros Portal', 'click', 'portal', MOVE, 0, 0, { msg: 'Ouroboros Portal opened' }),
+  mission: P('Mission Transporter', 'click', 'door', MOVE, 0, 0, { msg: 'Transporting to your mission door' }),
+  basetp: P('Base Transporter', 'click', 'base', MOVE, 0, 0, { msg: 'Transporting to your base' }),
+  w_map: { n: 'Map', k: 'window', i: 'map', c: WIN, cmd: 'toggle map' },
+  w_powers: { n: 'Powers', k: 'window', i: 'star', c: WIN, cmd: 'toggle powers' },
+  w_enh: { n: 'Enhancements', k: 'window', i: 'hex', c: WIN, cmd: 'toggle enhancements' },
+  w_salvage: { n: 'Salvage', k: 'window', i: 'box', c: WIN, cmd: 'toggle salvage' },
+  w_recipes: { n: 'Recipes', k: 'window', i: 'scroll', c: WIN, cmd: 'toggle recipes' },
+  w_contacts: { n: 'Contacts', k: 'window', i: 'person', c: WIN, cmd: 'toggle contacts' },
+  w_badges: { n: 'Badges', k: 'window', i: 'badge', c: WIN, cmd: 'toggle badge' },
+  w_options: { n: 'Options', k: 'window', i: 'gear', c: WIN, cmd: 'toggle options' },
+  p_attack: { n: 'Attack', k: 'pet', i: 'sword', c: PET, cmd: 'petcom_all attack', pet: 'attack' },
+  p_follow: { n: 'Follow', k: 'pet', i: 'follow', c: PET, cmd: 'petcom_all follow', pet: 'follow' },
+  p_goto: { n: 'Go to', k: 'pet', i: 'pin', c: PET, cmd: 'petcom_all goto', pet: 'goto' },
+  p_stay: { n: 'Stay', k: 'pet', i: 'stop', c: PET, cmd: 'petcom_all stay', pet: 'stay' },
+  p_aggr: { n: 'Aggressive', k: 'pet', i: 'burst', c: PET, cmd: 'petcom_all aggressive', pet: 'Aggressive' },
+  p_def: { n: 'Defensive', k: 'pet', i: 'shield', c: PET, cmd: 'petcom_all defensive', pet: 'Defensive' },
+  p_pass: { n: 'Passive', k: 'pet', i: 'passive', c: PET, cmd: 'petcom_all passive', pet: 'Passive' },
+  p_dismiss: { n: 'Dismiss', k: 'pet', i: 'dismiss', c: PET, cmd: 'petcom_all dismiss', pet: 'dismiss' },
+  i_respite: { n: 'Respite', k: 'insp', i: 'insp', c: '#2f9e44', cmd: 'inspexec_name Respite', fx: 'heal' },
+  i_breath: { n: 'Catch a Breath', k: 'insp', i: 'insp', c: '#1c7ed6', cmd: 'inspexec_name Catch a Breath', fx: 'end' },
+  i_luck: { n: 'Luck', k: 'insp', i: 'insp', c: '#1098ad', cmd: 'inspexec_name Luck', fx: 'buff' },
+  i_enrage: { n: 'Enrage', k: 'insp', i: 'insp', c: '#e03131', cmd: 'inspexec_name Enrage', fx: 'buff' },
+  i_insight: { n: 'Insight', k: 'insp', i: 'insp', c: '#f59f00', cmd: 'inspexec_name Insight', fx: 'buff' },
+  i_sturdy: { n: 'Sturdy', k: 'insp', i: 'insp', c: '#e8590c', cmd: 'inspexec_name Sturdy', fx: 'buff' },
+  i_breakfree: { n: 'Break Free', k: 'insp', i: 'insp', c: '#9c36b5', cmd: 'inspexec_name Break Free', fx: 'mez' },
+  i_awaken: { n: 'Awaken', k: 'insp', i: 'insp', c: '#868e96', cmd: 'inspexec_name Awaken', fx: 'rez' },
+};
+const RINGS = {
+  travel: { n: 'Travel', items: ['sprint', 'superspeed', 'fly', 'superjump', 'lrt', 'ouro', 'mission', 'basetp'] },
+  insp: { n: 'Inspirations', items: ['i_respite', 'i_breath', 'i_luck', 'i_enrage', 'i_insight', 'i_sturdy', 'i_breakfree', 'i_awaken'] },
+  pets: { n: 'Pets and bots', items: ['p_attack', 'p_follow', 'p_goto', 'p_stay', 'p_aggr', 'p_def', 'p_pass', 'p_dismiss'] },
+  windows: { n: 'Windows', items: ['w_map', 'w_powers', 'w_enh', 'w_salvage', 'w_recipes', 'w_contacts', 'w_badges', 'w_options'] },
+};
+const CATS = [
+  { n: 'Powers', ids: ['flares', 'fireblast', 'blaze', 'blazingbolt', 'aim', 'rainoffire', 'fireball', 'firebreath', 'inferno', 'ringoffire', 'firesword', 'combustion', 'buildup', 'burn', 'hotfeet', 'swordcircle', 'consume', 'hasten', 'aidself', 'rest', 'tough', 'weave', 'combatjumping', 'brawl'] },
+  { n: 'Targeting', ids: ['tnext', 'tprev', 'tnear', 'unselect', 'fnext', 'fprev', 'fnear', 'assist'] },
+  { n: 'Movement', ids: ['jump', 'interact', 'follow', 'autorun'] },
+  { n: 'Rings', ids: ['ring_travel', 'ring_insp', 'ring_pets', 'ring_windows'] },
+  { n: 'Travel', ids: RINGS.travel.items },
+  { n: 'Windows', ids: RINGS.windows.items },
+  { n: 'Pets and bots', ids: RINGS.pets.items },
+  { n: 'Inspirations', ids: RINGS.insp.items },
+];
+const DEFAULT_BINDS = {
+  A: { '': 'jump', LT: 'flares', RT: 'ringoffire', LTRT: 'aidself' },
+  B: { '': 'unselect', LT: 'blaze', RT: 'combustion', LTRT: 'rest' },
+  X: { '': 'interact', LT: 'fireblast', RT: 'firesword', LTRT: 'hasten' },
+  Y: { '': 'follow', LT: 'blazingbolt', RT: 'buildup', LTRT: 'inferno' },
+  DUP: { '': 'ring_travel', LT: 'aim', RT: 'burn', LTRT: 'tough' },
+  DLEFT: { '': 'ring_insp', LT: 'rainoffire', RT: 'hotfeet', LTRT: 'weave' },
+  DRIGHT: { '': 'ring_pets', LT: 'fireball', RT: 'swordcircle', LTRT: 'combatjumping' },
+  DDOWN: { '': 'ring_windows', LT: 'firebreath', RT: 'consume', LTRT: 'brawl' },
+  LB: { '': 'tprev', LT: 'fprev', RT: 'fnear', LTRT: null },
+  RB: { '': 'tnext', LT: 'fnext', RT: 'assist', LTRT: null },
+  L3: { '': 'autorun', LT: null, RT: null, LTRT: null },
+  R3: { '': 'tnear', LT: null, RT: null, LTRT: null },
+  VIEW: { '': 'w_map', LT: null, RT: null, LTRT: null },
+};
+const CL = [['DLEFT', 278, 600, 'L'], ['DUP', 342, 556, 'U'], ['DRIGHT', 408, 600, 'R'], ['DDOWN', 342, 640, 'D'], ['LB', 558, 600, 'U'], ['RB', 722, 600, 'U'], ['X', 872, 600, 'L'], ['Y', 938, 556, 'U'], ['B', 1002, 600, 'R'], ['A', 938, 640, 'D']];
+const PET_OFF = { D: [[-27, 17], [27, 17], [0, 44]], U: [[-27, -17], [27, -17], [0, -44]], L: [[-17, -27], [-17, 27], [-44, 0]], R: [[17, -27], [17, 27], [44, 0]] };
+const KEYPOOL = (function () { const out = []; ['ALT', 'CTRL', 'SHIFT'].forEach(function (m) { for (let i = 1; i <= 12; i++) out.push(m + '+F' + i); }); ['ALT', 'CTRL'].forEach(function (m) { 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').forEach(function (l) { out.push(m + '+' + l); }); }); return out; })();
+const FAR = [[0, 120, 170], [110, 90, 214], [190, 140, 150], [320, 100, 240], [410, 160, 190], [560, 90, 262], [640, 130, 200], [760, 110, 232], [860, 150, 172], [1000, 100, 250], [1090, 140, 202], [1220, 120, 222], [1330, 130, 182]];
+const NEAR = [[20, 150, 232, 0.34], [190, 120, 300, 0.24], [330, 170, 200, 0.3], [960, 160, 262, 0.28], [1140, 130, 320, 0.22], [1290, 180, 232, 0.32]];
+const GLOW_SPOTS = [[700, 432], [392, 446], [905, 424]];
+const TK = { warn: ['#ffd43b', '#5c4b1b'], end: ['#74c0fc', '#1b3b5c'], good: ['#8ce99a', '#1f4d2c'], info: ['#e9edf3', '#3a4252'], dim: ['#aab3c2', '#2c3442'] };
+const mix = function (a, b, t) { const p = function (h) { return [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)]; }; const x = p(a), y = p(b); return '#' + x.map(function (v, i) { return Math.round(v + (y[i] - v) * t).toString(16).padStart(2, '0'); }).join(''); };
+const iconBg = function (c) { return 'radial-gradient(circle at 35% 30%, ' + mix(c, '#ffffff', 0.3) + ', ' + c + ' 58%, ' + mix(c, '#000000', 0.5) + ')'; };
+const wedge = function (i, n) { const cx = 180, cy = 180, r0 = 64, r1 = 172, step = 360 / n; const a0 = (-90 + (i - 0.5) * step + 1.5) * Math.PI / 180, a1 = (-90 + (i + 0.5) * step - 1.5) * Math.PI / 180; const pt = function (r, a) { return (cx + r * Math.cos(a)).toFixed(1) + ' ' + (cy + r * Math.sin(a)).toFixed(1); }; return 'M' + pt(r1, a0) + ' A' + r1 + ' ' + r1 + ' 0 0 1 ' + pt(r1, a1) + ' L' + pt(r0, a1) + ' A' + r0 + ' ' + r0 + ' 0 0 0 ' + pt(r0, a0) + ' Z'; };
+const WEDGES = [0, 1, 2, 3, 4, 5, 6, 7].map(function (i) { return wedge(i, 8); });
+const conCol = function (d) { return d <= -2 ? '#69db7c' : d === -1 ? '#4dabf7' : d === 0 ? '#f1f3f5' : d === 1 ? '#ffd43b' : d === 2 ? '#ff922b' : '#ff6b6b'; };
+const clone = function (o) { return JSON.parse(JSON.stringify(o)); };
+const mkGame = function () {
+  return {
+    uid: 1, binds: clone(DEFAULT_BINDS), bindVer: 1,
+    settings: { swap: true, petals: true, autoTarget: true, hold: true, fast: true },
+    latched: { LT: false, RT: false },
+    hero: { x: 640, y: 478, hp: 100, end: 100, lvl: 8, xp: 42, autorun: false, goal: null, jumpUntil: 0 },
+    enemies: [
+      { id: 'e1', n: 'Blood Brother Brawler', rank: 'Minion', lvl: 7, x: 470, y: 400, hp: 60, max: 60, alive: true, respawnAt: 0, immobUntil: 0 },
+      { id: 'e2', n: 'Blood Brother Slicer', rank: 'Minion', lvl: 8, x: 800, y: 362, hp: 60, max: 60, alive: true, respawnAt: 0, immobUntil: 0 },
+      { id: 'e3', n: 'Blood Brother Chopper', rank: 'Minion', lvl: 8, x: 600, y: 322, hp: 60, max: 60, alive: true, respawnAt: 0, immobUntil: 0 },
+      { id: 'e4', n: 'Damned', rank: 'Lieutenant', lvl: 9, x: 960, y: 344, hp: 110, max: 110, alive: true, respawnAt: 0, immobUntil: 0 },
+    ],
+    bot: { x: 520, y: 470, alive: true, mode: 'follow', stance: 'Defensive', respawnAt: 0, nextHit: 0, tgt: null, goal: null },
+    glowie: { spot: 0, alive: true, respawnAt: 0, found: 0 },
+    target: null, cds: {}, cdTotal: {}, toggles: {}, buffs: {},
+    insp: { i_respite: 3, i_breath: 2, i_luck: 2, i_enrage: 2, i_insight: 1, i_sturdy: 1, i_breakfree: 1, i_awaken: 1 },
+    ring: null, menu: null, logs: [], toasts: [], floaters: [], flash: {},
+    combatUntil: 0, nextHurt: 0, nextAura: 0, camX: 0, pad: { connected: false, id: '' }, focused: false,
+  };
+};
+const EMPTY_RING = { slices: [], items: [], title: '', selName: '', selCmd: '' };
+const EMPTY_MENU = { t0: false, t1: false, t2: false, tabs: [], tabL: [], tabR: [], btns: [], btnName: '', slots: [], cats: [], acts: [], d1: '', d2: '', lines: [], sets: [], hints: [], msg: '', reset: null, close: null };
+
+class Component extends DCLogic {
+  get G() {
+    if (!this._g) {
+      this._g = mkGame();
+      this.src = { pad: {}, key: {}, ptr: {} };
+      this.kb = {}; this.vs = { L: { x: 0, y: 0 }, R: { x: 0, y: 0 } }; this.sd = {};
+      this.padAxes = { lx: 0, ly: 0, rx: 0, ry: 0 }; this.padPrev = {}; this.drag = null;
+    }
+    return this._g;
+  }
+  componentDidMount() {
+    this._alive = true;
+    const loop = (ts) => {
+      if (!this._alive) return;
+      try { this.frame(ts); } catch (err) { if (!this._warned) { this._warned = true; try { console.warn(err); } catch (x) { } } }
+      this.raf = requestAnimationFrame(loop);
+    };
+    this.raf = requestAnimationFrame(loop);
+  }
+  componentWillUnmount() { this._alive = false; try { cancelAnimationFrame(this.raf); } catch (x) { } }
+  repaint() { this.dirty = true; if (this._alive) { try { this.forceUpdate(); } catch (x) { } } }
+
+  handlers() {
+    if (this._h) return this._h;
+    this._h = {
+      onKeyDown: (e) => this.onKey(e, true),
+      onKeyUp: (e) => this.onKey(e, false),
+      onFocus: () => { this.G.focused = true; this.repaint(); },
+      onBlur: () => { this.G.focused = false; this.releaseSource('key'); this.kb = {}; this.repaint(); },
+      noMenu: (e) => { try { e.preventDefault(); } catch (x) { } },
+      close: () => { this.G.menu = null; this.repaint(); },
+      reset: () => { const g = this.G; g.binds = clone(DEFAULT_BINDS); g.bindVer++; if (g.menu) g.menu.msg = 'Default bindings restored'; this.repaint(); },
+    };
+    return this._h;
+  }
+
+  onKey(e, down) {
+    this.G;
+    const k = e.key && e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    const btn = KEYS[k];
+    const axis = k === 'w' || k === 'a' || k === 's' || k === 'd';
+    if (!btn && !axis) return;
+    try { e.preventDefault(); } catch (x) { }
+    if (e.repeat) return;
+    if (axis) { this.kb[k] = down; return; }
+    if (down) this.press(btn, 'key'); else this.release(btn, 'key');
+  }
+
+  isHeld(b) { const s = this.src; return !!((s.pad && s.pad[b]) || (s.key && s.key[b]) || (s.ptr && s.ptr[b])); }
+  layer() { const g = this.G; const lt = this.isHeld('LT') || g.latched.LT, rt = this.isHeld('RT') || g.latched.RT; return lt && rt ? 'LTRT' : lt ? 'LT' : rt ? 'RT' : ''; }
+  press(b, src) { this.G; const s = this.src[src] || (this.src[src] = {}); if (s[b]) return; const was = this.isHeld(b); s[b] = true; if (!was) this.onDown(b); this.dirty = true; }
+  release(b, src) { const s = this.src[src]; if (!s || !s[b]) return; delete s[b]; if (!this.isHeld(b)) this.onUp(b); this.dirty = true; }
+  releaseSource(src) { const s = this.src && this.src[src]; if (!s) return; Object.keys(s).forEach((b) => this.release(b, src)); }
+
+  onDown(b) {
+    const g = this.G, now = Date.now();
+    g.flash[b] = now + 160;
+    if (b === 'MENU') { this.toggleMenu(); return; }
+    if (g.menu) { this.menuInput(b); return; }
+    if (b === 'LT' || b === 'RT') return;
+    if (g.ring) { this.ringButton(b); return; }
+    const L = this.layer();
+    const id = (g.binds[b] || {})[L];
+    if (!id) { if (L) this.toast('Nothing on ' + this.comboText(L, b) + ' yet. Bind it in the menu.', 'dim'); return; }
+    const a = ACT[id];
+    if (a.k === 'ring') { g.ring = { id: a.ring, opener: b, at: now, sel: -1, sticky: !g.settings.hold }; return; }
+    this.use(id, b, L, null);
+  }
+  onUp(b) { const g = this.G; if (g.ring && g.ring.opener === b && !g.menu) this.ringRelease(); }
+
+  ringButton(b) {
+    const g = this.G, r = g.ring;
+    if (b === 'A') { if (r.sel >= 0) this.useRingSlice(r.sel); else { g.ring = null; this.toast('Ring closed', 'dim'); } return; }
+    if (b === 'B' || (b === r.opener && r.sticky)) { g.ring = null; this.toast('Ring closed', 'dim'); return; }
+    const dp = { DUP: 0, DRIGHT: 2, DDOWN: 4, DLEFT: 6 };
+    if (r.sticky && dp[b] !== undefined) r.sel = dp[b];
+  }
+  ringRelease() {
+    const g = this.G, r = g.ring;
+    if (!r || r.sticky) return;
+    if (r.sel >= 0) { this.useRingSlice(r.sel); return; }
+    if (Date.now() - r.at < 350) { r.sticky = true; return; }
+    g.ring = null; this.toast('Ring closed', 'dim');
+  }
+  useRingSlice(i) { const g = this.G, r = g.ring; if (!r) return; const id = RINGS[r.id].items[i]; const opener = r.opener, rid = r.id; g.ring = null; this.use(id, opener, '', rid); }
+
+  toggleMenu() { const g = this.G; if (g.menu) g.menu = null; else { g.ring = null; g.menu = { tab: 0, col: 0, bi: 4, si: 1, cat: 0, ai: 0, set: 0, msg: '' }; } this.dirty = true; }
+  slotId() { const g = this.G, m = g.menu; return (g.binds[EDIT_BTNS[m.bi]] || {})[LAYERS[m.si]] || null; }
+  comboText(L, b) { return (L ? (L === 'LTRT' ? 'LT + RT + ' : L + ' + ') : '') + BTN_NAME[b]; }
+  assign(id) { const g = this.G, m = g.menu; const b = EDIT_BTNS[m.bi], L = LAYERS[m.si]; g.binds[b][L] = id; g.bindVer++; m.col = 1; m.msg = id ? this.comboText(L, b) + ' now uses ' + ACT[id].n : 'Cleared ' + this.comboText(L, b); this.dirty = true; }
+  flipSetting(k) { const g = this.G; g.settings[k] = !g.settings[k]; if (g.menu) g.menu.msg = ''; this.dirty = true; }
+  menuInput(b) {
+    const g = this.G, m = g.menu; if (!m) return;
+    const v = b === 'DUP' ? -1 : b === 'DDOWN' ? 1 : 0;
+    if (b === 'LB' || b === 'RB') { m.tab = (m.tab + (b === 'RB' ? 1 : 2)) % 3; return; }
+    if (m.tab === 0) {
+      if (m.col === 0) {
+        if (v) m.bi = (m.bi + v + EDIT_BTNS.length) % EDIT_BTNS.length;
+        else if (b === 'DRIGHT' || b === 'A') m.col = 1;
+        else if (b === 'B') this.toggleMenu();
+      } else if (m.col === 1) {
+        if (v) m.si = (m.si + v + 4) % 4;
+        else if (b === 'DLEFT' || b === 'B') m.col = 0;
+        else if (b === 'DRIGHT' || b === 'A') {
+          m.col = 2; const id = this.slotId(); const ci = id ? CATS.findIndex((c) => c.ids.indexOf(id) >= 0) : -1;
+          if (ci >= 0) { m.cat = ci; m.ai = CATS[ci].ids.indexOf(id); } else m.ai = 0;
+        } else if (b === 'Y') this.assign(null);
+      } else {
+        const n = CATS[m.cat].ids.length;
+        if (v) m.ai = Math.max(0, Math.min(n - 1, m.ai + v * 3));
+        else if (b === 'DLEFT') { if (m.ai % 3 === 0) { m.cat = (m.cat + CATS.length - 1) % CATS.length; m.ai = 0; } else m.ai--; }
+        else if (b === 'DRIGHT') { if (m.ai % 3 === 2 || m.ai === n - 1) { m.cat = (m.cat + 1) % CATS.length; m.ai = 0; } else m.ai++; }
+        else if (b === 'A') this.assign(CATS[m.cat].ids[m.ai]);
+        else if (b === 'B') m.col = 1;
+        else if (b === 'Y') this.assign(null);
+      }
+    } else if (m.tab === 2) {
+      if (v) m.set = (m.set + v + SETTINGS.length) % SETTINGS.length;
+      else if (b === 'A') this.flipSetting(SETTINGS[m.set][0]);
+      else if (b === 'B') this.toggleMenu();
+    } else if (b === 'B') this.toggleMenu();
+  }
+
+  toast(text, kind) { const g = this.G; g.toasts.unshift({ id: g.uid++, t: Date.now(), text: text, kind: kind || 'info' }); g.toasts = g.toasts.slice(0, 3); this.dirty = true; }
+  floater(x, y, text, col, now) { const g = this.G; g.floaters.push({ id: g.uid++, t: now || Date.now(), x: x, y: y, text: text, col: col }); if (g.floaters.length > 14) g.floaters.shift(); }
+  gainXp(n) { const h = this.G.hero; h.xp += n; if (h.xp >= 100) { h.xp -= 100; h.lvl++; this.toast('Level up! Level ' + h.lvl, 'good'); } }
+  distTo(x, y) { const h = this.G.hero; return Math.round(Math.hypot((x - h.x) / 6, (h.y - y) / 3)); }
+  alive() { return this.G.enemies.filter((e) => e.alive); }
+  byDist() { return this.alive().map((e) => [e, this.distTo(e.x, e.y)]).sort((a, b) => a[1] - b[1]).map((p) => p[0]); }
+  curEnemy() { const g = this.G; if (!g.target || g.target === 'bot') return null; const e = g.enemies.find((x) => x.id === g.target); return e && e.alive ? e : null; }
+
+  keyMap() {
+    const g = this.G;
+    if (this._km && this._kmv === g.bindVer) return this._km;
+    const combo = {}, ring = {}, lines = []; let i = 0;
+    const next = () => KEYPOOL[i++] || 'spare key';
+    LAYERS.forEach((L) => EDIT_BTNS.forEach((b) => {
+      const id = (g.binds[b] || {})[L]; if (!id) return; const a = ACT[id]; if (!a.cmd) return;
+      const k = next(); combo[L + '|' + b] = k; lines.push({ k: k, cmd: a.cmd, via: this.comboText(L, b), isNew: !!a.isNew });
+    }));
+    Object.keys(RINGS).forEach((r) => RINGS[r].items.forEach((id, j) => { const k = next(); ring[r + '|' + j] = k; lines.push({ k: k, cmd: ACT[id].cmd, via: RINGS[r].n + ' ring', isNew: false }); }));
+    this._km = { combo: combo, ring: ring, lines: lines }; this._kmv = g.bindVer; return this._km;
+  }
+  logCmd(id, b, L, rid) {
+    const g = this.G, a = ACT[id], km = this.keyMap();
+    const key = rid ? km.ring[rid + '|' + RINGS[rid].items.indexOf(id)] : km.combo[L + '|' + b];
+    const combo = []; if (!rid && L) (L === 'LTRT' ? ['LT', 'RT'] : [L]).forEach((x) => combo.push(x)); combo.push(b);
+    g.logs.unshift({ id: g.uid++, t: Date.now(), combo: combo, name: a.n + (rid ? '  ·  ' + RINGS[rid].n + ' ring' : ''), line: (key || 'spare key') + '  →  ' + a.cmd + (a.isNew ? '  (new)' : '') });
+    g.logs = g.logs.slice(0, 3);
+  }
+
+  ready(id, a, now) {
+    const g = this.G, left = (g.cds[id] || 0) - now;
+    if (left > 0) { this.toast(a.n + ' is recharging · ' + (left / 1000).toFixed(1) + ' s', 'warn'); return false; }
+    if (a.e && g.hero.end < a.e) { this.toast('Not enough endurance for ' + a.n, 'end'); return false; }
+    return true;
+  }
+  spend(id, a, now) {
+    const g = this.G; const total = (a.cd || 0) * (g.settings.fast ? 1 : 3) * ((g.buffs.hasten || 0) > now ? 0.65 : 1);
+    g.cds[id] = now + total * 1000; g.cdTotal[id] = Math.max(0.1, total); g.hero.end = Math.max(0, g.hero.end - (a.e || 0)); g.combatUntil = now + 7000;
+  }
+  dmgMult(now) { const b = this.G.buffs; let m = 1; if ((b.aim || 0) > now) m += 0.25; if ((b.buildup || 0) > now) m += 0.5; if ((b.i_enrage || 0) > now) m += 0.25; return m; }
+  hit(e, dmg, now) {
+    const g = this.G; if (!e.alive) return;
+    e.hp = Math.max(0, e.hp - dmg); this.floater(e.x, e.y - 120, '-' + dmg, '#ffa94d', now); g.combatUntil = now + 7000;
+    if (e.hp <= 0) { e.alive = false; e.respawnAt = now + 7000; if (g.target === e.id) g.target = null; this.toast('Defeated ' + e.n, 'good'); this.gainXp(e.rank === 'Lieutenant' ? 18 : 9); }
+  }
+  outOfRange(a) { if (a.k !== 'st' && a.k !== 'aoe') return false; const e = this.curEnemy(); return !!e && this.distTo(e.x, e.y) > (a.r || 80); }
+
+  use(id, b, L, rid) {
+    const g = this.G, a = ACT[id], now = Date.now(), h = g.hero;
+    this.logCmd(id, b, L, rid);
+    if (a.k === 'st' || a.k === 'aoe') {
+      let e = this.curEnemy();
+      if (!e) {
+        if (!g.settings.autoTarget) { this.toast('No target. RB cycles enemies, R3 picks the nearest.', 'warn'); return; }
+        e = this.byDist()[0]; if (!e) { this.toast('No enemies left. They come back in a moment.', 'warn'); return; }
+        g.target = e.id; this.toast('Nothing targeted, so the nearest enemy was picked', 'info');
+      }
+      const d = this.distTo(e.x, e.y);
+      if (d > (a.r || 80)) { this.toast(e.n + ' is out of range (' + d + ' ft, ' + a.n + ' reaches ' + a.r + ')', 'warn'); return; }
+      if (!this.ready(id, a, now)) return;
+      this.spend(id, a, now);
+      const dmg = Math.round(a.d * this.dmgMult(now));
+      if (a.k === 'aoe') this.alive().forEach((o) => { if (Math.hypot((o.x - e.x) / 6, (o.y - e.y) / 3) <= (a.rad || 25)) this.hit(o, o === e ? dmg : Math.round(dmg * 0.8), now); });
+      else this.hit(e, dmg, now);
+      if (a.immob && e.alive) { e.immobUntil = now + 4000; this.floater(e.x, e.y - 150, 'Immobilized', '#ffd43b', now); }
+      return;
+    }
+    if (a.k === 'pb' || a.k === 'drain' || a.k === 'nuke') {
+      if (!this.ready(id, a, now)) return;
+      this.spend(id, a, now);
+      const hits = this.alive().filter((o) => this.distTo(o.x, o.y) <= (a.rad || 40));
+      const dmg = Math.round((a.d || 0) * this.dmgMult(now));
+      hits.forEach((o) => this.hit(o, dmg, now));
+      if (a.k === 'drain') { const gain = Math.round(Math.min(100 - h.end, 30 + 10 * hits.length)); h.end += gain; this.floater(h.x, h.y - 170, '+' + gain + ' END', '#74c0fc', now); }
+      if (a.k === 'nuke') { h.end = 0; this.toast('Inferno crash: endurance drained', 'end'); }
+      if (!hits.length) this.toast(a.n + ' hit nothing. Move closer with the left stick.', 'warn');
+      return;
+    }
+    if (a.k === 'buff') { if (!this.ready(id, a, now)) return; this.spend(id, a, now); g.buffs[id] = now + a.dur * 1000; this.floater(h.x, h.y - 170, a.n, '#ffd43b', now); return; }
+    if (a.k === 'heal' || a.k === 'rest') {
+      if (!this.ready(id, a, now)) return; this.spend(id, a, now);
+      const amt = a.k === 'rest' ? 25 : a.heal; h.hp = Math.min(100, h.hp + amt); if (a.k === 'rest') h.end = Math.min(100, h.end + 40);
+      this.floater(h.x, h.y - 170, '+' + amt + ' HP', '#8ce99a', now); return;
+    }
+    if (a.k === 'toggle') {
+      if (g.toggles[id]) { delete g.toggles[id]; this.toast(a.n + ' off', 'dim'); return; }
+      if (a.e && h.end < a.e) { this.toast('Not enough endurance for ' + a.n, 'end'); return; }
+      g.toggles[id] = true; this.toast(a.n + ' on' + (a.note ? ' · ' + a.note : ''), 'info'); return;
+    }
+    if (a.k === 'click') { this.toast(a.msg, 'info'); return; }
+    if (a.k === 'window') { this.toast(a.n + ' window opened', 'info'); return; }
+    if (a.k === 'move') {
+      if (id === 'jump') { h.jumpUntil = now + 520; return; }
+      if (id === 'autorun') { h.autorun = !h.autorun; this.toast('Autorun ' + (h.autorun ? 'on' : 'off'), 'dim'); return; }
+      const e = this.curEnemy();
+      if (!e && !(g.target === 'bot' && g.bot.alive)) { this.toast('Follow needs a target', 'warn'); return; }
+      const tx = e ? e.x : g.bot.x, ty = e ? e.y : g.bot.y;
+      h.goal = { x: tx + (tx > h.x ? -40 : 40), y: Math.max(420, ty + 60) }; this.toast('Following ' + (e ? e.n : 'Tank Bot'), 'dim'); return;
+    }
+    if (a.k === 'interact') {
+      const s = GLOW_SPOTS[g.glowie.spot];
+      if (!g.glowie.alive || this.distTo(s[0], s[1]) > 30) { this.toast('Nothing to interact with nearby', 'warn'); return; }
+      g.glowie.alive = false; g.glowie.found++; g.glowie.respawnAt = now + 4500; g.glowie.spot = (g.glowie.spot + 1) % GLOW_SPOTS.length;
+      this.toast('Searched the stash · clue ' + g.glowie.found + ' found', 'good'); return;
+    }
+    if (a.k === 'target') { this.targetCmd(id); return; }
+    if (a.k === 'insp') {
+      if (!g.insp[id]) { this.toast('No ' + a.n + ' left', 'warn'); return; }
+      if (a.fx === 'rez') { this.toast('Awaken only works while defeated', 'warn'); return; }
+      g.insp[id]--;
+      if (a.fx === 'heal') h.hp = Math.min(100, h.hp + 25);
+      if (a.fx === 'end') h.end = Math.min(100, h.end + 25);
+      if (a.fx === 'buff') g.buffs[id] = now + 20000;
+      this.floater(h.x, h.y - 170, a.n, '#e9edf3', now); return;
+    }
+    if (a.k === 'pet') { this.petCmd(a, now); }
+  }
+  targetCmd(id) {
+    const g = this.G, list = this.byDist();
+    if (id === 'unselect') { g.target = null; return; }
+    if (id === 'fnext' || id === 'fprev' || id === 'fnear') { if (!g.bot.alive) { this.toast('No allies nearby', 'warn'); return; } g.target = 'bot'; return; }
+    if (id === 'assist') {
+      if (g.target === 'bot' && g.bot.tgt) { const e = g.enemies.find((x) => x.id === g.bot.tgt && x.alive); if (e) { g.target = e.id; return; } }
+      this.toast('Assist: target an ally who is attacking', 'warn'); return;
+    }
+    if (!list.length) { this.toast('No enemies in view', 'warn'); return; }
+    if (id === 'tnear') { g.target = list[0].id; return; }
+    const i = list.findIndex((e) => e.id === g.target);
+    if (i < 0) { g.target = (id === 'tnext' ? list[0] : list[list.length - 1]).id; return; }
+    g.target = list[(i + (id === 'tnext' ? 1 : list.length - 1)) % list.length].id;
+  }
+  petCmd(a, now) {
+    const g = this.G, b = g.bot;
+    if (a.pet === 'dismiss') { if (!b.alive) { this.toast('No bot to dismiss', 'warn'); return; } b.alive = false; b.respawnAt = now + 6000; if (g.target === 'bot') g.target = null; this.toast('Tank Bot dismissed. It comes back in 6 s for this demo.', 'dim'); return; }
+    if (!b.alive) { this.toast('No bot summoned', 'warn'); return; }
+    if (a.pet === 'attack') { const e = this.curEnemy() || this.byDist()[0]; if (!e) { this.toast('No enemy for the bot', 'warn'); return; } b.mode = 'attack'; b.tgt = e.id; this.toast('Tank Bot attacks ' + e.n, 'info'); return; }
+    if (a.pet === 'follow' || a.pet === 'stay' || a.pet === 'goto') {
+      b.mode = a.pet;
+      if (a.pet === 'goto') { const e = this.curEnemy(); b.goal = e ? { x: e.x + 50, y: Math.min(478, e.y + 40) } : { x: g.hero.x + 170, y: g.hero.y - 20 }; }
+      this.toast('Tank Bot: ' + a.n, 'info'); return;
+    }
+    b.stance = a.pet; this.toast('Tank Bot stance: ' + a.pet, 'info');
+  }
+
+  pollPad() {
+    const g = this.G; let pad = null;
+    try { const list = navigator.getGamepads ? navigator.getGamepads() : null; if (list) { for (let i = 0; i < list.length; i++) { if (list[i] && list[i].connected) { pad = list[i]; break; } } } } catch (x) { pad = null; }
+    if (!pad) {
+      if (g.pad.connected) { g.pad = { connected: false, id: '' }; this.releaseSource('pad'); this.padPrev = {}; }
+      this.padAxes = { lx: 0, ly: 0, rx: 0, ry: 0 }; return;
+    }
+    if (!g.pad.connected) g.pad = { connected: true, id: String(pad.id || 'Gamepad').slice(0, 60) };
+    const MAP = ['A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'VIEW', 'MENU', 'L3', 'R3', 'DUP', 'DDOWN', 'DLEFT', 'DRIGHT'];
+    for (let i = 0; i < MAP.length; i++) {
+      const bt = pad.buttons[i]; if (!bt) continue;
+      const name = MAP[i], was = !!this.padPrev[name];
+      const val = typeof bt === 'object' ? Math.max(bt.value || 0, bt.pressed ? 1 : 0) : bt;
+      const down = was ? val > 0.2 : val > 0.35;
+      if (down !== was) { this.padPrev[name] = down; if (down) this.press(name, 'pad'); else this.release(name, 'pad'); }
+    }
+    const ax = pad.axes || [], dz = (v) => (Math.abs(v || 0) < 0.18 ? 0 : v);
+    this.padAxes = { lx: dz(ax[0]), ly: dz(ax[1]), rx: dz(ax[2]), ry: dz(ax[3]) };
+  }
+  axes() {
+    const pa = this.padAxes, kb = this.kb, vs = this.vs;
+    const kx = (kb.d ? 1 : 0) - (kb.a ? 1 : 0), ky = (kb.s ? 1 : 0) - (kb.w ? 1 : 0);
+    const pick = (c) => c.reduce((m, v) => (Math.hypot(v[0], v[1]) > Math.hypot(m[0], m[1]) ? v : m), [0, 0]);
+    return { L: pick([[pa.lx, pa.ly], [kx, ky], [vs.L.x, vs.L.y]]), R: pick([[pa.rx, pa.ry], [vs.R.x, vs.R.y]]) };
+  }
+  frame(ts) {
+    const g = this.G, now = Date.now(), h = g.hero;
+    const dt = Math.min(0.05, Math.max(0, (ts - (this.lastTs || ts)) / 1000)); this.lastTs = ts;
+    this.pollPad();
+    const ax = this.axes(), L = ax.L, R = ax.R, mag = (p) => Math.hypot(p[0], p[1]);
+    if (g.ring && !g.menu) {
+      let v = null; if (mag(L) > 0.5) v = L; if (mag(R) > 0.5 && (!v || mag(R) > mag(v))) v = R;
+      const d = this.drag; if (d && d.name === g.ring.opener && Math.hypot(d.dx, d.dy) > 16) v = [d.dx, d.dy];
+      if (v) { const deg = Math.atan2(v[1], v[0]) * 180 / Math.PI; const i = Math.round(((deg + 90 + 360) % 360) / 45) % 8; if (i !== g.ring.sel) { g.ring.sel = i; this.dirty = true; } }
+    } else if (!g.menu) {
+      if (mag(L) > 0.05) { h.x += L[0] * 260 * dt; h.y += L[1] * 110 * dt; h.goal = null; if (h.autorun && L[1] > 0.3) h.autorun = false; }
+      if (Math.abs(R[0]) > 0.05) g.camX = Math.max(-90, Math.min(90, g.camX + R[0] * 140 * dt));
+      if (h.autorun) { h.y -= 60 * dt; if (h.y <= 420) { h.autorun = false; this.toast('Autorun stopped', 'dim'); } }
+      if (h.goal) { const dx = h.goal.x - h.x, dy = h.goal.y - h.y, dd = Math.hypot(dx, dy); if (dd < 8) h.goal = null; else { const sp = 240 * dt; h.x += dx / dd * Math.min(sp, dd); h.y += dy / dd * Math.min(sp, dd); } }
+    }
+    h.x = Math.max(250, Math.min(1030, h.x)); h.y = Math.max(420, Math.min(478, h.y));
+    const inCombat = g.combatUntil > now;
+    let drain = 0; Object.keys(g.toggles).forEach((t) => { drain += ACT[t].drain || 0; });
+    h.end = Math.max(0, Math.min(100, h.end + (2.2 - drain) * dt));
+    if (h.end <= 0 && drain > 0) { Object.keys(g.toggles).forEach((t) => { if ((ACT[t].drain || 0) > 0) delete g.toggles[t]; }); this.toast('Out of endurance, so the toggles dropped', 'end'); }
+    if (!inCombat) h.hp = Math.min(100, h.hp + 1.2 * dt);
+    if (inCombat && now > g.nextHurt) {
+      g.nextHurt = now + 2300;
+      const near = this.alive().filter((e) => this.distTo(e.x, e.y) < 85);
+      if (near.length) {
+        let dmg = 2 + Math.random() * 3 + near.length;
+        if (g.toggles.tough) dmg *= 0.65; if (g.toggles.weave) dmg *= 0.85;
+        if ((g.buffs.i_sturdy || 0) > now || (g.buffs.i_luck || 0) > now) dmg *= 0.7;
+        dmg = Math.round(dmg); h.hp = Math.max(5, h.hp - dmg); this.floater(h.x, h.y - 170, '-' + dmg, '#ff6b6b', now);
+      }
+    }
+    if (g.toggles.hotfeet && now > g.nextAura) { g.nextAura = now + 1500; this.alive().filter((e) => this.distTo(e.x, e.y) <= 40).forEach((e) => this.hit(e, 4, now)); }
+    g.enemies.forEach((e) => { if (!e.alive && now > e.respawnAt) { e.alive = true; e.hp = e.max; } });
+    if (!g.glowie.alive && now > g.glowie.respawnAt) g.glowie.alive = true;
+    this.botTick(dt, now);
+    g.toasts = g.toasts.filter((t) => now - t.t < 2600);
+    g.logs = g.logs.filter((l) => now - l.t < 7000);
+    g.floaters = g.floaters.filter((f) => now - f.t < 1100);
+    if (this.dirty || now - (this.lastPaint || 0) > 50) { this.lastPaint = now; this.dirty = false; this.forceUpdate(); }
+  }
+  botTick(dt, now) {
+    const g = this.G, b = g.bot, h = g.hero;
+    if (!b.alive) { if (now > b.respawnAt) { b.alive = true; b.mode = 'follow'; b.tgt = null; b.x = h.x - 120; b.y = h.y - 8; this.toast('Tank Bot is back', 'dim'); } return; }
+    if (b.stance === 'Aggressive' && b.mode !== 'attack' && g.combatUntil > now) { const e = this.byDist()[0]; if (e) { b.mode = 'attack'; b.tgt = e.id; } }
+    let goal = null;
+    if (b.mode === 'follow') goal = { x: h.x + (h.x > 400 ? -120 : 120), y: h.y - 8 };
+    else if (b.mode === 'goto' && b.goal) goal = b.goal;
+    else if (b.mode === 'attack') { const e = g.enemies.find((x) => x.id === b.tgt && x.alive); if (!e) { b.mode = 'follow'; b.tgt = null; } else goal = { x: e.x + (e.x > h.x ? -50 : 50), y: Math.min(478, e.y + 26) }; }
+    if (goal) { const dx = goal.x - b.x, dy = goal.y - b.y, dd = Math.hypot(dx, dy); if (dd > 6) { const sp = 200 * dt; b.x += dx / dd * Math.min(sp, dd); b.y += dy / dd * Math.min(sp, dd); } }
+    if (b.mode === 'attack' && b.stance !== 'Passive' && now > b.nextHit) { const e = g.enemies.find((x) => x.id === b.tgt && x.alive); if (e && Math.hypot(e.x - b.x, e.y - b.y) < 90) { b.nextHit = now + 1500; this.hit(e, 5 + Math.round(Math.random() * 3), now); } }
+  }
+
+  ptrDown(name, e) {
+    this.G;
+    try { e.preventDefault(); } catch (x) { }
+    if ((name === 'LT' || name === 'RT') && e && e.pointerType === 'mouse') { const g = this.G; g.latched[name] = !g.latched[name]; g.flash[name] = Date.now() + 160; this.repaint(); return; }
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch (x) { }
+    this.drag = { name: name, x0: e.clientX, y0: e.clientY, dx: 0, dy: 0 };
+    this.press(name, 'ptr'); this.repaint();
+  }
+  ptrMove(name, e) { const d = this.drag; if (!d || d.name !== name) return; d.dx = e.clientX - d.x0; d.dy = e.clientY - d.y0; }
+  ptrUp(name) { if (this.drag && this.drag.name === name) this.drag = null; this.release(name, 'ptr'); this.repaint(); }
+  stickDown(side, e) { this.G; try { e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId); } catch (x) { } this.sd[side] = { x0: e.clientX, y0: e.clientY, t0: Date.now(), moved: false }; }
+  stickMove(side, e) {
+    const d = this.sd[side]; if (!d) return;
+    const dx = e.clientX - d.x0, dy = e.clientY - d.y0; let x = dx / 44, y = dy / 44; const m = Math.hypot(x, y); if (m > 1) { x /= m; y /= m; }
+    this.vs[side] = { x: x, y: y }; if (Math.hypot(dx, dy) > 8) d.moved = true;
+  }
+  stickUp(side) {
+    const d = this.sd[side]; this.sd[side] = null; this.vs[side] = { x: 0, y: 0 };
+    if (d && !d.moved && Date.now() - d.t0 < 300) { const b = side === 'L' ? 'L3' : 'R3'; this.press(b, 'ptr'); this.release(b, 'ptr'); }
+    this.repaint();
+  }
+
+  glyph(b, s) {
+    if (CHEV[b]) return { isD: true, isT: false, chev: CHEV[b], txt: '', ic: Math.round(s * 0.72), w: s, css: 'width:' + s + 'px; height:' + s + 'px; border-radius:50%; background:#1d222b; border:1.5px solid #8b95a5; color:#e9edf3;' };
+    if (FACE[b]) return { isD: false, isT: true, chev: '', txt: b, ic: 0, w: s, css: 'width:' + s + 'px; height:' + s + 'px; border-radius:50%; background:' + FACE[b][0] + '; color:' + FACE[b][1] + '; border:1.5px solid rgba(255,255,255,.35); font-size:' + Math.round(s * 0.58) + 'px;' };
+    const t = b === 'VIEW' ? 'VIEW' : b === 'MENU' ? 'MENU' : b;
+    const w = Math.round(s * (t.length > 2 ? 2 : 1.4));
+    return { isD: false, isT: true, chev: '', txt: t, ic: 0, w: w, css: 'width:' + w + 'px; height:' + s + 'px; border-radius:' + Math.round(s * 0.3) + 'px; background:#1d222b; color:#e9edf3; border:1.5px solid #8b95a5; font-size:' + Math.round(s * 0.46) + 'px;' };
+  }
+  comboGlyphs(L, b, s) { const out = []; if (L) (L === 'LTRT' ? ['LT', 'RT'] : [L]).forEach((x) => out.push(this.glyph(x, s))); out.push(this.glyph(b, s)); return out; }
+  findBind(id) { const g = this.G; for (let i = 0; i < LAYERS.length; i++) for (let j = 0; j < EDIT_BTNS.length; j++) if ((g.binds[EDIT_BTNS[j]] || {})[LAYERS[i]] === id) return { b: EDIT_BTNS[j], L: LAYERS[i] }; return null; }
+  slotView(id, now, rim) {
+    const g = this.G;
+    if (!id) return { full: false, empty: true, iconD: '', bg: '', hasCd: false, cdCss: '', cdTxt: '', toggled: false, warn: false, warnCss: '', rim: '#3a404b' };
+    const a = ACT[id], left = Math.max(0, (g.cds[id] || 0) - now) / 1000, total = g.cdTotal[id] || 1, hasCd = left > 0.05;
+    const noEnd = !!(a.e && g.hero.end < a.e && !g.toggles[id]), oor = this.outOfRange(a);
+    return {
+      full: true, empty: false, iconD: IC[a.i] || IC.star, bg: iconBg(a.c), hasCd: hasCd,
+      cdCss: 'background:conic-gradient(rgba(6,8,12,.74) ' + Math.round(360 * Math.min(1, left / total)) + 'deg, rgba(0,0,0,0) 0);',
+      cdTxt: left >= 10 ? String(Math.ceil(left)) : left.toFixed(1), toggled: !!g.toggles[id],
+      warn: noEnd || oor, warnCss: 'background:' + (noEnd ? 'rgba(40,90,230,.5)' : 'rgba(230,40,40,.42)') + ';', rim: rim,
+    };
+  }
+  entBase() { return { isEnemy: false, isBot: false, isHero: false, isGlow: false, isSel: false, selCol: '#ffd43b', immob: false, hotfeet: false, plate: false, prompt: false, pgl: [], ptext: '', n: '', nCol: '#fff', showSub: false, sub: '', showHp: false, hpPct: 0, hpCol: '#ff6b6b', inv: '1', body: '#222', edge: '#444' }; }
+
+  menuView() {
+    const g = this.G, m = g.menu, km = this.keyMap(), H = this.handlers();
+    const rowCss = (sel, foc) => (sel ? (foc ? 'background:#2a2412; border:1px solid #c9a24a; color:#ffffff;' : 'background:#1b2029; border:1px solid #3a4252; color:#ffffff;') : 'background:rgba(0,0,0,0); border:1px solid rgba(0,0,0,0); color:#c9d1dc;');
+    const b = EDIT_BTNS[m.bi], sid = this.slotId();
+    const tabs = ['Bindings', 'Bind file', 'Settings'].map((n, i) => ({ n: n, css: i === m.tab ? 'color:#ffd56b; border-bottom:2px solid #ffd56b;' : 'color:#aab3c2; border-bottom:2px solid rgba(0,0,0,0);', pick: () => { m.tab = i; this.repaint(); } }));
+    const btns = EDIT_BTNS.map((x, i) => ({ gl: this.glyph(x, 22), n: BTN_NAME[x], css: rowCss(i === m.bi, m.col === 0), pick: () => { m.bi = i; m.col = 0; this.repaint(); } }));
+    const short = { DUP: 'D-pad up', DLEFT: 'D-pad left', DRIGHT: 'D-pad right', DDOWN: 'D-pad down', L3: 'L3', R3: 'R3', VIEW: 'View', LB: 'LB', RB: 'RB' };
+    const slots = LAYERS.map((L, i) => {
+      const id = (g.binds[b] || {})[L], a = id ? ACT[id] : null, k = km.combo[L + '|' + b];
+      return { pre: (L ? (L === 'LTRT' ? 'LT + RT' : L) + ' + ' : '') + (short[b] || b), col: LCOL[L], has: !!a, d: a ? IC[a.i] : '', bg: a ? iconBg(a.c) : '#12151b', n: a ? a.n : 'Not bound', nCol: a ? '#ffffff' : '#6c7686', key: a ? (k ? k + '  →  ' + a.cmd : a.k === 'ring' ? 'opens a ring drawn by the app' : '') : 'A to choose an action', css: rowCss(i === m.si, m.col === 1), pick: () => { m.si = i; m.col = 2; const ci = id ? CATS.findIndex((c) => c.ids.indexOf(id) >= 0) : -1; if (ci >= 0) { m.cat = ci; m.ai = CATS[ci].ids.indexOf(id); } this.repaint(); } };
+    });
+    let d1 = 'Nothing bound here yet. Choose an action on the right.', d2 = '';
+    if (sid) {
+      const a = ACT[sid];
+      if (a.k === 'ring') { d1 = 'Opens the ' + RINGS[a.ring].n + ' ring. The app draws it, and each slice sends its own spare key.'; }
+      else { d1 = 'The app presses ' + (km.combo[LAYERS[m.si] + '|' + b] || 'a spare key') + ' in the game, which runs:'; d2 = a.cmd + (a.isNew ? '   (new client command, needs a patch)' : ''); }
+    }
+    const cats = CATS.map((c, i) => ({ n: c.n, css: i === m.cat ? 'background:#ffd56b; color:#1a1406;' : 'background:#1d222b; color:#c9d1dc;', pick: () => { m.cat = i; m.ai = 0; m.col = 2; this.repaint(); } }));
+    const acts = CATS[m.cat].ids.map((id, i) => { const a = ACT[id]; const sel = i === m.ai && m.col === 2; return { n: a.n, d: IC[a.i], bg: iconBg(a.c), css: sel ? 'background:#2a2412; border:1px solid #c9a24a;' : id === sid ? 'background:#16261b; border:1px solid #2f9e44;' : 'background:#141820; border:1px solid #262c37;', pick: () => { m.ai = i; this.assign(id); this.repaint(); } }; });
+    const lines = km.lines.map((l) => ({ k: l.k, cmd: '"' + l.cmd + '"', via: l.via, viaCol: l.isNew ? '#ffa94d' : '#7c8696' }));
+    const sets = SETTINGS.map((s, i) => ({ n: s[1], d: s[2], on: !!g.settings[s[0]], css: rowCss(i === m.set, true), pick: () => { m.set = i; this.flipSetting(s[0]); this.repaint(); } }));
+    const hl = m.tab === 0 ? [['A', m.col === 2 ? 'Assign' : 'Select'], ['Y', 'Clear'], ['B', 'Back'], ['RB', 'Next tab']] : m.tab === 2 ? [['A', 'Toggle'], ['B', 'Close'], ['RB', 'Next tab']] : [['B', 'Close'], ['RB', 'Next tab']];
+    return {
+      t0: m.tab === 0, t1: m.tab === 1, t2: m.tab === 2, tabs: tabs, tabL: [this.glyph('LB', 26)], tabR: [this.glyph('RB', 26)],
+      btns: btns, btnName: BTN_NAME[b], slots: slots, cats: cats, acts: acts, d1: d1, d2: d2, lines: lines, sets: sets,
+      hints: hl.map((x) => ({ gl: this.glyph(x[0], 24), t: x[1] })), msg: m.msg || '', reset: H.reset, close: H.close,
+    };
+  }
+
+  renderVals() {
+    const g = this.G, now = Date.now(), H = this.handlers(), layer = this.layer(), h = g.hero, swap = g.settings.swap;
+    const clusters = CL.map((row) => {
+      const b = row[0], x = row[1], y = row[2], dir = row[3], bd = g.binds[b] || {};
+      const showL = swap ? layer : '';
+      const main = this.slotView(bd[showL] || null, now, showL ? LCOL[showL] : '#aeb8c6');
+      const petals = ['LT', 'RT', 'LTRT'].map((L, i) => {
+        const o = PET_OFF[dir][i], v = this.slotView(bd[L] || null, now, LCOL[L]), act = layer === L;
+        const op = g.settings.petals ? (layer === '' ? 0.85 : act ? 1 : 0.25) : 0;
+        v.css = 'left:' + (10 + o[0]) + 'px; top:' + (10 + o[1]) + 'px; opacity:' + op + '; transform:scale(' + (act ? (swap ? 1.06 : 1.22) : 1) + '); border-color:' + LCOL[L] + '; box-shadow:' + (act ? '0 0 14px ' + LCOL[L] : '0 2px 6px rgba(0,0,0,.65)') + ';';
+        return v;
+      });
+      const gl = this.glyph(b, 24);
+      gl.pos = 'left:' + (30 - gl.w / 2) + 'px; top:' + (dir === 'U' ? 46 : -14) + 'px;';
+      return { wrap: 'left:' + (x - 30) + 'px; top:' + (y - 30) + 'px;', main: main, petals: petals, glyph: gl, mainCss: 'border-color:' + main.rim + '; opacity:' + (!swap && layer ? 0.42 : 1) + '; transform:scale(' + ((g.flash[b] || 0) > now ? 0.88 : 1) + ');' };
+    });
+    const trig = [['LT', 498], ['RT', 782]].map((t) => {
+      const b = t[0], on = this.isHeld(b) || g.latched[b], c = LCOL[b];
+      return { t: b, lock: !!g.latched[b], css: 'left:' + (t[1] - 31) + 'px; top:624px; ' + (on ? 'background:' + c + '; color:#0b0d12; border:2px solid ' + c + '; box-shadow:0 0 16px ' + c + ';' : 'background:rgba(10,13,20,.85); color:' + c + '; border:2px solid ' + mix(c, '#000000', 0.45) + ';') };
+    });
+    const es = (y) => 0.62 + (y - 300) / 180 * 0.38;
+    const box = (x, y, w, hh, s, op, pre) => 'left:' + (x - w / 2).toFixed(1) + 'px; top:' + (y - hh).toFixed(1) + 'px; width:' + w + 'px; height:' + hh + 'px; z-index:' + Math.round(y) + '; opacity:' + op + '; transform:' + (pre || '') + 'scale(' + s.toFixed(3) + '); transform-origin:50% 100%;';
+    const ents = [];
+    g.enemies.forEach((e) => {
+      let op = 1; if (!e.alive) { op = Math.max(0, 1 - (now - (e.respawnAt - 7000)) / 900); if (op <= 0) return; }
+      const s = es(e.y), sel = e.alive && g.target === e.id;
+      ents.push(Object.assign(this.entBase(), { y: e.y, isEnemy: true, plate: true, css: box(e.x, e.y, 60, 110, s, op.toFixed(2)), isSel: sel, n: e.n, nCol: conCol(e.lvl - h.lvl), showSub: e.rank === 'Lieutenant', sub: 'Lieutenant', showHp: e.alive && (e.hp < e.max || sel), hpPct: Math.round(e.hp / e.max * 100), inv: (1 / s).toFixed(3), body: '#2b1416', edge: sel ? '#ffd43b' : '#8a2d1f', immob: e.alive && e.immobUntil > now }));
+    });
+    if (g.bot.alive) { const s = es(g.bot.y) * 0.95; ents.push(Object.assign(this.entBase(), { y: g.bot.y, isBot: true, plate: true, css: box(g.bot.x, g.bot.y, 70, 110, s, 1), isSel: g.target === 'bot', selCol: '#8ce99a', n: 'Tank Bot', nCol: '#8ce99a', showSub: true, sub: g.bot.stance + ' · ' + g.bot.mode, inv: (1 / s).toFixed(3) })); }
+    {
+      let lift = 0; if (h.jumpUntil > now) lift = -Math.sin((1 - (h.jumpUntil - now) / 520) * Math.PI) * 44; if (g.toggles.fly) lift -= 36;
+      const s = 0.86 + (h.y - 420) / 58 * 0.14;
+      ents.push(Object.assign(this.entBase(), { y: h.y, isHero: true, css: box(h.x, h.y, 90, 150, s, 1, 'translateY(' + lift.toFixed(1) + 'px) '), hotfeet: !!g.toggles.hotfeet }));
+    }
+    if (g.glowie.alive) {
+      const sp = GLOW_SPOTS[g.glowie.spot], s = es(sp[1]), near = this.distTo(sp[0], sp[1]) <= 30, f = this.findBind('interact');
+      ents.push(Object.assign(this.entBase(), { y: sp[1], isGlow: true, css: box(sp[0], sp[1], 40, 40, s, 1), prompt: near, pgl: f ? this.comboGlyphs(f.L, f.b, 26) : [], ptext: f ? 'Search the stash' : 'Bind Interact in the menu', inv: (1 / s).toFixed(3) }));
+    }
+    ents.sort((a, b) => a.y - b.y);
+    const floaters = g.floaters.map((f) => { const p = Math.min(1, (now - f.t) / 1100); return { text: f.text, css: 'left:' + f.x + 'px; top:' + (f.y - 40 * p).toFixed(1) + 'px; opacity:' + (1 - p * p).toFixed(2) + '; color:' + f.col + ';' }; });
+    const effects = [];
+    ['aim', 'buildup', 'hasten', 'i_enrage', 'i_luck', 'i_insight', 'i_sturdy'].forEach((k) => { if ((g.buffs[k] || 0) > now) effects.push({ n: ACT[k].n, d: IC[ACT[k].i], bg: iconBg(ACT[k].c) }); });
+    Object.keys(g.toggles).forEach((k) => effects.push({ n: ACT[k].n, d: IC[ACT[k].i], bg: iconBg(ACT[k].c) }));
+    const st = { lvl: h.lvl, hp: Math.round(h.hp), hpPct: Math.round(h.hp), end: Math.round(h.end), endPct: Math.round(h.end), xpPct: Math.round(h.xp), effects: effects };
+    const te = this.curEnemy();
+    let tg;
+    if (te) tg = { has: true, none: false, n: te.n, col: conCol(te.lvl - h.lvl), sub: 'Level ' + te.lvl + ' ' + te.rank + ' · Hellions · ' + this.distTo(te.x, te.y) + ' ft', pct: Math.round(te.hp / te.max * 100), bar: 'linear-gradient(90deg, #c92a2a, #ff6b6b)', border: '#6b2a2a' };
+    else if (g.target === 'bot' && g.bot.alive) tg = { has: true, none: false, n: 'Tank Bot', col: '#8ce99a', sub: 'Teammate bot · ' + g.bot.stance + ' · ' + g.bot.mode, pct: 100, bar: 'linear-gradient(90deg, #2f9e44, #8ce99a)', border: '#2b5c3a' };
+    else tg = { has: false, none: true, n: '', col: '#ffffff', sub: '', pct: 0, bar: '', border: '#333333' };
+    tg.hints = [['tprev', ''], ['tnext', 'cycle'], ['tnear', 'nearest'], ['unselect', 'clear']].map((p) => { const f = this.findBind(p[0]); return f ? { gls: this.comboGlyphs(f.L, f.b, 20), t: p[1] } : null; }).filter((x) => x);
+    const logs = g.logs.map((l) => { const age = now - l.t; return { combo: l.combo.map((b, i) => ({ gl: this.glyph(b, 20), plus: i > 0 })), name: l.name, line: l.line, op: age > 5500 ? Math.max(0, 1 - (age - 5500) / 1500).toFixed(2) : '1' }; });
+    const toasts = g.toasts.map((t) => { const age = now - t.t, k = TK[t.kind] || TK.info; return { text: t.text, col: k[0], border: k[1], op: age > 2000 ? Math.max(0, 1 - (age - 2000) / 600).toFixed(2) : '1' }; });
+    const hub = g.ring ? { name: g.ring.sticky ? 'A uses · B closes' : 'Point · release to use · B cancels', col: '#e0b85a' } : { name: LNAME[layer], col: LCOL[layer] };
+    let ring = EMPTY_RING;
+    if (g.ring) {
+      const r = g.ring, def = RINGS[r.id];
+      ring = {
+        title: def.n,
+        slices: WEDGES.map((d, i) => ({ d: d, fill: i === r.sel ? 'rgba(201,162,74,.42)' : 'rgba(255,255,255,.035)', stroke: i === r.sel ? '#e0b85a' : 'rgba(255,255,255,.08)' })),
+        items: def.items.map((id, i) => {
+          const a = ACT[id], ang = (-90 + i * 45) * Math.PI / 180, on = i === r.sel, cnt = a.k === 'insp' ? (g.insp[id] || 0) : -1;
+          return { n: a.n, d: IC[a.i], hasCount: cnt >= 0, count: cnt, css: 'left:' + (180 + 118 * Math.cos(ang) - 25).toFixed(1) + 'px; top:' + (180 + 118 * Math.sin(ang) - 25).toFixed(1) + 'px; background:' + iconBg(a.c) + '; border:' + (on ? 3 : 2) + 'px solid ' + (on ? '#ffd56b' : g.toggles[id] ? '#8ce99a' : 'rgba(255,255,255,.35)') + '; transform:scale(' + (on ? 1.18 : 1) + '); box-shadow:' + (on ? '0 0 16px rgba(255,213,107,.7)' : '0 2px 6px rgba(0,0,0,.6)') + '; opacity:' + (cnt === 0 ? 0.45 : 1) + ';', pick: () => { if (this.G.ring) { this.G.ring.sel = i; this.useRingSlice(i); this.repaint(); } }, hover: () => { if (this.G.ring) { this.G.ring.sel = i; this.dirty = true; } } };
+        }),
+        selName: r.sel >= 0 ? ACT[def.items[r.sel]].n : 'Point to choose',
+        selCmd: r.sel >= 0 ? ACT[def.items[r.sel]].cmd : (r.sticky ? 'A uses · B closes' : 'release to use'),
+      };
+    }
+    const held = (b) => this.isHeld(b);
+    const mk = (b, x, y) => {
+      const isD = !!CHEV[b], f = FACE[b], on = held(b);
+      const base = isD ? 'border-radius:12px; background:' + (on ? '#3a4252' : '#171b22') + '; border:2px solid ' + (on ? '#c9d1dc' : '#2c3442') + '; color:#e9edf3;' : 'border-radius:50%; background:' + (on ? mix(f[0], '#ffffff', 0.25) : f[0]) + '; border:2px solid ' + (on ? '#ffffff' : 'rgba(255,255,255,.25)') + '; color:' + f[1] + ';';
+      return { aria: BTN_NAME[b], isD: isD, isT: !isD, chev: CHEV[b] || '', t: b, css: 'left:' + x + 'px; top:' + y + 'px; ' + base + ' transform:scale(' + (on ? 0.93 : 1) + '); box-shadow:' + (on ? 'none' : '0 4px 0 #05060a') + ';', down: (e) => this.ptrDown(b, e), move: (e) => this.ptrMove(b, e), up: () => this.ptrUp(b) };
+    };
+    const sh = (b, x, y, w, hh, sub) => {
+      const trigger = b === 'LT' || b === 'RT', on = held(b) || !!g.latched[b], col = LCOL[b] || '#c9d1dc';
+      return { aria: BTN_NAME[b] + (trigger ? ': hold, or click with a mouse to latch' : ''), t: b, sub: sub, css: 'left:' + x + 'px; top:' + y + 'px; width:' + w + 'px; height:' + hh + 'px; background:' + (on ? (trigger ? col : '#3a4252') : '#171b22') + '; color:' + (on && trigger ? '#0b0d12' : col) + '; border:2px solid ' + (on ? col : '#2c3442') + ';', down: (e) => this.ptrDown(b, e), up: () => this.ptrUp(b) };
+    };
+    const ax = this.axes();
+    const stick = (side, cx, label, v) => ({ aria: side === 'L' ? 'Left stick: drag to move or to point at a ring slice; tap for L3' : 'Right stick: drag to turn the camera or point at a ring slice; tap for R3', t: label, css: 'left:' + (cx - 56) + 'px; top:174px;', knob: 'transform:translate(' + (v[0] * 30).toFixed(1) + 'px, ' + (v[1] * 30).toFixed(1) + 'px);', down: (e) => this.stickDown(side, e), move: (e) => this.stickMove(side, e), up: () => this.stickUp(side) });
+    const small = (b, x) => ({ aria: BTN_NAME[b], t: b === 'VIEW' ? 'VIEW' : 'MENU', css: 'left:' + x + 'px; top:322px; background:' + (held(b) ? '#3a4252' : '#171b22') + '; border:2px solid #2c3442; color:#c9d1dc;', down: (e) => this.ptrDown(b, e), up: () => this.ptrUp(b) });
+    const deck = {
+      shoulders: [sh('LT', 40, 22, 170, 44, g.latched.LT ? 'latched' : 'hold'), sh('LB', 40, 74, 170, 38, ''), sh('RT', 1070, 22, 170, 44, g.latched.RT ? 'latched' : 'hold'), sh('RB', 1070, 74, 170, 38, '')],
+      btns: [mk('DUP', 136, 128), mk('DLEFT', 78, 186), mk('DRIGHT', 194, 186), mk('DDOWN', 136, 244), mk('Y', 1086, 128), mk('X', 1028, 186), mk('B', 1144, 186), mk('A', 1086, 244)],
+      sticks: [stick('L', 330, 'Left stick · tap = L3', ax.L), stick('R', 950, 'Right stick · tap = R3', ax.R)],
+      small: [small('VIEW', 544), small('MENU', 652)],
+      kb: 'Keyboard (click the game screen first): arrows = D-pad · I J K L = Y X A B · Q and E = LT and RT · U and O = LB and RB · W A S D = left stick · C = L3 · R = R3 · M = View · Enter = Menu',
+      pad: g.pad.connected ? 'Controller connected: ' + g.pad.id : 'No gamepad seen yet. Press a button on one; if nothing happens, this viewer blocks gamepads, so use touch or the keyboard.',
+      padCol: g.pad.connected ? '#8ce99a' : '#7c8696',
+    };
+    const order = ['DUP', 'Y', 'DLEFT', 'X', 'DRIGHT', 'B', 'DDOWN', 'A', 'LB', 'RB'];
+    const lgd = {
+      title: 'Now: ' + LNAME[layer], col: LCOL[layer], sub: layer ? 'let go to return' : 'hold LT, RT or both',
+      rows: order.map((b) => { const id = (g.binds[b] || {})[layer]; const a = id ? ACT[id] : null; return { gl: this.glyph(b, 24), n: a ? a.n : 'nothing bound', col: a ? '#e9edf3' : '#5c677d' }; }),
+      foot: layer ? 'Each press sends one spare key; the game runs the bound command. Both triggers together give the third set.' : 'Rings: hold a D-pad direction with no trigger, point with a stick (or drag from the button), then let go.',
+    };
+    return {
+      onKeyDown: H.onKeyDown, onKeyUp: H.onKeyUp, onFocus: H.onFocus, onBlur: H.onBlur, noMenu: H.noMenu,
+      par1: (-g.camX * 0.25).toFixed(1), par2: (-g.camX * 0.5).toFixed(1),
+      farB: FAR.map((b) => ({ css: 'left:' + b[0] + 'px; width:' + b[1] + 'px; height:' + b[2] + 'px;' })),
+      nearB: NEAR.map((b) => ({ css: 'left:' + b[0] + 'px; width:' + b[1] + 'px; height:' + b[2] + 'px; background-image:repeating-linear-gradient(90deg, #0d1019 0 7px, rgba(0,0,0,0) 7px 15px), repeating-linear-gradient(0deg, #0d1019 0 9px, rgba(255,196,120,' + b[3] + ') 9px 15px);' })),
+      ents: ents, floaters: floaters, lowHp: h.hp < 30, needFocus: !g.focused, st: st, tg: tg, logs: logs, toasts: toasts, hub: hub, trig: trig, clusters: clusters,
+      ringOpen: !!g.ring, ring: ring, menuOpen: !!g.menu, mn: g.menu ? this.menuView() : EMPTY_MENU, deck: deck, lgd: lgd,
+    };
+  }
+}
+</script>
+</body>
+</html>

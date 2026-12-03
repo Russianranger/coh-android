@@ -1,0 +1,291 @@
+diff --git a/android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientActivity.java b/android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientActivity.java
+index b8bcd9a14..ca0d1f4db 100644
+--- a/android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientActivity.java
++++ b/android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientActivity.java
+@@ -55,12 +55,14 @@ public final class ClientActivity extends Activity {
+     private boolean orderedInputRelease;
+     private AlertDialog activeTextDialog;
+     private final Runnable inputTick=new Runnable(){@Override public void run(){
+-        refreshDeadlineControls();refreshTestControls();updateCounter();controllerOutput.refresh();inputHandler.postDelayed(this,32);
++        refreshDeadlineControls();refreshTestControls();updateCounter();controllerOutput.refresh();refreshConsolePort();inputHandler.postDelayed(this,32);
+     }};
+     // Saved controller profile (controller.json) and its COH output; capture follows the game view.
+     private ControllerManager controller;
+     private final ControllerBridge controllerOutput=new ControllerBridge(controllerTarget());
+     private boolean controllerCapturing,mappingsOpen;
++    // ConsolePort controller layer (integrations/consoleport): trigger sets, rings and the button HUD.
++    private CpController consolePort;private CheckBox consolePortBox;
+     // Floating gear and overlay menu (ported from TRASC's ClientActivity).
+     private static final String CONTROLS_PREFIX="coh.";
+     private FrameLayout controlsHost,menuLayer;
+@@ -158,6 +160,9 @@ public final class ClientActivity extends Activity {
+         buildOverlay(root,scroll,panel);
+         controller=new ControllerManager(this,new File(getFilesDir(),ControllerProfile.FILE_NAME),controllerOutput);
+         if(!controller.loadError().isEmpty())Toast.makeText(this,controller.loadError()+" · using the default bindings",Toast.LENGTH_LONG).show();
++        consolePort=new CpController(this,root,root.indexOfChild(cursor),controller,controllerOutput,getFilesDir(),consolePortHost());
++        if(!consolePort.loadError().isEmpty())Toast.makeText(this,consolePort.loadError()+" · using the default ConsolePort bindings",Toast.LENGTH_LONG).show();
++        consolePort.setEnabled(ClientRuntime.consolePortEnabled(this));
+ 
+         startTest.setEnabled(false);stopTest.setEnabled(false);setContentView(root);root.requestApplyInsets();immersive();setMenuOpen(true);setup.setEnabled(false);importAssets.setEnabled(false);run.setEnabled(false);createFresh.setEnabled(false);resumeCreation.setEnabled(false);stop.setEnabled(false);export.setEnabled(false);storage.setEnabled(false);finish.setEnabled(false);typeText.setEnabled(false);saveLogout.setEnabled(false);returnGround.setEnabled(false);captureContact.setEnabled(false);disableTaskControls();refreshMovementControls();refreshPerformanceControls();
+     }
+@@ -425,6 +430,13 @@ public final class ClientActivity extends Activity {
+         controls.addView(text("Resume first character creation is only for a first hero whose creation was interrupted before it was saved.",12,false));
+         controls.addView(text("Controller and options button",15,true));
+         controls.addView(button("Controller mappings",this::controllerDialog));
++        consolePortBox=new CheckBox(this);consolePortBox.setText("ConsolePort-style controller (beta): LT and RT switch the buttons to more sets, the D-pad opens rings, a button HUD shows it all");
++        consolePortBox.setTextColor(Color.rgb(221,234,245));consolePortBox.setTextSize(13);
++        consolePortBox.setChecked(ClientRuntime.consolePortEnabled(this));
++        consolePortBox.setOnCheckedChangeListener((button,checked)->{if(consolePort!=null)consolePort.setEnabled(checked);});
++        controls.addView(consolePortBox);
++        controls.addView(button("ConsolePort bindings",()->{if(consolePort!=null)consolePort.showDialog();}));
++        controls.addView(text("ConsolePort: hold LT, RT or both for the first, second and third power trays; the D-pad opens rings for travel, inspirations, pets and windows; Start opens this menu. The binds load into the game when your hero enters the world. Recharge and toggle display needs the option on before Play.",12,false));
+         controls.addView(text("Default controller: Left stick: WASD · X: jump · Right stick: cursor · A: click/talk · B: Esc · Shoulders: right click / turn view · D-pad: arrows · L3: text · Start: Enter. Triggers are unbound. The COH power trays preset adds hold LT for 1–0 and Select for this menu; Back or the gear also opens it.",12,false));
+         controls.addView(button("Move options button",this::controlsPositionDialog));
+         controls.addView(button("Reset options button position",()->{controlsX=1f;controlsY=0f;positionControls();saveControlsPosition();}));
+@@ -935,6 +947,29 @@ public final class ClientActivity extends Activity {
+         try{new ControllerDialog(this,controller,()->{mappingsOpen=false;refreshControllerCapture();if(hasWindowFocus())immersive();}).show();}
+         catch(RuntimeException failure){mappingsOpen=false;refreshControllerCapture();Toast.makeText(this,"Could not open controller mappings.",Toast.LENGTH_SHORT).show();}
+     }
++    /** ConsolePort controller layer, every input tick: the HUD follows the game view; the binds load once the hero is in the world. */
++    private void refreshConsolePort(){
++        if(consolePort==null)return;
++        boolean ready=canSendPerformanceCommand()&&service.canSendGameCommand(ClientCommands.Command.LOAD_BINDS);
++        consolePort.refresh(shownSession,ready,gameSessionRunning()&&inputActive&&!menuOpen&&hasWindowFocus());
++    }
++    /** ConsolePort controller layer: what CpController asks of the activity. */
++    private CpController.Host consolePortHost(){return new CpController.Host(){
++        @Override public boolean loadBinds(){
++            // The Commands tab's route and gate; the binds stay with the hero once loaded.
++            if(!canSendPerformanceCommand()||!service.canSendGameCommand(ClientCommands.Command.LOAD_BINDS))return false;
++            releaseControls(true);
++            boolean sent=service.requestGameCommand(ClientCommands.Command.LOAD_BINDS,null);
++            refreshMovementControls();refreshDeadlineControls();
++            return sent;
++        }
++        @Override public void dialogOpened(){mappingsOpen=true;refreshControllerCapture();}
++        @Override public void dialogClosed(){mappingsOpen=false;refreshControllerCapture();if(hasWindowFocus())immersive();}
++        @Override public void enabledChanged(boolean enabled){
++            ClientRuntime.setConsolePortEnabled(ClientActivity.this,enabled);
++            if(consolePortBox!=null&&consolePortBox.isChecked()!=enabled)consolePortBox.setChecked(enabled);
++        }
++    };}
+     private void showLayer(int index,String name){
+         if(layerBanner==null||controller==null||controller.layerCount()<2)return;
+         inputHandler.removeCallbacks(hideLayer);layerBanner.animate().cancel();layerBanner.setText("Layer "+(index+1)+" · "+name);layerBanner.setAlpha(1f);
+@@ -1192,5 +1227,5 @@ public final class ClientActivity extends Activity {
+         }catch(RuntimeException failure){Toast.makeText(this,"Export could not start. The private report is retained.",Toast.LENGTH_LONG).show();}
+     }
+     @Override protected void onSaveInstanceState(Bundle out){out.putString("export",pendingExport);out.putString("storage_export",pendingStorageExport);out.putString("export_source",pendingExportSource);out.putString("export_destination",pendingExportDestination==null?null:pendingExportDestination.toString());out.putString("action",pendingAction);out.putString("import_uri",pendingImport==null?null:pendingImport.toString());out.putBoolean("import_waiting",importWaiting);super.onSaveInstanceState(out);}
+-    @Override protected void onDestroy(){if(activeTextDialog!=null)activeTextDialog.dismiss();if(storageDialog!=null)storageDialog.dismiss();inputHandler.removeCallbacks(hideLayer);if(layerBanner!=null)layerBanner.animate().cancel();if(controller!=null)controller.close();super.onDestroy();}
++    @Override protected void onDestroy(){if(activeTextDialog!=null)activeTextDialog.dismiss();if(storageDialog!=null)storageDialog.dismiss();inputHandler.removeCallbacks(hideLayer);if(layerBanner!=null)layerBanner.animate().cancel();if(consolePort!=null)consolePort.close();if(controller!=null)controller.close();super.onDestroy();}
+ }
+diff --git a/android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientCommands.java b/android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientCommands.java
+index 39b650acf..97cecde2c 100644
+--- a/android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientCommands.java
++++ b/android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientCommands.java
+@@ -12,7 +12,9 @@ public final class ClientCommands {
+     public enum Command {
+         CREATE_SUPERGROUP("create_supergroup","/sgcreate",true),
+         ENTER_BASE("enter_base","/enterbase",false),
+-        EXIT_BASE("exit_base","/exitbase",false);
++        EXIT_BASE("exit_base","/exitbase",false),
++        /** ConsolePort controller layer: the game reads keybinds.txt beside it (the app's generated binds). */
++        LOAD_BINDS("load_binds","/bind_load",false);
+         public final String safeName,chat;public final boolean takesName;
+         Command(String safeName,String chat,boolean takesName){this.safeName=safeName;this.chat=chat;this.takesName=takesName;}
+     }
+@@ -48,6 +50,7 @@ public final class ClientCommands {
+         switch(command){
+             case CREATE_SUPERGROUP:return new String[]{"Supergroup command sent","/sgcreate "+name+" was typed into the game. The game answers in its chat window only; if it made the supergroup, Enter base will work."};
+             case ENTER_BASE:return new String[]{"Enter base sent","/enterbase was typed into the game. A loading screen follows while the base's server starts. Nothing happens if the hero has no supergroup."};
++            case LOAD_BINDS:return new String[]{"Controller binds loaded","/bind_load was typed into the game. It reads the ConsolePort bind file; the game's chat says \"Keybinds loaded\" when it found it."};
+             default:return new String[]{"Exit base sent","/exitbase was typed into the game. A loading screen follows, then the zone you came from. Nothing happens outside a base or mission."};
+         }
+     }
+diff --git a/android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientRuntime.java b/android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientRuntime.java
+index 67fd1030a..755a72210 100644
+--- a/android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientRuntime.java
++++ b/android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientRuntime.java
+@@ -330,6 +330,15 @@ public final class ClientRuntime {
+         for(Object[] option:options)if(!option[1].equals(option[2]))off.append(off.length()==0?"":",").append(option[0]);
+         return off.toString();
+     }
++    /** ConsolePort controller layer (integrations/consoleport): the app's mode, and COH_CONSOLEPORT for the guest. */
++    public static boolean consolePortEnabled(Context context) {
++        return context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
++                .getBoolean("consoleport-controller", false);
++    }
++    public static void setConsolePortEnabled(Context context, boolean enabled) {
++        context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
++                .edit().putBoolean("consoleport-controller", enabled).apply();
++    }
+     public static boolean performanceGraphicsEnabled(Context context) {
+         return context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
+                 .getBoolean("performance-graphics", true);
+@@ -1492,6 +1501,8 @@ public final class ClientRuntime {
+                     "COH_UNLOCK_ALL="+(unlockAllRequested?"1":"0"), "COH_PRIMALIST="+(primalistRequested?"1":"0"),
+                     // 0.13.94: the game submits its login screen by itself (client patch 0137).
+                     "COH_QUICK_LOGIN="+(quickLoginRequested?"1":"0"),
++                    // ConsolePort controller layer: the game writes its tray and dialog state for the button HUD (client patch 0140).
++                    "COH_CONSOLEPORT="+(consolePortEnabled(context)?"1":"0"),
+                     "COH_EXTERNAL_MAPS="+(stockTravelRequested?"1":"0"), "COH_STOCK_TRAVEL="+(stockTravelRequested?"1":"0"),
+                     "/usr/bin/python3", "/opt/coh/" + (reopen ? "character_reopen_diagnostic.py" : "character_creation_diagnostic.py"), "--state", "/state", "--assets", "/opt/coh",
+                     "--pg-bin", "/opt/coh/pgsql/bin", "--wine", "/opt/wine/bin/wine", "--wineserver", "/opt/wine/bin/wineserver",
+diff --git a/android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ControllerManager.java b/android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ControllerManager.java
+index bc158a817..1fa13316f 100644
+--- a/android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ControllerManager.java
++++ b/android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ControllerManager.java
+@@ -29,7 +29,10 @@ final class ControllerManager implements InputManager.InputDeviceListener {
+     private String loadError="";
+     private int device=-1;
+     private final Map<String,Float> digital=new HashMap<>(),analog=new HashMap<>();
+-    private final Runnable tick=new Runnable(){@Override public void run(){long now=SystemClock.uptimeMillis();input.tick((now-lastTick)/1000f);lastTick=now;handler.postDelayed(this,16);}};
++    // ConsolePort controller layer (integrations/consoleport): while set, the buttons, triggers and
++    // D-pad go to it and ControllerInput keeps only the sticks of the profile's Main layer.
++    private CpInput consolePort;
++    private final Runnable tick=new Runnable(){@Override public void run(){long now=SystemClock.uptimeMillis();input.tick((now-lastTick)/1000f);if(consolePort!=null)consolePort.tick();lastTick=now;handler.postDelayed(this,16);}};
+     ControllerManager(Context context,File profileFile,ControllerInput.Sink sink){
+         this.profileFile=profileFile;input=new ControllerInput(sink);
+         reload();
+@@ -47,7 +50,14 @@ final class ControllerManager implements InputManager.InputDeviceListener {
+     void save(ControllerProfile next)throws IOException {next.save(profileFile);apply(next);loadError="";}
+     private void apply(ControllerProfile next){
+         boolean capturing=input.active();
+-        capture(false);input.configure(next.layers,next.deadzone,next.sensitivity);profile=next;
++        capture(false);
++        input.configure(consolePort!=null?CpInput.baseLayers(next.layers.get(0).bindings):next.layers,next.deadzone,next.sensitivity);profile=next;
++        if(capturing)capture(true);
++    }
++    /** ConsolePort on (its input) or off (null); held input is released and the profile reapplied. */
++    void consolePort(CpInput next){
++        boolean capturing=input.active();
++        capture(false);consolePort=next;apply(profile);
+         if(capturing)capture(true);
+     }
+     ControllerProfile profile(){return profile;}
+@@ -55,8 +65,8 @@ final class ControllerManager implements InputManager.InputDeviceListener {
+     String layerLabel(){return (input.currentLayer()+1)+"/"+input.layerCount()+" · "+input.layerName();}
+     int layerCount(){return input.layerCount();}
+     void capture(boolean active){
+-        input.activate(false);digital.clear();analog.clear();device=-1;handler.removeCallbacks(tick);
+-        input.activate(active);
++        input.activate(false);if(consolePort!=null)consolePort.activate(false);digital.clear();analog.clear();device=-1;handler.removeCallbacks(tick);
++        input.activate(active);if(consolePort!=null)consolePort.activate(active);
+         if(active){lastTick=SystemClock.uptimeMillis();handler.post(tick);}
+     }
+     boolean active(){return input.active();}
+@@ -78,7 +88,7 @@ final class ControllerManager implements InputManager.InputDeviceListener {
+         if(event.getAction()==KeyEvent.ACTION_DOWN&&event.getRepeatCount()>0)return true;
+         if(event.getAction()==KeyEvent.ACTION_DOWN||event.getAction()==KeyEvent.ACTION_UP){
+             digital.put(source,event.getAction()==KeyEvent.ACTION_DOWN?1f:0f);
+-            input.value(source,Math.max(digital.get(source),analog.getOrDefault(source,0f)));
++            feed(source,Math.max(digital.get(source),analog.getOrDefault(source,0f)));
+         }
+         return true;
+     }
+@@ -92,8 +102,12 @@ final class ControllerManager implements InputManager.InputDeviceListener {
+         try{
+             input.axis("LeftUp","LeftDown",event.getAxisValue(MotionEvent.AXIS_Y));
+             input.axis("LeftLeft","LeftRight",event.getAxisValue(MotionEvent.AXIS_X));
+-            input.axis("RightUp","RightDown",event.getAxisValue(yAxis));
+-            input.axis("RightLeft","RightRight",event.getAxisValue(xAxis));
++            float rightX=event.getAxisValue(xAxis),rightY=event.getAxisValue(yAxis);
++            // ConsolePort: while a ring is open the right stick points at its slices and the cursor stays.
++            boolean ring=consolePort!=null&&consolePort.point(rightX,rightY);
++            input.axis("RightUp","RightDown",ring?0:rightY);
++            input.axis("RightLeft","RightRight",ring?0:rightX);
++            if(consolePort!=null&&!ring&&Math.hypot(rightX,rightY)>input.deadzone)consolePort.pointerActivity();
+             float hatX=event.getAxisValue(MotionEvent.AXIS_HAT_X),hatY=event.getAxisValue(MotionEvent.AXIS_HAT_Y);
+             analogValue("DpadLeft",Math.max(0,-hatX));analogValue("DpadRight",Math.max(0,hatX));
+             analogValue("DpadUp",Math.max(0,-hatY));analogValue("DpadDown",Math.max(0,hatY));
+@@ -104,7 +118,12 @@ final class ControllerManager implements InputManager.InputDeviceListener {
+     }
+     private void analogValue(String source,float value){
+         if(!Float.isFinite(value))value=0;
+-        analog.put(source,value);input.value(source,Math.max(value,digital.getOrDefault(source,0f)));
++        analog.put(source,value);feed(source,Math.max(value,digital.getOrDefault(source,0f)));
++    }
++    /** ConsolePort takes its sources while it is on; everything else goes to ControllerInput. */
++    private void feed(String source,float value){
++        if(consolePort!=null&&CpInput.handles(source))consolePort.value(source,value);
++        else input.value(source,value);
+     }
+     /** A lost or reconfigured controller releases everything; the next controller may take over. */
+     private void restart(){if(input.active()){capture(false);capture(true);}}
+diff --git a/android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/InteractiveRfbClient.java b/android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/InteractiveRfbClient.java
+index 011933d8e..d66c44acd 100644
+--- a/android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/InteractiveRfbClient.java
++++ b/android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/InteractiveRfbClient.java
+@@ -328,7 +328,7 @@ public final class InteractiveRfbClient implements Closeable {
+         sendChatCommand(line, expectedEpoch);
+     }
+     static boolean gameCommandAllowed(String line) {
+-        if ("/enterbase".equals(line) || "/exitbase".equals(line)) return true;
++        if ("/enterbase".equals(line) || "/exitbase".equals(line) || "/bind_load".equals(line)) return true;
+         if (line == null || !line.startsWith("/sgcreate ")) return false;
+         String name = line.substring("/sgcreate ".length());
+         if (name.length() < 3 || name.length() > 32 || name.charAt(0) == ' '
+diff --git a/armport/app/build_thor_apk.py b/armport/app/build_thor_apk.py
+index c463af9d4..8bb56d1f7 100644
+--- a/armport/app/build_thor_apk.py
++++ b/armport/app/build_thor_apk.py
+@@ -125,6 +125,17 @@ ADDED_JAVA_SOURCES = frozenset({
+     # 0.13.95: ClientCommands.java (the Commands tab: the chat lines its buttons may type).
+     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientCommands.java',
+     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientOverlayPosition.java',
++    # ConsolePort controller layer (integrations/consoleport, docs/consoleport_controller_handoff.md).
++    'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpAction.java',
++    'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpBindFile.java',
++    'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpBindingsDialog.java',
++    'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpController.java',
++    'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpHudState.java',
++    'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpHudView.java',
++    'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpIcons.java',
++    'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpInput.java',
++    'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpScheme.java',
++    'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpSvgPath.java',
+     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ControllerBridge.java',
+     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ControllerDialog.java',
+     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ControllerInput.java',
+diff --git a/tools/android/interactive/test_client_commands_java.py b/tools/android/interactive/test_client_commands_java.py
+index c5319c1c2..098979784 100644
+--- a/tools/android/interactive/test_client_commands_java.py
++++ b/tools/android/interactive/test_client_commands_java.py
+@@ -24,7 +24,9 @@ public final class CommandsHost {
+  static void need(boolean value,String what){if(!value)throw new AssertionError(what);}
+  public static void main(String[] args){
+   ClientCommands.Command create=ClientCommands.Command.CREATE_SUPERGROUP,enter=ClientCommands.Command.ENTER_BASE,exit=ClientCommands.Command.EXIT_BASE;
+-  need(ClientCommands.Command.values().length==3,"three commands");
++  ClientCommands.Command binds=ClientCommands.Command.LOAD_BINDS;
++  need(ClientCommands.Command.values().length==4,"four commands");
++  need(binds.chat.equals("/bind_load")&&!binds.takesName&&binds.safeName.equals("load_binds"),"binds");
+   need(create.chat.equals("/sgcreate")&&create.takesName&&create.safeName.equals("create_supergroup"),"create");
+   need(enter.chat.equals("/enterbase")&&!enter.takesName&&enter.safeName.equals("enter_base"),"enter");
+   need(exit.chat.equals("/exitbase")&&!exit.takesName&&exit.safeName.equals("exit_base"),"exit");
+@@ -47,7 +49,8 @@ public final class CommandsHost {
+   need(ClientCommands.line(enter,"abc")==null&&ClientCommands.line(exit,"abc")==null&&ClientCommands.line(null,"abc")==null,"no name for these");
+   // The transport keeps its own copy of the rule (it has standalone users); the two must agree.
+   java.util.List<String> lines=new java.util.ArrayList<>(java.util.Arrays.asList(null,"","/enterbase","/exitbase","/sgcreate","/sgcreate ",
+-    "/enterbase ","/enterbase now","/exitbase 1","/ENTERBASE","enterbase","/quit","/quittologin","/mapmove 1","/sgcreate\tabc","/sgcreateabc"));
++    "/enterbase ","/enterbase now","/exitbase 1","/ENTERBASE","enterbase","/quit","/quittologin","/mapmove 1","/sgcreate\tabc","/sgcreateabc",
++    "/bind_load","/bind_load keybinds.txt","/bind_load_file x","/bind_save","/bind_load "));
+   for(String name:good)lines.add("/sgcreate "+name);
+   for(String name:bad)if(name!=null)lines.add("/sgcreate "+name);        // "/sgcreate "+null would spell a name
+   int allowed=0;
+@@ -55,7 +58,7 @@ public final class CommandsHost {
+    need(ClientCommands.allowed(line)==InteractiveRfbClient.gameCommandAllowed(line),"agree "+line);
+    if(ClientCommands.allowed(line))++allowed;
+   }
+-  need(allowed==2+good.length,"allowed "+allowed);
++  need(allowed==3+good.length,"allowed "+allowed);
+   for(ClientCommands.Command command:ClientCommands.Command.values()){
+    String[] sent=ClientCommands.sent(command,"Thor Testers");
+    need(sent.length==2&&sent[1].startsWith(command.chat+(command.takesName?" Thor Testers":"")+" was typed into the game."),"sent "+command);
+@@ -64,6 +67,7 @@ public final class CommandsHost {
+     &&ClientCommands.sent(exit,null)[0].equals("Exit base sent"),"headings");
+   need(ClientCommands.unavailable(enter,false).equals("Enter base needs the Test option \"Supergroup bases\" ticked before Play."),"reason");
+   need(ClientCommands.unavailable(enter,true)==null&&ClientCommands.unavailable(create,false)==null&&ClientCommands.unavailable(exit,false)==null,"no reason");
++  need(ClientCommands.unavailable(binds,false)==null&&"/bind_load".equals(ClientCommands.line(binds,null))&&ClientCommands.sent(binds,null)[0].equals("Controller binds loaded"),"binds line");
+   System.out.println("commands ok");
+  }
+ }
