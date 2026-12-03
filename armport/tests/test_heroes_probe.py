@@ -60,7 +60,12 @@ class HeroesProbe(unittest.TestCase):
                              'choice': 'another_saved_hero'}}
         report = {'passed': True, 'character_reopen': chosen}
         self.assertEqual(host.heroes_probe_validate(report, created=False)['character_id'], 1)
+        # 0.13.99: a return from the character list is a second login of the same hero
+        # (CI 47098674682: login_count 5, before 3, logins_in_session 2).
+        back = {'passed': True, 'character_reopen': dict(chosen, login_count=4, logins_in_session=2)}
+        self.assertEqual(host.heroes_probe_validate(back, created=False)['character_id'], 1)
         for change in ({'character_id': 2}, {'login_count': 2}, {'created_in_session': True},
+                       {'logins_in_session': 2}, {'logins_in_session': 0}, {'logins_in_session': True},
                        {'heroes': dict(chosen['heroes'], chosen_character_id=None, choice=None)},
                        {'heroes': dict(chosen['heroes'], expected_character_id=1)}):
             with self.subTest(change=change), self.assertRaises(Exception):

@@ -584,15 +584,19 @@ def heroes_probe_validate(report, *, created):
                 + json.dumps({key: proof.get(key) for key in ('created_in_session', 'name', 'character_id',
                                                                'heroes', 'operation')})[:600])
     else:
+        logins = proof.get('logins_in_session', 1)
         require(proof.get('created_in_session') is not True and proof.get('character_id') == 1
                 and proof.get('baseline_character_id') == 1 and proof.get('before_character_id') == 1
                 and heroes.get('count') == 2 and type(heroes.get('expected_character_id')) is int
                 and heroes['expected_character_id'] > 1 and heroes.get('chosen_character_id') == 1
                 and heroes.get('choice') == 'another_saved_hero'
-                and proof.get('login_count') == proof.get('before_login_count', -2) + 1,
+                # One login for each time the hero entered: two with a return from the character list.
+                and type(logins) is int and logins >= 1
+                and proof.get('login_count') == proof.get('before_login_count', -2 - logins) + logins,
                 'Heroes probe: the first hero was not followed as another saved hero: '
                 + json.dumps({key: proof.get(key) for key in ('character_id', 'baseline_character_id',
-                                                               'heroes', 'login_count', 'before_login_count')})[:600])
+                                                               'heroes', 'login_count', 'before_login_count',
+                                                               'logins_in_session')})[:600])
     return {'character_id': proof['character_id'], 'name': proof.get('name'), 'heroes': heroes,
             'created_in_session': proof.get('created_in_session') is True, 'map_id': proof.get('map_id')}
 
