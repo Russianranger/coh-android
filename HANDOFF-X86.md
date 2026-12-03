@@ -623,6 +623,66 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 0.13.98 (113): leaving a finished mission ended the session
+
+Owner, 2026-12-02 15:15 CST, 0.13.97 on the Thor (exports 20261202-211306 play,
+-211351 setup): "I was able to do the mission, nav data worked and npcs and pet were
+able to move, but after doing mission objectives and leaving, it crashed to the
+launcher menu immediately".
+
+**Export.** Pack 1.2.0 complete on the device (`navigation_map_pack.complete: true`,
+no missing part: the Android import of Part-2 and Part-3 worked).
+`hidden_longbow_base`: `installed_verified_graph` (bucket 29, 879 beacons, 0.139 s),
+`beacons: loaded`; own spawn, ready in 30.1 s (the hero took the door 28 s after
+arriving in Mercy Island, before a spare existed). First Thor report of NPCs and a pet
+moving inside a mission. Then: 21:12:41.2 mission server 915 "Mission Completed",
+"0 players in map", "Quitting:" (exit code 0); 21:12:41.4 map 71 "Reading player.txt";
+21:12:42.9 session failed "Atlas exited during character creation".
+`committed_save_observed: false`: the hero's state after the stop is not in the export.
+
+**Cause.** Upstream `svr_player.c svrCheckMissionEmpty`: an empty mission whose
+`MissionCompleted()` is true shuts its server down at once; an unfinished one lingers.
+`local_character_server.health()` required the process of the map the hero is counted
+in to be alive, and the hero's arrival in the zone had not been observed yet. CI never
+saw it: its probe left unfinished missions.
+
+**Fix** (`6a6d421b7`, `8d1d58216`):
+- `health()` calls `map_process_exited()` (base: the old failure).
+  `character_zoning` overrides it: for a mission map with exit code 0 it records
+  `missions.server_left_first[]` (`map_id`, `utc_ms`, `returned`, then `to_map_id`,
+  `seconds_until_arrival`), emits `mission_server_left`, and waits up to
+  `MISSION_RETURN_SECONDS = 300` for `_stock_arrival`; time in which a zone server is
+  starting (`stock_starts`) is not counted. Any other exit code, and any non-mission
+  map, fails as before. `health()` also ticks missions when a non-active mission map
+  is owned, so `missions.ended` fills promptly.
+- Probe: `character_reopen_host_smoke` types `/completemission` after the mission
+  trip and before `/exitmission`; `interactive_host.require_finished_mission` prints
+  `MISSION_FINISHED_V1` and requires an `ended` row with exit code 0, one return, and
+  every `server_left_first` row `returned`.
+- The first wait was 120 s. Probe 46974448234 (own spawn) saw the arrival 79.6 s after
+  the server left: own-spawn CI runs detect a return that late (72-83 s in earlier runs
+  with unfinished missions; 8-9 s with the spare), so the wait became 300 s.
+- Tests: `test_stock_travel` (`test_a_finished_missions_server_may_leave_before_the_heros_return_is_seen`,
+  `test_the_wait_for_the_return_ends_and_other_exits_fail_as_before`),
+  `test_mission_navigation_probe` (`test_a_finished_mission_must_end_its_server_and_the_hero_must_be_back`),
+  `test_character_reopen_host` (command order).
+
+**CI at `8d1d58216`** (version commit `432c0d752`; pack run 46808367434, 1.2.0, unchanged):
+
+| Run | What | Result |
+| --- | --- | --- |
+| 46981906569 | build | success |
+| 47001921559 | trusted (APK source) | zone 373.5 s / 23.7 s |
+| 47006807606 | finished mission, spare on | spare 1 `assigned` map 915 (loaded 51.9 s before the request), `office_30_layout_05_02` `installed_verified_graph` (bucket 4, 1,240 beacons, 0.050 s), `beacons: loaded`, ready 2.32 s; `MISSION_FINISHED_V1`: `ended` [915, exit 0], `server_left_first` [`returned`, to map 1, 8.219 s], 1 arrival, 1 return; zone 178.1 s / 81.1 s |
+| 47011513110 | finished mission, own spawn | `office_30_layout_02_02` `installed_verified_graph` (bucket 25, 2,284 beacons, 0.105 s), `beacons: loaded`, spawn to ready 69.9 s; `ended` [915, exit 0], `server_left_first` [`returned`, to map 1, 79.551 s], 1 return; zone 206.4 s / 86.7 s |
+| 47016527937 | APK, published | 93,991,512 bytes, sha256 `cd43efea572096b1c301ca2e1f8c3bf6b9e424f20477c819ece743ab469d049b`, signer unchanged, downloaded and hashed; 54 guest files equal the commit; 13 of 106 entries differ from 0.13.97 (`character_zoning.py`, `local_character_server.py`, manifests, rebuilt archives); descriptor in the APK `13660e1a…332d` |
+
+Not shown: a mission finished by play (CI uses `/completemission`: rewards, the exit
+prompt and the contact were not looked at); the hero's state after the stop on the
+Thor; a second mission in one launch; a hero in a large (series-b) map; base and
+account probes for this version. The 79 s return latency of own-spawn CI runs is
+unexplained (it predates this change). Sheet: `THOR-TEST-0.13.98.md`.
+
 ## 0.13.97 (112): navigation data for the large mission maps
 
 Owner, 2026-12-01 10:42 CST, to the question in the 0.13.96 sheet (all 276, some
