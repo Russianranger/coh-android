@@ -11,6 +11,9 @@ import java.util.*;
  *
  *   COHHUD 1
  *   seq 17
+ *   game 1 12                  1 while a hero is in the world and no full-screen menu is up
+ *                              (0: login, character list, creator, level-up); then the hero's
+ *                              database id, 0 without a hero
  *   ui 0                       1 while a dialog, contact, store, trade or reward window is up
  *   tray 0 1                   kind (0 powexec_slot, 1 altslot, 2 alt2slot) and the tray shown (1-10)
  *   slot 0 3 640 1 Fire Blast  kind, slot 1-10, ready 0-1000, flags, display name (rest of the line)
@@ -27,19 +30,26 @@ public final class CpHudState {
 
     public final int seq;
     public final boolean dialog;
+    /** The file carried a game line (a client with patch 0140 always writes one). */
+    public final boolean gameKnown;
+    /** A hero is in the world and no full-screen menu is up; the hero's database id (0: none). */
+    public final boolean inGame;
+    public final int heroId;
     /** [kind][slot 1-10]: display name or null, ready 0-1000, flags. */
     private final String[][] names=new String[3][11];
     private final int[][] ready=new int[3][11],flags=new int[3][11];
     private final int[] trays=new int[3];
-    private CpHudState(){seq=-1;dialog=false;}
-    private CpHudState(int seq,boolean dialog){this.seq=seq;this.dialog=dialog;}
+    private CpHudState(){seq=-1;dialog=false;gameKnown=false;inGame=false;heroId=0;}
+    private CpHudState(int seq,boolean dialog,boolean gameKnown,boolean inGame,int heroId){
+        this.seq=seq;this.dialog=dialog;this.gameKnown=gameKnown;this.inGame=inGame;this.heroId=heroId;
+    }
 
     /** null when the text is not a whole HUD file. */
     public static CpHudState parse(byte[] data){
         if(data==null||data.length==0||data.length>MAX_BYTES)return null;
         String[] lines=new String(data,StandardCharsets.UTF_8).split("\r?\n");
         if(lines.length<3||!lines[0].equals("COHHUD 1")||!lines[lines.length-1].equals("end"))return null;
-        int seq=-1;boolean dialog=false;
+        int seq=-1,heroId=0;boolean dialog=false,gameKnown=false,inGame=false;
         List<String[]> slots=new ArrayList<>();int[] trays=new int[3];
         for(int i=1;i<lines.length-1;i++){
             String[] f=lines[i].split(" ",6);
@@ -47,6 +57,10 @@ public final class CpHudState {
                 switch(f[0]){
                     case "seq":if(f.length==2)seq=Integer.parseInt(f[1]);break;
                     case "ui":if(f.length==2)dialog=f[1].equals("1");break;
+                    case "game":if(f.length==3&&(f[1].equals("0")||f[1].equals("1"))){
+                        int id=Integer.parseInt(f[2]);
+                        if(id>=0){gameKnown=true;inGame=f[1].equals("1");heroId=id;}
+                    }break;
                     case "tray":if(f.length==3){int k=Integer.parseInt(f[1]),t=Integer.parseInt(f[2]);if(k>=0&&k<3&&t>=1&&t<=10)trays[k]=t;}break;
                     case "slot":if(f.length==6)slots.add(f);break;
                     default:break;
@@ -54,7 +68,7 @@ public final class CpHudState {
             }catch(NumberFormatException ignored){return null;}
         }
         if(seq<0)return null;
-        CpHudState state=new CpHudState(seq,dialog);
+        CpHudState state=new CpHudState(seq,dialog&&(inGame||!gameKnown),gameKnown,inGame,heroId);
         System.arraycopy(trays,0,state.trays,0,3);
         for(String[] f:slots){
             try{

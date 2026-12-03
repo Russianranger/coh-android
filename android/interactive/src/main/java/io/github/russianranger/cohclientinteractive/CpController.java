@@ -21,8 +21,11 @@ import java.util.concurrent.*;
  *  - Writes the bind file into the shared socket folder (files/s, the guest's /presentation-socket;
  *    it never creates that folder: the launch makes it with mode 0700) and asks the activity to
  *    type /bind_load once per session when the hero is in the world, and again after Save.
- *  - While the HUD shows, reads the game's HUD state (client patch 0140) from the same folder
- *    on a background thread every POLL_MS and hands it to the HUD and to CpInput.
+ *  - While the game is in front, reads the game's state (client patch 0140) from the same
+ *    folder on a background thread every POLL_MS and hands it to the HUD and to CpInput. It
+ *    says whether a hero is in the world (else the buttons are pointer buttons, CpInput.setMenus)
+ *    and which hero: the binds load again when another hero enters in the same session. Without
+ *    that file (the option was off at Play) the guest's word that the hero is connected decides.
  */
 final class CpController {
     interface Host {
@@ -34,7 +37,8 @@ final class CpController {
         /** Keep the on/off choice (ClientRuntime launch option, also passed to the guest). */
         void enabledChanged(boolean enabled);
     }
-    static final long LOAD_RETRY_MS=5000,POLL_MS=150;
+    /** STALE_MS: the client writes its state at least every five seconds; an older file is one a client left behind. */
+    static final long LOAD_RETRY_MS=5000,POLL_MS=150,STALE_MS=15000;
     private final Activity activity;
     private final ControllerManager controller;
     private final File schemeFile,socketDir;
@@ -44,15 +48,16 @@ final class CpController {
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ExecutorService reader=Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"consoleport-hud");t.setDaemon(true);return t;});
     private boolean enabled,polling,dialogOpen,bindsDirty=true;
-    private String loadedSession="",loadError="";
+    private String loadedFor="",loadError="",seenSession="";
     private long nextLoadAttempt;
-    private int shownSeq=-1;
+    private byte[] shownBytes;
+    private CpHudState game=CpHudState.EMPTY;
     private final Runnable poll=new Runnable(){@Override public void run(){
         if(!polling)return;
         final File file=new File(socketDir,CpHudState.FILE_NAME);
         reader.execute(()->{
-            CpHudState next=read(file);
-            main.post(()->{if(polling)apply(next);});
+            final byte[] data=read(file);
+            main.post(()->{if(polling)apply(data);});
         });
         main.postDelayed(this,POLL_MS);
     }};
@@ -76,7 +81,7 @@ final class CpController {
         if(on==enabled)return;
         enabled=on;controller.consolePort(on?input:null);
         bindsDirty=true;nextLoadAttempt=0;
-        if(!on){hud.setVisibility(View.GONE);stopPolling();}
+        if(!on){hud.setVisibility(View.GONE);stopPolling();input.setMenus(false);}
         host.enabledChanged(on);
     }
     void showDialog(){
@@ -96,20 +101,28 @@ final class CpController {
     /**
      * From ClientActivity.refreshConsolePort (every 32 ms input tick).
      * session: the session shown; commandReady: /bind_load may be typed now (FPS buttons' gate);
-     * hudVisible: a game session is in front with the menu closed.
+     * inFront: a game session is in front with the menu closed; world: the guest says the hero
+     * is connected (used until the game's own state file says where the hero is).
      */
-    void refresh(String session,boolean commandReady,boolean hudVisible){
-        boolean show=enabled&&input.scheme().hud&&hudVisible&&!dialogOpen;
+    void refresh(String session,boolean commandReady,boolean inFront,boolean world){
+        if(!session.equals(seenSession)){seenSession=session;game=CpHudState.EMPTY;shownBytes=null;}   // another client: nothing is known yet
+        boolean live=enabled&&inFront&&!dialogOpen&&!session.isEmpty();
+        boolean show=live&&input.scheme().hud;
         if(show!=(hud.getVisibility()==View.VISIBLE))hud.setVisibility(show?View.VISIBLE:View.GONE);
         if(hud.getAlpha()!=input.scheme().opacity)hud.setAlpha(input.scheme().opacity);
-        if(show&&!session.isEmpty())startPolling();else stopPolling();
-        if(!enabled||session.isEmpty()||!commandReady)return;
-        if(session.equals(loadedSession)&&!bindsDirty)return;
+        // The state is read whether or not the HUD is drawn: the buttons depend on it too.
+        if(live)startPolling();else stopPolling();
+        boolean inGame=game.gameKnown?game.inGame:world;
+        input.setMenus(enabled&&!inGame);
+        if(!enabled||session.isEmpty()||!commandReady||!inGame)return;
+        // Once for each hero that enters the world in this session (the game keeps binds with the hero).
+        String key=session+"/"+(game.gameKnown?game.heroId:0);
+        if(key.equals(loadedFor)&&!bindsDirty)return;
         long now=SystemClock.uptimeMillis();
         if(now<nextLoadAttempt)return;
         nextLoadAttempt=now+LOAD_RETRY_MS;          // a refused or failed attempt waits before the next
         if(!writeBinds())return;
-        if(host.loadBinds()){loadedSession=session;bindsDirty=false;}
+        if(host.loadBinds()){loadedFor=key;bindsDirty=false;}
     }
     /** The generated file in the shared folder; false while that folder does not exist (no launch yet). */
     boolean writeBinds(){
@@ -120,19 +133,29 @@ final class CpController {
     private void startPolling(){if(!polling){polling=true;main.post(poll);}}
     private void stopPolling(){
         if(!polling)return;
-        polling=false;main.removeCallbacks(poll);shownSeq=-1;
+        // The last game line stays (the hero is where he was while the menu is open); the rest is redrawn from the next read.
+        polling=false;main.removeCallbacks(poll);shownBytes=null;
         hud.setState(CpHudState.EMPTY);input.setDialogOpen(false);
     }
-    private static CpHudState read(File file){
-        if(!file.isFile()||file.length()>CpHudState.MAX_BYTES)return null;
-        byte[] data=new byte[(int)file.length()];
+    /** The file's bytes; null when no client is writing it (absent, or older than STALE_MS) or it cannot be read. */
+    private static byte[] read(File file){
+        long length=file.length(),modified=file.lastModified();
+        if(!file.isFile()||length<=0||length>CpHudState.MAX_BYTES||modified<=0||System.currentTimeMillis()-modified>STALE_MS)return null;
+        byte[] data=new byte[(int)length];
         try(DataInputStream in=new DataInputStream(new FileInputStream(file))){in.readFully(data);}
         catch(IOException failure){return null;}
-        return CpHudState.parse(data);
+        return data;
     }
-    private void apply(CpHudState next){
-        if(next==null||next.seq==shownSeq)return;
-        shownSeq=next.seq;hud.setState(next);input.setDialogOpen(next.dialog);
+    private void apply(byte[] data){
+        CpHudState next=data==null?null:java.util.Arrays.equals(data,shownBytes)?game:CpHudState.parse(data);
+        if(next==null){
+            // No state from the game (the option was off at Play, or its client is gone): the guest's word decides again.
+            if(shownBytes!=null||game!=CpHudState.EMPTY){shownBytes=null;game=CpHudState.EMPTY;hud.setState(game);input.setDialogOpen(false);}
+            return;
+        }
+        // Compared by content, not by the file's counter: each client starts counting again.
+        if(next==game&&shownBytes!=null)return;
+        shownBytes=data;game=next;hud.setState(next);input.setDialogOpen(next.dialog);
     }
     private void changed(){hud.invalidate();}
     void close(){stopPolling();reader.shutdownNow();if(enabled)controller.consolePort(null);}

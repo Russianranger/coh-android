@@ -1,20 +1,21 @@
 diff --git a/Game/src/UI/uiCursor.c b/Game/src/UI/uiCursor.c
-index 0c21390..ee260a9 100644
+index 0c21390..3c17dd2 100644
 --- a/Game/src/UI/uiCursor.c
 +++ b/Game/src/UI/uiCursor.c
-@@ -1086,6 +1086,97 @@ void handleMouseOverEntity( int mousedOverEnt, Entity * player )
+@@ -1086,6 +1086,111 @@ void handleMouseOverEntity( int mousedOverEnt, Entity * player )
      } 
  } 
  
 +// ArmPort (patch 0139): what a left click on this entity would do, for /interact_nearest:
 +// 0 nothing (not in reach, not clickable, not seen), 1 talk or use (CLIENTINP_TOUCH_NPC),
 +// 2 enter (a door entity). The rules are handleMouseOverEntity's; the entity must be one the
-+// cursor could pick (isEntitySelectable, as cursorFind requires).
++// cursor could pick (isEntitySelectable, as cursorFind requires). The player's own pets are
++// left out: they stand beside the hero and a touch does nothing to them.
 +static int armportInteractKind( Entity *player, Entity *e )
 +{
 +    F32 distance;
 +
-+    if( !e || e == player || e->svr_idx <= 0 || e->noDrawOnClient || !isEntitySelectable( e ) )
++    if( !e || e == player || e->svr_idx <= 0 || e->noDrawOnClient || !isEntitySelectable( e ) || entIsMyPet( e ) )
 +        return 0;
 +    distance = distance3Squared( ENTPOS(player), ENTPOS(e) );
 +    if( ENTTYPE(e) == ENTTYPE_DOOR )
@@ -28,17 +29,27 @@ index 0c21390..ee260a9 100644
 +    return 0;
 +}
 +
++// ArmPort (patch 0139): 1 for what the button is most likely meant for (a contact, trainer,
++// store or other persistent NPC, a mission item, a clickable base detail, a door entity),
++// 0 for the rest (passers-by and friendly critters).
++static int armportInteractWanted( Entity *e, int kind )
++{
++    return kind == 2 || e->contactOrPnpc || ENTTYPE(e) == ENTTYPE_MISSION_ITEM || baseedit_IsClickableDetailEnt(e);
++}
++
 +// ArmPort (patch 0139): the controller's Interact button (ConsolePort controller layer). Talk
 +// to, use or enter what a left click would: the selected target when it qualifies, else the
-+// nearest contact or other NPC, mission item, friendly critter, clickable base detail or door
-+// entity in reach. Doors that are world geometry rather than entities still need the cursor.
++// nearest contact or other persistent NPC, mission item, clickable base detail or door entity
++// in reach, else the nearest other NPC or friendly critter in reach (a passer-by nearer than
++// the contact does not take the button). Doors that are world geometry rather than entities
++// still need the cursor.
 +void interactNearest(void)
 +{
 +    static char nothing[] = "Nothing to talk to, use or enter within reach.";
 +    Entity *player = playerPtr();
 +    Entity *best = NULL;
 +    F32 bestDistance = 0;
-+    int bestKind = 0;
++    int bestKind = 0, bestWanted = 0;
 +    int i;
 +
 +    if( !player || entMode( player, ENT_DEAD ) )
@@ -54,7 +65,7 @@ index 0c21390..ee260a9 100644
 +        for( i = 1; i < entities_max; i++ )
 +        {
 +            Entity *e;
-+            int kind;
++            int kind, wanted;
 +            F32 distance;
 +
 +            if( !(entity_state[i] & ENTITY_IN_USE) )
@@ -63,11 +74,13 @@ index 0c21390..ee260a9 100644
 +            kind = armportInteractKind( player, e );
 +            if( !kind )
 +                continue;
++            wanted = armportInteractWanted( e, kind );
 +            distance = distance3Squared( ENTPOS(player), ENTPOS(e) );
-+            if( !best || distance < bestDistance )
++            if( !best || wanted > bestWanted || (wanted == bestWanted && distance < bestDistance) )
 +            {
 +                best = e;
 +                bestKind = kind;
++                bestWanted = wanted;
 +                bestDistance = distance;
 +            }
 +        }
@@ -78,7 +91,8 @@ index 0c21390..ee260a9 100644
 +        printf( "ARMPORT_INTERACT_V1 found=0\n" );
 +        return;
 +    }
-+    printf( "ARMPORT_INTERACT_V1 found=1 type=%d door=%d\n", ENTTYPE(best), bestKind == 2 );
++    printf( "ARMPORT_INTERACT_V1 found=1 type=%d door=%d wanted=%d\n", ENTTYPE(best), bestKind == 2,
++            armportInteractWanted( best, bestKind ) );
 +    playerStopFollowMode();
 +    if( bestKind == 2 )
 +    {

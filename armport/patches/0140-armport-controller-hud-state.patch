@@ -1,8 +1,8 @@
 diff --git a/Game/src/UI/uiTray.c b/Game/src/UI/uiTray.c
-index 1757313..b2bd049 100644
+index 1757313..7adabe9 100644
 --- a/Game/src/UI/uiTray.c
 +++ b/Game/src/UI/uiTray.c
-@@ -3544,5 +3544,182 @@ void  tray_toggleSticky( CurTrayType tray )
+@@ -3544,5 +3544,201 @@ void  tray_toggleSticky( CurTrayType tray )
      }
  }
  
@@ -10,10 +10,16 @@ index 1757313..b2bd049 100644
 +#include <utilitieslib/utils/wininclude.h>
 +// ArmPort (patch 0140): the tray and dialog state for the device app's ConsolePort button HUD
 +// (integrations/consoleport). With ARMPORT_HUD_FILE set, a small text file is rewritten at most
-+// five times a second and only when its content changed: a temporary file beside it, then
-+// MoveFileEx. The app reads it from its own folder (the guest's /presentation-socket):
++// five times a second when its content changed, and every five seconds when it did not (the
++// app takes a file older than that for one a client left behind): a temporary file beside
++// it, then MoveFileEx. The app reads it from its own folder (the guest's /presentation-socket):
 +//   COHHUD 1
 +//   seq N
++//   game 0|1 ID                   1 while a hero is in the world and no full-screen menu is
++//                                 up (0: login, character list, creator, level-up and the
++//                                 like, where every button is a pointer button); ID is the
++//                                 hero's database id (0 without a hero), so the app knows
++//                                 when another hero entered and loads its binds for it
 +//   ui 0|1                        1 while a dialog, contact, store, trade, reward, map
 +//                                 choice or defeat window is up (the app wakes its cursor)
 +//   tray KIND NUMBER              per kind: the tray (1-10) the slot commands use
@@ -25,8 +31,8 @@ index 1757313..b2bd049 100644
 +// file calls are the game's wrappers here). Without the variable nothing runs.
 +#define ARMPORT_HUD_MAX 6144
 +typedef struct ArmportHud {
-+    int checked, enabled, seq, last_length;
-+    DWORD last_poll;
++    int checked, enabled, seq, last_length, text_length;
++    DWORD last_poll, last_write;
 +    char path[MAX_PATH], tmp[MAX_PATH];
 +    char body[ARMPORT_HUD_MAX], last[ARMPORT_HUD_MAX], text[ARMPORT_HUD_MAX + 64];
 +} ArmportHud;
@@ -89,7 +95,7 @@ index 1757313..b2bd049 100644
 +{
 +    static const CurTrayType kinds[3] = { kCurTrayType_Primary, kCurTrayType_Alt, kCurTrayType_Alt2 };
 +    char *b = armport_hud.body;
-+    int size = ARMPORT_HUD_MAX, at = 0, k, slot, length;
++    int size = ARMPORT_HUD_MAX, at = 0, k, slot, length, in_game;
 +    Entity *e;
 +    DWORD now;
 +
@@ -114,10 +120,15 @@ index 1757313..b2bd049 100644
 +    armport_hud.last_poll = now ? now : 1;
 +
 +    e = playerPtr();
-+    armportHudAppend(b, size, &at, "ui ");
-+    armportHudInt(b, size, &at, e && !shell_menu() ? armportHudDialogUp() : 0);
++    in_game = e && e->pl && e->pchar && !shell_menu();
++    armportHudAppend(b, size, &at, "game ");
++    armportHudInt(b, size, &at, in_game ? 1 : 0);
++    armportHudAppend(b, size, &at, " ");
++    armportHudInt(b, size, &at, e && e->db_id > 0 ? e->db_id : 0);
++    armportHudAppend(b, size, &at, "\nui ");
++    armportHudInt(b, size, &at, in_game ? armportHudDialogUp() : 0);
 +    armportHudAppend(b, size, &at, "\n");
-+    if (e && e->pl && e->pl->tray && e->pchar && e->powerInfo && !shell_menu()) {
++    if (in_game && e->pl->tray && e->powerInfo) {
 +        for (k = 0; k < 3; k++) {
 +            CurTrayType tray = tray_razer_adjust(kinds[k]);
 +            int number;
@@ -168,8 +179,14 @@ index 1757313..b2bd049 100644
 +            }
 +        }
 +    }
-+    if (at == armport_hud.last_length && !memcmp(b, armport_hud.last, at))
++    if (at == armport_hud.last_length && !memcmp(b, armport_hud.last, at)) {
++        // Unchanged: write the same text again once in five seconds, so the file stays fresh.
++        if (armport_hud.text_length && (DWORD)(now - armport_hud.last_write) >= 5000) {
++            armport_hud.last_write = now;
++            armportHudWrite(armport_hud.text_length);
++        }
 +        return;
++    }
 +    memcpy(armport_hud.last, b, at);
 +    armport_hud.last_length = at;
 +    length = 0;
@@ -179,6 +196,8 @@ index 1757313..b2bd049 100644
 +    memcpy(armport_hud.text + length, b, at);
 +    length += at;
 +    armportHudAppend(armport_hud.text, sizeof(armport_hud.text), &length, "end\n");
++    armport_hud.text_length = length;
++    armport_hud.last_write = now;
 +    armportHudWrite(length);
 +}
 +#endif

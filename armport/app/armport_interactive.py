@@ -749,9 +749,10 @@ class ArmPortClient:
                 link.unlink()
             link.symlink_to(Path(socket_dir) / CONTROLLER_BINDS_FILE)
             record['binds_linked'] = True
+            # A file an earlier client left is never this one's state (the app also ignores an old file).
+            hud = Path(socket_dir) / CONTROLLER_HUD_FILE
+            hud.unlink(missing_ok=True)
             if record['hud_requested']:
-                hud = Path(socket_dir) / CONTROLLER_HUD_FILE
-                hud.unlink(missing_ok=True)
                 environment['ARMPORT_HUD_FILE'] = base.windows_path(hud)
         except Exception as error:
             record['error_type'] = type(error).__name__

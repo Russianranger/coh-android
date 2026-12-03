@@ -327,6 +327,22 @@ public final class InteractiveRfbClient implements Closeable {
         if (!gameCommandAllowed(line)) throw new IOException("Game command is unavailable");
         sendChatCommand(line, expectedEpoch);
     }
+    /**
+     * Keyboard dialog, chat mode (0.13.99): one chat line or slash command the player typed, 1 to
+     * 64 printable ASCII characters, sent as Enter, the line, Enter. The player can type the same
+     * into the game's chat by hand; the Commands tab's fixed lines keep their own rule below.
+     */
+    public synchronized void sendChatLine(String line, long expectedEpoch) throws IOException {
+        if (line == null || line.length() > 64 || line.trim().isEmpty()) throw new IOException("Invalid chat line");
+        for (int i = 0; i < line.length(); i++)
+            if (line.charAt(i) < 32 || line.charAt(i) > 126) throw new IOException("Invalid chat line");
+        try {
+            sendChatCommand(line, expectedEpoch);
+        } finally {
+            // Cancellation between down and up must not strand a character.
+            releaseAllInputs();
+        }
+    }
     static boolean gameCommandAllowed(String line) {
         if ("/enterbase".equals(line) || "/exitbase".equals(line) || "/bind_load".equals(line)) return true;
         if (line == null || !line.startsWith("/sgcreate ")) return false;

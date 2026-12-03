@@ -143,6 +143,12 @@ public final class ClientService extends Service {
         ClientRuntime active=runtime;return busy&&uiVisible&&inputReady&&active!=null&&session.equals(selectedSession)
                 &&active.sendWheel(selectedSession,x,y,up);
     }
+    /** Keyboard dialog, chat mode (0.13.99). */
+    public boolean sendChatLine(String selectedSession,String line){
+        ClientRuntime active=runtime;
+        return busy&&uiVisible&&inputReady&&!stopping&&!finishing&&!blocked&&active!=null
+                &&session.equals(selectedSession)&&ClientInput.validChatLine(line)&&active.sendChatLine(selectedSession,line);
+    }
     public boolean requestEnter(){
         ClientRuntime active=runtime;
         return busy&&uiVisible&&inputReady&&!stopping&&!finishing&&!blocked&&active!=null

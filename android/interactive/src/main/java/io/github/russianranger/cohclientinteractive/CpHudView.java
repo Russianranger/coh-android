@@ -71,6 +71,11 @@ final class CpHudView extends View {
         float base=Math.min(getWidth()/1280f,getHeight()/720f)*scheme.scale;
         if(base!=s)shaders.clear();
         s=base;ox=getWidth()/2f;oy=getHeight();
+        if(input.menus()){
+            // A full-screen menu of the game: no binds there, so only say what the buttons are.
+            banner(canvas,"Menus · A click · B back · X Enter · Y keyboard · D-pad arrows",0xffe9edf3);
+            return;
+        }
         int set=input.set();
         boolean animating=false;
         for(Object[] c:CLUSTERS)animating|=cluster(canvas,scheme,(String)c[0],(Integer)c[1],(Integer)c[2],(Character)c[3],set);
@@ -112,7 +117,7 @@ final class CpHudView extends View {
         CpAction action=CpAction.find(id);
         int a=Math.round(alpha*255);
         fill.setShader(null);fill.setStyle(Paint.Style.FILL);
-        if(glow){fill.setColor(rim);fill.setAlpha(Math.round(alpha*90));canvas.drawCircle(cx,cy,r+7*s,fill);}
+        if(glow){fill.setColor(rim);fill.setAlpha(Math.round(alpha*90));canvas.drawCircle(cx,cy,(r+7)*s,fill);}
         fill.setColor(0xbf000000);fill.setAlpha(Math.round(alpha*150));canvas.drawCircle(cx,cy+3*s,r*s,fill);  // drop shadow
         if(action==null){fill.setColor(0xff12151b);fill.setAlpha(a);canvas.drawCircle(cx,cy,r*s,fill);}
         else{
@@ -212,6 +217,9 @@ final class CpHudView extends View {
         else if(ring!=null){label=ring.sticky?"A uses · B closes":"Point · release to use · B cancels";color=0xffe0b85a;}
         else if(set==0&&input.pointerAwake()){label="Cursor · A clicks · B closes";color=0xffe9edf3;}
         else{label=set==0?"Hold LT or RT for more":CpScheme.setLabel(set)+" set";color=SET_COLORS[set];}
+        banner(canvas,label,color);
+    }
+    private void banner(Canvas canvas,String label,int color){
         text.setTextSize(15*s);
         float w=text.measureText(label)+28*s;
         rect.set(X(640)-w/2,Y(494),X(640)+w/2,Y(522));

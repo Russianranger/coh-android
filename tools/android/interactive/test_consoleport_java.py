@@ -1,10 +1,11 @@
-"""ConsolePort controller layer (integrations/consoleport, docs/consoleport_controller_handoff.md).
+"""ConsolePort controller layer (docs/consoleport_controller_handoff.md; staged in PR 13, installed and
+reviewed for 0.13.99).
 
 Runs the shipped Cp* classes on a desktop JDK: the action catalog, consoleport.json, the bind
 file, the button state machine (sets, chords, rings, pointer wake) through the real
 ControllerBridge, the game's HUD state, the icon paths, and a HUD draw in every state. Android
 views compile against the stand-ins below (signatures as in the SDK; they draw nothing). Also
-checks the wiring the installer applies: the activity, the controller manager, the launch option,
+checks the wiring: the activity, the controller manager, the launch option, the keyboard dialog,
 the /bind_load allow lists, the guest's bind link and HUD file, the client patches and the build.
 
 Owner, 2026-12-02: "make the controller input more streamlined, similar to Consoleport for World
@@ -22,7 +23,6 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 JAVA = ROOT / 'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive'
-STAGED = ROOT / 'integrations/consoleport/android/java/io/github/russianranger/cohclientinteractive'
 MOCKUP = ROOT / 'integrations/consoleport/reference/consoleport_hud_mockup.dc.html'
 PACKAGE = 'io.github.russianranger.cohclientinteractive'
 CP_SOURCES = ('CpAction', 'CpBindFile', 'CpBindingsDialog', 'CpController', 'CpHudState', 'CpHudView', 'CpIcons',
@@ -33,13 +33,7 @@ from test_storage_ui import production_method
 
 
 def cp_source(name):
-    """The installed copy, else the staged one (the tests also run before installation)."""
-    installed = JAVA / (name + '.java')
-    return installed if installed.exists() else STAGED / (name + '.java')
-
-
-def installed():
-    return all((JAVA / (name + '.java')).exists() for name in CP_SOURCES)
+    return JAVA / (name + '.java')
 
 
 # Compile-only stand-ins for the Android API the ConsolePort classes and ControllerManager call.
@@ -251,6 +245,10 @@ public final class CpDesktopTest {
         need(CpAction.find("insp:Respite").target.equals("inspexec_name Respite"),"inspiration");
         need(CpAction.find("ring:travel").kind==CpAction.Kind.RING&&CpAction.find("ring:nope")==null,"rings");
         need(CpAction.find("native:MouseLeft").kind==CpAction.Kind.NATIVE&&CpAction.find("native:TextEntry").target.equals("TextEntry"),"natives");
+        // 0.13.99: the keyboard for a chat line; both keyboards say what they type into.
+        need(CpAction.find("native:ChatEntry").target.equals("ChatEntry")&&CpAction.find("native:ChatEntry").label.startsWith("Keyboard")
+            &&CpAction.find("native:TextEntry").label.startsWith("Keyboard")&&CpAction.find("native:ChatEntry").icon.equals("keyboard")
+            &&ControllerInput.isCommand("ChatEntry")&&ControllerInput.ACTIONS.contains("ChatEntry"),"keyboard actions");
         need(CpAction.find("window:powerlist").target.equals("toggle powerlist")&&CpAction.find("window:badge").target.equals("toggle badge"),"window names");
         need(CpAction.find("interact").target.equals("interact_nearest")&&!CpAction.find("interact").needs.isEmpty(),"interact needs 0139");
         for(String bad:new String[]{null,"","x","power:","power: Fire","power:Fire ","power:Fire  Blast","power:Fire\"Blast","power:a$$b","power:Fire;Blast","insp:Lu\\ck","nope:1","window:nope"})
@@ -260,8 +258,8 @@ public final class CpDesktopTest {
         for(CpAction a:CpAction.catalog()){need(ids.add(a.id),"duplicate "+a.id);need(CpAction.find(a.id)!=null,"catalog id "+a.id);
             if(a.kind==CpAction.Kind.COMMAND)need(CpBindFile.safeCommand(a.target),"safe "+a.target);
             if(a.hold)need(a.target.equals("+up"),"only jump holds: "+a.id);}
-        // 4 rings, 30 tray slots, 40 built-ins (5 movement, 8 targeting, 10 windows, 8 pets, 9 natives), 8 small inspirations.
-        need(CpAction.catalog().size()==82,"catalog size "+CpAction.catalog().size());
+        // 4 rings, 30 tray slots, 41 built-ins (5 movement, 8 targeting, 10 windows, 8 pets, 10 natives), 8 small inspirations.
+        need(CpAction.catalog().size()==83,"catalog size "+CpAction.catalog().size());
         System.out.println("actions ok");
     }
 
@@ -270,8 +268,14 @@ public final class CpDesktopTest {
         need(d.action("A",0).equals("jump")&&d.action("A",1).equals("slot:1")&&d.action("A",2).equals("altslot:1")&&d.action("A",3).equals("alt2slot:1"),"A sets");
         need(d.action("DpadUp",0).equals("ring:travel")&&d.action("DpadRight",0).equals("ring:pets")&&d.action("DpadDown",0).equals("ring:windows")&&d.action("DpadLeft",0).equals("ring:insp"),"D-pad rings");
         need(d.action("DpadUp",1).equals("slot:5")&&d.action("DpadRight",1).equals("slot:6")&&d.action("DpadDown",1).equals("slot:7")&&d.action("DpadLeft",1).equals("slot:8"),"D-pad slots clockwise");
-        need(d.action("L1",3)==null&&d.action("L3",1).equals("native:TextEntry")&&d.action("Select",0).equals("window:map"),"other defaults");
+        need(d.action("L1",3)==null&&d.action("L3",1).equals("native:ChatEntry")&&d.action("Select",0).equals("window:map"),"other defaults");
         need(d.slice("travel",0).equals("power:Sprint")&&d.slice("windows",1).equals("window:powerlist")&&d.slice("insp",7).equals("insp:Awaken"),"ring defaults");
+        // Owner, 2026-12-03: "a function to bring up the keyboard in one of the radial menus": the top of the Windows ring.
+        need(d.slice("windows",0).equals("native:ChatEntry"),"the keyboard is in the Windows ring");
+        // A scheme saved by the staged version (TextEntry on LT + L3, the map in the ring) still loads.
+        CpScheme old=CpScheme.parse(d.toJson().replace("[\"autorun\", \"native:ChatEntry\", null, null]","[\"autorun\", \"native:TextEntry\", null, null]")
+            .replace("\"windows\": [\"native:ChatEntry\"","\"windows\": [\"window:map\""));
+        need(old.action("L3",1).equals("native:TextEntry")&&old.slice("windows",0).equals("window:map"),"an earlier scheme loads");
         need(d.hud&&d.swap&&d.petals&&d.hold&&d.pointerWake&&d.scale==1f&&d.opacity==.9f,"default settings");
         String json=d.toJson();CpScheme back=CpScheme.parse(json);
         need(back.toJson().equals(json)&&back.buttons.equals(d.buttons)&&back.rings.equals(d.rings),"round trip");
@@ -286,7 +290,7 @@ public final class CpDesktopTest {
         refused(()->CpScheme.parse(json.replace("\"hud\": true","\"hud\": 1")),"boolean");
         refused(()->CpScheme.parse(json+"x"),"trailing");
         refused(()->CpScheme.parse(json.replace("\"rings\": {","\"extra\": 1, \"rings\": {")),"extra key");
-        refused(()->CpScheme.parse(json.replace("[\"autorun\", \"native:TextEntry\", null, null]","[\"autorun\", null, null]")),"three sets");
+        refused(()->CpScheme.parse(json.replace("[\"autorun\", \"native:ChatEntry\", null, null]","[\"autorun\", null, null]")),"three sets");
         System.out.println("scheme ok");
     }
 
@@ -316,12 +320,14 @@ public final class CpDesktopTest {
         need(CpBindFile.cohKey("ControlLeft+F1").equals("CTRL+F1")&&CpBindFile.cohKey("ShiftLeft+KeyQ").equals("SHIFT+Q")&&CpBindFile.cohKey("ControlLeft+Digit0").equals("CTRL+0"),"key names");
         CpBindFile.Result r=CpBindFile.generate(CpScheme.defaults());
         need(r.unassigned.isEmpty(),"defaults fit: "+r.unassigned);
-        need(r.lines.size()==72,"a line per pool chord");
+        // One line per pool chord, then the fixed line: Left Ctrl alone is "+alt2tray" in the game's default
+        // profile (upstream/i24/data/menu/defaultkey/defaultkeybindings.kb), which every Ctrl chord would flash.
+        need(r.lines.size()==73&&r.lines.get(72).equals("LCTRL \"nop\"")&&CpBindFile.FIXED.equals(Collections.singletonList("LCTRL \"nop\"")),"a line per pool chord and the fixed line");
         need(r.chordFor("jump").equals("ControlLeft+F1"),"first command, first chord: "+r.chordFor("jump"));
         need(r.chordFor("ring:travel")==null&&r.chordFor("native:MouseLeft")==null&&r.chordFor(null)==null,"no chord for rings or natives");
         need(r.chordFor("window:map")!=null&&r.chordFor("window:map").equals(r.chords.get("toggle map")),"one chord per command (map is on Select and in a ring)");
         Set<String> keys=new HashSet<>();int nops=0;
-        for(String line:r.lines){
+        for(String line:r.lines.subList(0,72)){
             need(line.matches("(CTRL|SHIFT)\\+[A-Z0-9]+ \"[\\x20-\\x7e&&[^\"$]]+\""),"line shape: "+line);
             need(keys.add(line.substring(0,line.indexOf(' '))),"one line per key");
             if(line.endsWith(" \"nop\""))nops++;
@@ -333,7 +339,7 @@ public final class CpDesktopTest {
         CpScheme.Draft many=new CpScheme.Draft(CpScheme.defaults());int n=0;
         for(String b:CpScheme.BUTTONS)for(int set=0;set<4;set++)many.buttons.get(b).set(set,"power:Power "+(char)('A'+n/26)+(char)('A'+n++%26));
         CpBindFile.Result over=CpBindFile.generate(many.build());
-        need(!over.unassigned.isEmpty()&&over.lines.size()==72&&over.chords.size()==72,"too many commands: the pool is used, the rest is reported");
+        need(!over.unassigned.isEmpty()&&over.lines.size()==73&&over.chords.size()==72,"too many commands: the pool is used, the rest is reported");
         need(!CpBindFile.safeCommand("a\"b")&&!CpBindFile.safeCommand("a$$b")&&!CpBindFile.safeCommand("")&&CpBindFile.safeCommand("powexec_name Fire Blast"),"safe commands");
         System.out.println("bindfile ok");
     }
@@ -372,8 +378,8 @@ public final class CpDesktopTest {
         in.value("L2",.15f);need(in.set()==2,"RT set after LT lets go");
         in.value("R2",0f);need(in.set()==0,"no set");
         sink.take();
-        // A native in a set: LT + L3 opens the text dialog once.
-        in.value("L2",1f);press(in,"L3");need(sink.take().equals(Collections.singletonList("TextEntry+")),"text entry");release(in,"L3");
+        // A native in a set: LT + L3 opens the keyboard once.
+        in.value("L2",1f);press(in,"L3");need(sink.take().equals(Collections.singletonList("ChatEntry+")),"keyboard");release(in,"L3");
         // Nothing bound: no output, a hint.
         press(in,"R3");need(sink.take().isEmpty()&&in.hint().contains("LT + R3"),"unbound hint: "+in.hint());release(in,"R3");
         in.value("L2",0f);clock.t+=CpInput.HINT_MS;in.tick();need(in.hint().isEmpty(),"hint expires");
@@ -406,6 +412,9 @@ public final class CpDesktopTest {
         press(in,"A");String[] enh=binds.chordFor("window:enhancements").split("\\+");
         need(in.ring()==null&&sink.take().equals(Arrays.asList(enh[0]+"+",enh[1]+"+")),"A uses slice 2 (Enhancements)");
         release(in,"A");clock.t+=CpInput.TAP_MS;in.tick();sink.take();
+        // The keyboard is the top slice of the Windows ring: hold D-pad down, point up, let go.
+        press(in,"DpadDown");in.point(0f,-1f);clock.t+=600;release(in,"DpadDown");
+        need(in.ring()==null&&sink.take().equals(Collections.singletonList("ChatEntry+")),"the Windows ring's top slice opens the keyboard");
         // B closes; the opener closes a sticky ring; LT does not change a ring.
         press(in,"DpadLeft");release(in,"DpadLeft");press(in,"B");need(in.ring()==null&&sink.take().isEmpty(),"B closes");release(in,"B");
         press(in,"DpadLeft");release(in,"DpadLeft");press(in,"DpadLeft");need(in.ring()==null,"opener closes a sticky ring");release(in,"DpadLeft");
@@ -425,7 +434,26 @@ public final class CpDesktopTest {
         clock.t+=CpInput.POINTER_AWAKE_MS;in.tick();need(!in.pointerAwake(),"sleeps after 4 s");
         press(in,"A");need(sink.take().equals(Arrays.asList("ControlLeft+","F1+")),"A jumps again");release(in,"A");sink.take();
         in.setDialogOpen(true);need(in.pointerAwake(),"a dialog wakes it");
-        press(in,"A");need(sink.take().equals(Collections.singletonList("MouseLeft+")),"A clicks in a dialog");release(in,"A");sink.take();
+        // The jump chord is still inside its 80 ms: it goes up before the click, so the click is never a Ctrl-click.
+        press(in,"A");need(sink.take().equals(Arrays.asList("F1-","ControlLeft-","MouseLeft+")),"A clicks in a dialog, after the chord is up");release(in,"A");sink.take();
+        in.setDialogOpen(false);
+        // Menus (login, character list, creator, level-up): pointer buttons, no chords, no rings, no sets.
+        in.setMenus(true);need(in.menus()&&!in.pointerAwake()&&in.set()==0,"menus");
+        press(in,"A");need(sink.take().equals(Collections.singletonList("MouseLeft+")),"menus: A clicks");release(in,"A");need(sink.take().equals(Collections.singletonList("MouseLeft-")),"menus: click up");
+        press(in,"B");release(in,"B");need(sink.take().equals(Arrays.asList("Escape+","Escape-")),"menus: B is Escape");
+        press(in,"X");release(in,"X");need(sink.take().equals(Collections.singletonList("SendEnter+")),"menus: X is Enter");
+        press(in,"Y");release(in,"Y");press(in,"L3");release(in,"L3");need(sink.take().equals(Arrays.asList("TextEntry+","TextEntry+")),"menus: Y and L3 open the text dialog");
+        press(in,"DpadUp");need(in.ring()==null&&sink.take().equals(Collections.singletonList("ArrowUp+")),"menus: the D-pad is the arrow keys, no ring");release(in,"DpadUp");sink.take();
+        in.value("L2",1f);press(in,"A");need(in.set()==0&&sink.take().equals(Collections.singletonList("MouseLeft+")),"menus: a trigger changes nothing");release(in,"A");in.value("L2",0f);sink.take();
+        press(in,"R1");release(in,"R1");need(sink.take().isEmpty()&&in.hint().isEmpty(),"menus: other buttons do nothing");
+        press(in,"Start");need(sink.take().equals(Collections.singletonList("ClientMenu+")),"menus: Start opens the options menu");release(in,"Start");
+        need(!in.point(0f,-1f),"menus: the right stick is the cursor's");
+        // Leaving the menus with a button down: its output ends with the button; the next press is the scheme's again.
+        press(in,"A");sink.take();in.setMenus(false);release(in,"A");need(sink.take().equals(Collections.singletonList("MouseLeft-")),"a held click ends with its button");
+        press(in,"A");need(sink.take().equals(Arrays.asList("ControlLeft+","F1+")),"in the world again: A jumps");
+        // Entering the menus lets a held chord go and closes a ring.
+        in.setMenus(true);need(sink.take().equals(Arrays.asList("F1-","ControlLeft-")),"menus let the chord go");release(in,"A");in.setMenus(false);
+        press(in,"DpadUp");need(in.ring()!=null,"ring");in.setMenus(true);need(in.ring()==null,"menus close a ring");release(in,"DpadUp");in.setMenus(false);sink.take();
         CpScheme.Draft d=new CpScheme.Draft(CpScheme.defaults());d.pointerWake=false;in.configure(d.build());
         need(!in.pointerAwake(),"setting off");
         System.out.println("pointer ok");
@@ -485,6 +513,17 @@ public final class CpDesktopTest {
         need(CpHudState.parse(text.replace("slot 0 3 640 1","slot 0 3 2000 1").getBytes(StandardCharsets.UTF_8)).name(0,3)==null,"out of range ignored");
         need(CpHudState.parse(new byte[0])==null&&CpHudState.parse(new byte[CpHudState.MAX_BYTES+1])==null,"sizes");
         need(CpHudState.parse("COHHUD 1\r\nseq 2\r\nui 0\r\nend\r\n".getBytes(StandardCharsets.UTF_8)).seq==2,"CRLF");
+        // The game line (0.13.99): in the world or in a full-screen menu, and which hero.
+        need(!s.gameKnown&&!s.inGame&&s.heroId==0,"no game line: unknown");
+        CpHudState g=CpHudState.parse(text.replace("ui 1\n","game 1 12\nui 1\n").getBytes(StandardCharsets.UTF_8));
+        need(g.gameKnown&&g.inGame&&g.heroId==12&&g.dialog,"in the world");
+        CpHudState m=CpHudState.parse("COHHUD 1\nseq 3\ngame 0 0\nui 1\nend\n".getBytes(StandardCharsets.UTF_8));
+        need(m.gameKnown&&!m.inGame&&m.heroId==0&&!m.dialog,"a menu: no hero, and no dialog there either");
+        for(String bad:new String[]{"game 2 1","game 1 -4","game 1","game 1 2 3"}){
+            CpHudState b=CpHudState.parse(("COHHUD 1\nseq 3\n"+bad+"\nui 0\nend\n").getBytes(StandardCharsets.UTF_8));
+            need(b!=null&&!b.gameKnown,"malformed game line ignored: "+bad);}
+        need(CpHudState.parse("COHHUD 1\nseq 3\ngame 1 x\nui 0\nend\n".getBytes(StandardCharsets.UTF_8))==null,"a game line with a bad number refuses the file");
+        need(!CpHudState.EMPTY.gameKnown,"empty");
         System.out.println("hudstate ok");
     }
 
@@ -495,13 +534,13 @@ public final class CpDesktopTest {
             public void moveTo(float x,float y){p(x,y);} public void lineTo(float x,float y){p(x,y);}
             public void cubicTo(float x1,float y1,float x2,float y2,float x,float y){p(x,y);} public void close(){}
         };
-        Map<String,String> all=new LinkedHashMap<>(CpIcons.ICONS);all.putAll(CpIcons.CHEVRONS);all.put("lock",CpIcons.LOCK);
+        Map<String,String> all=new LinkedHashMap<>(CpIcons.ICONS);all.putAll(CpIcons.CHEVRONS);all.put("lock",CpIcons.LOCK);all.put("keyboard",CpIcons.KEYBOARD);
         for(Map.Entry<String,String> e:all.entrySet()){
             box[0]=box[1]=Float.MAX_VALUE;box[2]=box[3]=-Float.MAX_VALUE;count[0]=0;
             CpSvgPath.parse(e.getValue(),b);
             need(count[0]>=2&&box[0]>=-.5f&&box[1]>=-.5f&&box[2]<=24.5f&&box[3]<=24.5f,"icon "+e.getKey()+" stays in 24x24: "+Arrays.toString(box));
         }
-        need(CpIcons.ICONS.size()==55&&CpIcons.CHEVRONS.size()==4&&CpIcons.get("nope").equals(CpIcons.ICONS.get("star")),"icon set");
+        need(CpIcons.ICONS.size()==55&&CpIcons.CHEVRONS.size()==4&&CpIcons.get("nope").equals(CpIcons.ICONS.get("star"))&&CpIcons.get("keyboard").equals(CpIcons.KEYBOARD)&&!CpIcons.ICONS.containsKey("keyboard"),"icon set");
         // Arcs: a circle of radius 8 about 12,12 drawn as two arcs; sample every cubic.
         final List<float[]> cubics=new ArrayList<>();final float[] at=new float[2];
         CpSvgPath.parse("M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16",new CpSvgPath.Builder(){
@@ -540,6 +579,8 @@ public final class CpDesktopTest {
         in.value("L2",0f);in.value("R2",0f);
         in.value("DpadUp",1f);in.point(0f,-1f);view.onDraw(new android.graphics.Canvas());in.value("DpadUp",0f);
         in.pointerActivity();view.onDraw(new android.graphics.Canvas());
+        in.value("DpadDown",1f);view.onDraw(new android.graphics.Canvas());in.value("DpadDown",0f);     // the Windows ring with the keyboard icon
+        in.setMenus(true);view.onDraw(new android.graphics.Canvas());in.setMenus(false);
         CpScheme.Draft d=new CpScheme.Draft(CpScheme.defaults());d.swap=false;d.petals=false;d.scale=.6f;
         for(String b:CpScheme.BUTTONS)d.buttons.get(b).set(0,null);
         in.configure(d.build());view.onDraw(new android.graphics.Canvas());
@@ -579,15 +620,7 @@ class ConsolePortJava(unittest.TestCase):
         harness.write_text(HARNESS)
         sources += [str(JAVA / n) for n in ('ControllerInput.java', 'ControllerBridge.java', 'ClientInput.java', 'ControllerProfile.java')]
         sources += [str(cp_source(n)) for n in CP_SOURCES]
-        manager = (JAVA / 'ControllerManager.java').read_text()
-        if 'void consolePort(CpInput next)' in manager:
-            sources.append(str(JAVA / 'ControllerManager.java'))
-        else:
-            # Before installation: the manager as the wiring patch leaves it.
-            patched = work / 'wired/ControllerManager.java'
-            patched.parent.mkdir(parents=True)
-            patched.write_text(wired_manager())
-            sources.append(str(patched))
+        sources.append(str(JAVA / 'ControllerManager.java'))
         sources.append(str(harness))
         result = subprocess.run(['java', '-m', 'jdk.compiler/com.sun.tools.javac.Main', '--release', '8', '-encoding', 'UTF-8',
                                  '-Xlint:all', '-Xlint:-options', '-Werror', '-d', str(work / 'out'), *sources],
@@ -617,18 +650,6 @@ class ConsolePortJava(unittest.TestCase):
     def test_hud_state_file_parse(self): self.run_case('hudstate')
     def test_icon_paths_and_arcs(self): self.run_case('svg')
     def test_hud_draws_every_state(self): self.run_case('hud')
-
-
-def wired_manager():
-    """ControllerManager.java with the wiring patch's ControllerManager hunks applied (pre-install runs)."""
-    patch = (ROOT / 'integrations/consoleport/patches/android-wiring.patch').read_text()
-    with tempfile.TemporaryDirectory() as directory:
-        target = Path(directory) / 'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive'
-        target.mkdir(parents=True)
-        shutil.copy(JAVA / 'ControllerManager.java', target)
-        subprocess.run(['git', 'apply', '--include=*ControllerManager.java', '-'], input=patch, text=True,
-                       cwd=directory, check=True, capture_output=True)
-        return (target / 'ControllerManager.java').read_text()
 
 
 class ConsolePortMockup(unittest.TestCase):
@@ -663,9 +684,8 @@ class ConsolePortMockup(unittest.TestCase):
         self.assertIn('SET_COLORS={0xffc9d1dc,0xff3bc9db,0xffffa94d,0xffb197fc}', view)
 
 
-@unittest.skipUnless(installed(), 'ConsolePort is not installed (python3 integrations/consoleport/install.py)')
 class ConsolePortWiring(unittest.TestCase):
-    """What install.py changes in the app, the guest and the client patch series."""
+    """The layer's wiring in the app, the guest and the client patch series."""
     def test_activity_builds_the_controller_after_the_manager_and_closes_it(self):
         activity = (JAVA / 'ClientActivity.java').read_text()
         create = activity.index('consolePort=new CpController(this,root,root.indexOfChild(cursor),controller,controllerOutput,getFilesDir(),consolePortHost());')
@@ -675,7 +695,9 @@ class ConsolePortWiring(unittest.TestCase):
         self.assertIn('if(consolePort!=null)consolePort.close();if(controller!=null)controller.close();super.onDestroy();', activity)
         tick = production_method(activity, 'private void refreshConsolePort(')
         self.assertIn('canSendPerformanceCommand()&&service.canSendGameCommand(ClientCommands.Command.LOAD_BINDS)', tick)
-        self.assertIn('gameSessionRunning()&&inputActive&&!menuOpen&&hasWindowFocus()', tick)
+        self.assertIn('gameSessionRunning()&&inputActive&&!menuOpen&&hasWindowFocus(),world);', tick)
+        # Without the game's state file the guest's word decides whether the hero is in the world.
+        self.assertIn('boolean world=state!=null&&("connected".equals(state.sessionPhase)||"grounded".equals(state.sessionPhase));', tick)
         host = production_method(activity, 'private CpController.Host consolePortHost(')
         self.assertIn('service.requestGameCommand(ClientCommands.Command.LOAD_BINDS,null)', host)
         self.assertIn('@Override public void dialogOpened(){mappingsOpen=true;refreshControllerCapture();}', host)
@@ -716,6 +738,22 @@ class ConsolePortWiring(unittest.TestCase):
         self.assertIn('"COH_CONSOLEPORT="+(consolePortEnabled(context)?"1":"0"),', runtime)
         self.assertIn('.getBoolean("consoleport-controller", false);', runtime)
 
+    def test_the_keyboard_dialog_types_a_chat_line_only_with_a_hero_in_the_world(self):
+        activity = (JAVA / 'ClientActivity.java').read_text()
+        self.assertIn('else if("ChatEntry".equals(action))showChatInput();', activity)
+        dialog = production_method(activity, 'private void showChatInput(')
+        self.assertIn('if(!canSendPerformanceCommand()){showTextInput();return;}', dialog)
+        self.assertIn('boolean queued=line?service.sendChatLine(targetSession,value):service.sendText(targetSession,value,false);', dialog)
+        self.assertIn('if(!inputActive||service==null||!targetSession.equals(shownSession))return;', dialog)
+        self.assertIn('dialog.setOnDismissListener(d->{textDialogVisible=false;activeTextDialog=null;', dialog)
+        runtime = production_method((JAVA / 'ClientRuntime.java').read_text(), 'public synchronized boolean sendChatLine(')
+        self.assertIn('if (!ClientInput.validChatLine(line) || !canSendPerformanceCommand()) return false;', runtime)
+        self.assertIn('recordLifecycle("chat_line_dispatch characters=" + line.length());', runtime)      # the length, never the text
+        transport = production_method((JAVA / 'InteractiveRfbClient.java').read_text(), 'public synchronized void sendChatLine(')
+        self.assertIn('sendChatCommand(line, expectedEpoch);', transport)
+        self.assertIn('if (line == null || line.length() > 64 || line.trim().isEmpty()) throw new IOException("Invalid chat line");', transport)
+        self.assertIn('case "ChatEntry":return "Keyboard: chat line or /command";', (JAVA / 'ControllerDialog.java').read_text())
+
     def test_build_lists_every_consoleport_source(self):
         sys.path.insert(0, str(ROOT / 'armport/app'))
         import build_thor_apk
@@ -744,6 +782,9 @@ class ConsolePortWiring(unittest.TestCase):
                 self.assertEqual(os.readlink(link), str(root / 'socket' / 'consoleport-keybinds.txt'))
                 self.assertEqual(client.ctx.report['controller_consoleport'],
                                  {'format': 1, 'binds_linked': True, 'hud_requested': False})
+                # A file an earlier client left is removed whether or not this launch writes one.
+                self.assertFalse((root / 'socket' / armport.CONTROLLER_HUD_FILE).exists())
+                (root / 'socket' / armport.CONTROLLER_HUD_FILE).write_text('stale')
                 os.environ['COH_CONSOLEPORT'] = '1'
                 environment = client.controller_environment({})
                 self.assertEqual(environment['ARMPORT_HUD_FILE'], 'Z:' + str(root / 'socket/consoleport-hud.txt').replace('/', '\\'))
@@ -769,9 +810,21 @@ class ConsolePortWiring(unittest.TestCase):
         self.assertIn('{ 0, "interact_nearest", CMD_INTERACT_NEAREST, {{ 0 }}, 0,', interact)
         self.assertIn('interact_nearest', cp_source('CpAction').read_text())
         hud = (ROOT / 'armport/patches/0140-armport-controller-hud-state.patch').read_text()
-        for marker in ('getenv("ARMPORT_HUD_FILE")', '"COHHUD 1\\nseq "', '"end\\n"', '"ui "', '"tray "', '"slot "',
-                       '#if defined(__aarch64__) && defined(__MINGW32__)', 'MOVEFILE_REPLACE_EXISTING'):
+        for marker in ('getenv("ARMPORT_HUD_FILE")', '"COHHUD 1\\nseq "', '"end\\n"', '"\\nui "', '"tray "', '"slot "',
+                       '#if defined(__aarch64__) && defined(__MINGW32__)', 'MOVEFILE_REPLACE_EXISTING',
+                       # 0.13.99: in the world or in a full-screen menu, and which hero; a fresh file every five seconds.
+                       '"game "', 'in_game = e && e->pl && e->pchar && !shell_menu();', 'e && e->db_id > 0 ? e->db_id : 0',
+                       '(DWORD)(now - armport_hud.last_write) >= 5000'):
             self.assertIn(marker, hud)
+        # 0139 leaves the player's own pets out and prefers a contact to a passer-by.
+        for marker in ('|| entIsMyPet( e ) )', 'e->contactOrPnpc', 'wanted > bestWanted || (wanted == bestWanted && distance < bestDistance)'):
+            self.assertIn(marker, interact)
+        controller = (JAVA / 'CpController.java').read_text()
+        self.assertIn('STALE_MS=15000', controller)
+        self.assertIn('System.currentTimeMillis()-modified>STALE_MS', controller)
+        self.assertIn('boolean inGame=game.gameKnown?game.inGame:world;', controller)
+        self.assertIn('input.setMenus(enabled&&!inGame);', controller)
+        self.assertIn('String key=session+"/"+(game.gameKnown?game.heroId:0);', controller)
         state = cp_source('CpHudState').read_text()
         self.assertIn('FLAG_ACTIVE=1,FLAG_AUTO=2,FLAG_LOW_ENDURANCE=4', state)
         self.assertIn('flags |= 1;', hud)
@@ -790,6 +843,8 @@ final class ClientService {
 class ClientActivity extends android.app.Activity {
     ClientService service;CpController consolePort;android.widget.CheckBox consolePortBox;
     String shownSession="";boolean inputActive,menuOpen,mappingsOpen;
+    static final class State {String sessionPhase="menu";}
+    State state;
     private boolean canSendPerformanceCommand(){return true;}
     private boolean gameSessionRunning(){return true;}
     public boolean hasWindowFocus(){return true;}

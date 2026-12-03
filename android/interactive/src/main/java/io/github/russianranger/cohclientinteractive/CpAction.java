@@ -9,7 +9,7 @@ import java.util.*;
  * key chord that the generated bind file (CpBindFile) binds to the command. RING opens one of
  * the scheme's radial menus, drawn and run by the app (CpInput, CpHudView). NATIVE is an output
  * the existing ControllerBridge already has: a mouse button, Escape, Tab, the wheel, or one of
- * the activity's commands (Enter, the text dialog, the options menu).
+ * the activity's commands (Enter, the two keyboard dialogs, the options menu).
  *
  * Ids are the stable strings saved in consoleport.json. Fixed ids name the built-in actions;
  * five families carry a value: slot:N, altslot:N, alt2slot:N (N 1-10, the game's own power
@@ -77,7 +77,8 @@ public final class CpAction {
         for(String[] p:pets)add(command("pet:"+p[0],"Pets: "+p[1],p[2],"Pets and bots",PET,"petcom_all "+p[0]));
         // Outputs the bridge already has.
         String[][] natives={{"MouseLeft","Left click","hand"},{"MouseRight","Right click / turn view","hand"},{"Escape","Escape (close, clear)","dismiss"},
-                {"Tab","Tab (next target)","next"},{"SendEnter","Enter","scroll"},{"TextEntry","Type a chat line","scroll"},
+                {"Tab","Tab (next target)","next"},{"SendEnter","Enter","scroll"},
+                {"ChatEntry","Keyboard: chat line or /command","keyboard"},{"TextEntry","Keyboard: type into the selected field","keyboard"},
                 {"ClientMenu","Options menu","gear"},{"WheelUp","Wheel up (zoom in)","near"},{"WheelDown","Wheel down (zoom out)","near"}};
         for(String[] n:natives)add(new CpAction("native:"+n[0],n[1],n[2],"Controller and mouse",NATIVE_COLOR,Kind.NATIVE,n[0],false,""));
         String[][] icons={{"Sprint","sprint"},{"Super Speed","speed"},{"Fly","fly"},{"Super Jump","sjump"},{"Long Range Teleport","tele"},

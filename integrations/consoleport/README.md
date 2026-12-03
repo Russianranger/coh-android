@@ -1,19 +1,14 @@
-# ConsolePort-style controller layer (staged)
+# ConsolePort-style controller layer
 
-This is a staged integration of the owner's approved ConsolePort-style controller mockup: trigger sets, D-pad rings, cursor wake, a button HUD, `/interact_nearest` (client patch 0139) and a game HUD state file (client patch 0140).
+The layer was staged here in PR 13 and is installed since 0.13.99: the app classes are
+`android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/Cp*.java`, the client
+patches are `armport/patches/0139-armport-interact-nearest.patch` and
+`0140-armport-controller-hud-state.patch`, and the tests are
+`tools/android/interactive/test_consoleport_java.py`. The staged copies and the installer were removed
+when it was installed; they are in the history at `8545a548b`.
 
-Nothing here is part of the build until it is installed. The full handoff, with the design, defaults, risks, the device test and the verification log, is **[docs/consoleport_controller_handoff.md](../../docs/consoleport_controller_handoff.md)**.
+What is left here is the approved mockup, which the drawing code is checked against:
+`reference/consoleport_hud_mockup.dc.html` (live copy: https://claude.ai/artifact/C6DMxV48wzCrJRutzfHY7X).
 
-```sh
-python3 integrations/consoleport/install.py --check   # install into a temporary worktree and run the tests there
-python3 integrations/consoleport/install.py           # install into this checkout (idempotent)
-```
-
-| Path | What |
-|---|---|
-| `android/java/…/Cp*.java` | the ten app classes (copied into `android/interactive/src/main/java/…`) |
-| `patches/android-wiring.patch` | ClientActivity, ControllerManager, ClientCommands, InteractiveRfbClient, ClientRuntime, `build_thor_apk.py`, one existing test |
-| `patches/guest-armport-interactive.patch` | the guest links `keybinds.txt` and names the HUD file |
-| `client-patches/0139-…`, `0140-…` | appended to `armport/patches/series` |
-| `tests/test_consoleport_java.py` | copied into `tools/android/interactive/`; runs before installation too |
-| `reference/` | the approved mockup (Design canvas source); live copy: https://claude.ai/artifact/C6DMxV48wzCrJRutzfHY7X |
+The design, the defaults, the risks and what the integration changed:
+[docs/consoleport_controller_handoff.md](../../docs/consoleport_controller_handoff.md).

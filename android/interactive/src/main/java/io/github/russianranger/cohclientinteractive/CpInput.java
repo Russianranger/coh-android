@@ -23,6 +23,10 @@ import java.util.*;
  *    moves the cursor, or while the game reports a dialog (CpHudState), A is a left click and
  *    B is Escape when no trigger is held.
  *  - Start always opens the options menu.
+ *  - Menus (setMenus): while the game shows a full-screen menu (login, character list, creator,
+ *    level-up) nothing there takes a bind, so the buttons are pointer buttons: A is a left
+ *    click, B is Escape, X is Enter, Y and L3 open the text dialog, the D-pad is the arrow keys.
+ *    The triggers and rings do nothing until a hero is in the world again.
  *
  * Outputs go to a ControllerInput.Sink (the activity's ControllerBridge), so every key keeps the
  * bridge's gates. No Android classes: desktop tests run this with a recording sink.
@@ -52,7 +56,7 @@ public final class CpInput {
     private final Clock clock;
     private CpScheme scheme=CpScheme.defaults();
     private CpBindFile.Result binds=CpBindFile.generate(scheme);
-    private boolean active,dialogOpen,awakeShown;
+    private boolean active,dialogOpen,awakeShown,menus;
     private final Set<String> held=new HashSet<>();
     private Ring ring;
     // The one chord down: its atoms, the button keeping it down (null once released) and its earliest release.
@@ -99,7 +103,7 @@ public final class CpInput {
     }
     /** Right stick while a ring is open: returns true when the stick belongs to the ring (no cursor motion). */
     public boolean point(float x,float y){
-        if(!active||ring==null)return false;
+        if(!active||menus||ring==null)return false;
         if(!Float.isFinite(x)||!Float.isFinite(y))return true;
         if(Math.hypot(x,y)>RING_POINT){
             double degrees=Math.toDegrees(Math.atan2(y,x));
@@ -116,6 +120,14 @@ public final class CpInput {
     }
     /** From the game's HUD state: a dialog, contact, store or trade window wants the cursor. */
     public void setDialogOpen(boolean open){if(open!=dialogOpen){dialogOpen=open;changed();}}
+    /** The game shows a full-screen menu and no hero is in the world: the buttons become pointer buttons. */
+    public void setMenus(boolean on){
+        if(on==menus)return;
+        // Buttons still held keep their output until they are released (onUp), but a chord, a ring and a hint end here.
+        releaseChord();ring=null;hint="";hintUntil=0;
+        menus=on;changed();
+    }
+    public boolean menus(){return menus;}
     /** Every 16 ms from ControllerManager: timed releases and expiring hints. */
     public void tick(){
         long now=clock.now();
@@ -137,6 +149,7 @@ public final class CpInput {
         long now=clock.now();flash.put(b,now+FLASH_MS);
         if(b.equals("Start")){sink.button("ClientMenu",true);return;}
         if(b.equals("L2")||b.equals("R2"))return;
+        if(menus){menuButton(b);return;}
         if(ring!=null){ringButton(b,now);return;}
         int set=set();
         if(set==0&&pointerAwake(now)&&(b.equals("A")||b.equals("B"))){holdNative(b,b.equals("A")?"MouseLeft":"Escape");return;}
@@ -156,6 +169,20 @@ public final class CpInput {
         if(n!=null)sink.button(n,false);
         if(b.equals(chordButton)){chordButton=null;if(now>=chordUntil)releaseChord();}
     }
+    /** A full-screen menu of the game: pointer buttons only (see the class comment). */
+    private void menuButton(String b){
+        switch(b){
+            case "A":holdNative(b,"MouseLeft");return;
+            case "B":holdNative(b,"Escape");return;
+            case "X":releaseChord();sink.button("SendEnter",true);return;
+            case "Y":case "L3":releaseChord();sink.button("TextEntry",true);return;
+            case "DpadUp":holdNative(b,"ArrowUp");return;
+            case "DpadDown":holdNative(b,"ArrowDown");return;
+            case "DpadLeft":holdNative(b,"ArrowLeft");return;
+            case "DpadRight":holdNative(b,"ArrowRight");return;
+            default:
+        }
+    }
     private void command(CpAction action,String button,long now){
         String keys=binds.chordFor(action.id);
         if(keys==null){showHint("No spare key left for "+action.label+" (see ConsolePort bindings)",now);return;}
@@ -174,18 +201,20 @@ public final class CpInput {
         for(int i=atoms.length-1;i>=0;i--)sink.button(atoms[i],false);   // key first, modifier last
     }
     private void nativeAction(String button,String action,long now){
+        // No output meets a held chord's modifier: a key would become another chord, a click a
+        // Ctrl-click (in the tray that makes a power the automatic one), text would be shifted.
+        releaseChord();
         switch(action){
-            case "ClientMenu":case "SendEnter":case "TextEntry":sink.button(action,true);return;
+            case "ClientMenu":case "SendEnter":case "TextEntry":case "ChatEntry":sink.button(action,true);return;
             case "WheelUp":sink.wheel(1);return;
             case "WheelDown":sink.wheel(-1);return;
             default:
                 if(button!=null)holdNative(button,action);
-                else{releaseChord();sink.button(action,true);nativeTaps.add(new Tap(action,now+TAP_MS));}
+                else{sink.button(action,true);nativeTaps.add(new Tap(action,now+TAP_MS));}
         }
     }
     private void holdNative(String button,String action){
-        // A key (Escape, Tab) must not meet a held chord's modifier.
-        if(!action.startsWith("Mouse"))releaseChord();
+        releaseChord();
         String old=heldNatives.put(button,action);
         if(old!=null)sink.button(old,false);
         sink.button(action,true);
@@ -216,12 +245,12 @@ public final class CpInput {
     }
 
     // ---- state for the HUD -------------------------------------------------------------------
-    public int set(){return CpScheme.setIndex(held.contains("L2"),held.contains("R2"));}
+    public int set(){return menus?0:CpScheme.setIndex(held.contains("L2"),held.contains("R2"));}
     public boolean held(String source){return held.contains(source);}
     public Ring ring(){return ring;}
     public boolean flashing(String source){Long until=flash.get(source);return until!=null&&clock.now()<until;}
     public boolean pointerAwake(){return pointerAwake(clock.now());}
-    private boolean pointerAwake(long now){return active&&scheme.pointerWake&&(now<pointerUntil||dialogOpen);}
+    private boolean pointerAwake(long now){return active&&!menus&&scheme.pointerWake&&(now<pointerUntil||dialogOpen);}
     public String hint(){return hint;}
     private void showHint(String text,long now){hint=text;hintUntil=now+HINT_MS;}
     private void changed(){if(listener!=null)listener.changed();}

@@ -1703,6 +1703,25 @@ public final class ClientRuntime {
             }
         }, true);
     }
+    /** Keyboard dialog, chat mode (0.13.99): a chat line or slash command while the hero is in the world. */
+    public synchronized boolean sendChatLine(String selectedSession, String line) {
+        if (!ClientInput.validChatLine(line) || !canSendPerformanceCommand()) return false;
+        final long selectedPid = observedClientPid;
+        return queueInput(selectedSession, (active, epoch) -> {
+            synchronized (ClientRuntime.this) {
+                if (!selectedSession.equals(session) || observedClientPid != selectedPid || !performanceCommandInputAllowed())
+                    throw new InteractiveRfbClient.InputCancelledException();
+            }
+            recordLifecycle("chat_line_dispatch characters=" + line.length());
+            try {
+                active.sendChatLine(line, epoch);
+                recordLifecycle("chat_line_submitted native_effect_verified=false");
+            } catch (InteractiveRfbClient.InputCancelledException cancelledInput) {
+                recordLifecycle("chat_line_cancelled");
+                throw cancelledInput;
+            }
+        }, true);
+    }
     /** Ordinary paired Enter remains available in the owned login input phase. */
     public synchronized boolean requestEnter(String selectedSession) {
         return queueInput(selectedSession, (active, epoch) -> {

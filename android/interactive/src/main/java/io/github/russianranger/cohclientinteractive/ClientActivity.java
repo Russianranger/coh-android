@@ -21,6 +21,7 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.*;
 import android.view.*;
+import android.view.inputmethod.EditorInfo;
 import android.widget.*;
 import java.io.*;
 import java.text.SimpleDateFormat;
@@ -436,7 +437,7 @@ public final class ClientActivity extends Activity {
         consolePortBox.setOnCheckedChangeListener((button,checked)->{if(consolePort!=null)consolePort.setEnabled(checked);});
         controls.addView(consolePortBox);
         controls.addView(button("ConsolePort bindings",()->{if(consolePort!=null)consolePort.showDialog();}));
-        controls.addView(text("ConsolePort: hold LT, RT or both for the first, second and third power trays; the D-pad opens rings for travel, inspirations, pets and windows; Start opens this menu. The binds load into the game when your hero enters the world. Recharge and toggle display needs the option on before Play.",12,false));
+        controls.addView(text("ConsolePort: hold LT, RT or both for the first, second and third power trays; the D-pad opens rings for travel, inspirations, pets and windows; Start opens this menu. The keyboard is the top of the Windows ring (hold D-pad down, push the right stick up, let go). On the login screen, the character list and the other full-screen menus A clicks, B goes back, X is Enter and Y opens the text dialog. The binds load into the game each time a hero enters the world (about three seconds of typing). Tick the option before Play: the game then tells the app where the hero is, and the HUD shows recharge and toggles.",12,false));
         controls.addView(text("Default controller: Left stick: WASD · X: jump · Right stick: cursor · A: click/talk · B: Esc · Shoulders: right click / turn view · D-pad: arrows · L3: text · Start: Enter. Triggers are unbound. The COH power trays preset adds hold LT for 1–0 and Select for this menu; Back or the gear also opens it.",12,false));
         controls.addView(button("Move options button",this::controlsPositionDialog));
         controls.addView(button("Reset options button position",()->{controlsX=1f;controlsY=0f;positionControls();saveControlsPosition();}));
@@ -852,6 +853,53 @@ public final class ClientActivity extends Activity {
             Toast.makeText(this,"Could not open test text entry. Return to the client and retry.",Toast.LENGTH_SHORT).show();
         }
     }
+    /**
+     * Keyboard for the world (0.13.99: the ConsolePort Windows ring and the controller action
+     * "Keyboard: chat line or /command"). With a hero in the world it asks for one chat line or
+     * slash command and types Enter, the line, Enter; unticked, it types into the game field the
+     * player selected, like the text dialog. Anywhere else it is the text dialog.
+     */
+    private void showChatInput(){
+        if(!canSendPerformanceCommand()){showTextInput();return;}
+        if(textDialogVisible)return;
+        final String targetSession=shownSession;
+        textDialogVisible=true;releaseControls();refreshMovementControls();
+        try {
+        EditText field=new EditText(this);field.setSingleLine(true);field.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);field.setSaveEnabled(false);
+        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(ClientInput.MAX_CHAT)});field.setHint("Chat line or /command");
+        field.setImeOptions(EditorInfo.IME_ACTION_SEND);
+        CheckBox chat=new CheckBox(this);chat.setText("Send as a chat line (Enter, the text, Enter). Untick to type into a game field you selected first.");chat.setChecked(true);
+        LinearLayout entry=new LinearLayout(this);entry.setOrientation(LinearLayout.VERTICAL);entry.addView(field);entry.addView(chat);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Keyboard")
+                .setMessage("Type a chat line or a slash command, up to "+ClientInput.MAX_CHAT+" English characters. The game takes about a quarter of a second for each one.")
+                .setView(entry).setNegativeButton("Cancel",null).setPositiveButton("Send",(d,w)->{
+                    String value=field.getText().toString();
+                    boolean line=chat.isChecked();
+                    if(line?!ClientInput.validChatLine(value):!ClientInput.validText(value)){
+                        Toast.makeText(this,line?"Use 1–"+ClientInput.MAX_CHAT+" printable English characters.":"Use 1–"+ClientInput.MAX_TEXT+" printable English characters.",Toast.LENGTH_SHORT).show();return;
+                    }
+                    if(!inputActive||service==null||!targetSession.equals(shownSession))return;
+                    boolean queued=line?service.sendChatLine(targetSession,value):service.sendText(targetSession,value,false);
+                    if(!queued){service.releaseAllInputs(targetSession);Toast.makeText(this,"The text was not sent. Wait until your hero is in the game, then retry.",Toast.LENGTH_SHORT).show();}
+                    field.setText("");
+                }).create();
+        activeTextDialog=dialog;
+        dialog.setOnDismissListener(d->{textDialogVisible=false;activeTextDialog=null;field.setText("");refreshMovementControls();refreshDeadlineControls();});dialog.show();
+        // The keyboard's own Send key sends, so the dialog needs no second tap.
+        field.setOnEditorActionListener((view,id,event)->{
+            if(id!=EditorInfo.IME_ACTION_SEND&&!(event!=null&&event.getKeyCode()==KeyEvent.KEYCODE_ENTER&&event.getAction()==KeyEvent.ACTION_DOWN))return false;
+            Button send=dialog.getButton(AlertDialog.BUTTON_POSITIVE);if(send!=null)send.performClick();return true;
+        });
+        field.requestFocus();if(dialog.getWindow()!=null)dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        } catch(RuntimeException failure){
+            textDialogVisible=false;
+            if(activeTextDialog!=null){activeTextDialog.dismiss();activeTextDialog=null;}
+            releaseControls(true);
+            refreshMovementControls();
+            Toast.makeText(this,"Could not open the keyboard. Return to the game and retry.",Toast.LENGTH_SHORT).show();
+        }
+    }
     private void pressKey(int physical,int keysym){
         if(service!=null)heldKeys.press(physical,keysym,this::sendOwnedKey);
     }
@@ -930,6 +978,7 @@ public final class ClientActivity extends Activity {
     private void controllerCommand(String action){
         if("ClientMenu".equals(action))setMenuOpen(true);
         else if("TextEntry".equals(action))showTextInput();
+        else if("ChatEntry".equals(action))showChatInput();
         else if("SendEnter".equals(action)&&ownedInputOpen())sendEnter();
     }
     /** Capture only while the game view is in front: no menu, dialog or gear drag. */
@@ -951,7 +1000,10 @@ public final class ClientActivity extends Activity {
     private void refreshConsolePort(){
         if(consolePort==null)return;
         boolean ready=canSendPerformanceCommand()&&service.canSendGameCommand(ClientCommands.Command.LOAD_BINDS);
-        consolePort.refresh(shownSession,ready,gameSessionRunning()&&inputActive&&!menuOpen&&hasWindowFocus());
+        // The guest's word that the hero is in the world; the game's own state file, when it is
+        // written (client patch 0140), also knows a return to the character list.
+        boolean world=state!=null&&("connected".equals(state.sessionPhase)||"grounded".equals(state.sessionPhase));
+        consolePort.refresh(shownSession,ready,gameSessionRunning()&&inputActive&&!menuOpen&&hasWindowFocus(),world);
     }
     /** ConsolePort controller layer: what CpController asks of the activity. */
     private CpController.Host consolePortHost(){return new CpController.Host(){

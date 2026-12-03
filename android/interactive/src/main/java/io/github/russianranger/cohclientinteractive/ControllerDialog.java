@@ -89,7 +89,7 @@ final class ControllerDialog {
             case "MouseLeft":return "Left click";case "MouseRight":return "Right click / turn view";case "MouseMiddle":return "Middle click";
             case "PointerUp":return "Cursor up";case "PointerDown":return "Cursor down";case "PointerLeft":return "Cursor left";case "PointerRight":return "Cursor right";
             case "WheelUp":return "Mouse wheel up";case "WheelDown":return "Mouse wheel down";
-            case "SendEnter":return "Enter (one press, like Start)";case "TextEntry":return "Send text dialog";case "ClientMenu":return "Open options menu";
+            case "SendEnter":return "Enter (one press, like Start)";case "TextEntry":return "Send text dialog";case "ChatEntry":return "Keyboard: chat line or /command";case "ClientMenu":return "Open options menu";
             default:return action.replace("ShiftLeft+","Shift + ").replace("ControlLeft+","Ctrl + ").replace("AltLeft+","Alt + ").replace("Digit","Number ").replace("Key","Key ");
         }
     }

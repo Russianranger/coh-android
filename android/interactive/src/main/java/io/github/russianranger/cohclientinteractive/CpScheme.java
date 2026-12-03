@@ -76,14 +76,15 @@ public final class CpScheme {
         for(int i=0;i<face.length;i++)d.set(face[i],base[i],"slot:"+(i+1),"altslot:"+(i+1),"alt2slot:"+(i+1));
         d.set("L1","target_enemy_prev","target_friend_prev","target_friend_near",null);
         d.set("R1","target_enemy_next","target_friend_next","assist",null);
-        d.set("L3","autorun","native:TextEntry",null,null);
+        d.set("L3","autorun","native:ChatEntry",null,null);
         d.set("R3","target_enemy_near",null,null,null);
         d.set("Select","window:map",null,null,null);
         d.ring("travel","power:Sprint","power:Super Speed","power:Fly","power:Super Jump","power:Long Range Teleport","power:Ouroboros Portal","power:Mission Transporter","power:Base Transporter");
         List<String> insp=new ArrayList<>();for(String name:CpAction.SMALL_INSPIRATIONS)insp.add("insp:"+name);
         d.ring("insp",insp.toArray(new String[0]));
         d.ring("pets","pet:attack","pet:follow","pet:goto","pet:stay","pet:aggressive","pet:defensive","pet:passive","pet:dismiss");
-        d.ring("windows","window:map","window:powerlist","window:enhancements","window:salvage","window:recipes","window:contacts","window:badge","window:options");
+        // The top slice is the keyboard (owner, 2026-12-03); the map window is on View.
+        d.ring("windows","native:ChatEntry","window:powerlist","window:enhancements","window:salvage","window:recipes","window:contacts","window:badge","window:options");
         return d.build();
     }
 

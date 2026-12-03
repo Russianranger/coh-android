@@ -116,7 +116,7 @@ class HostActivity extends BaseActivity {
     Button captureContact=new Button("",()->{}),openTaskContact=new Button("",()->{}),captureAcceptedTask=new Button("",()->{});
     Button completeTask=new Button("",()->{}),captureCompletedTask=new Button("",()->{}),saveLogout=new Button("",()->{});
     boolean inputActive=true,textDialogVisible,movementSuppressed,deadlineMovementSuppressed,orderedInputRelease;
-    String shownSession=state.session;float rightX,rightY;int textRequests;
+    String shownSession=state.session;float rightX,rightY;int textRequests,chatRequests;
     final ClientInput.KeyOwners heldKeys=new ClientInput.KeyOwners();
     final ClientInput.WalkingKeys walkingKeys=new ClientInput.WalkingKeys();
     final ClientInput.StartButton startButton=new ClientInput.StartButton();
@@ -127,6 +127,7 @@ class HostActivity extends BaseActivity {
     void setMenuOpen(boolean open){menuOpen=open;}void immersive(){}void cancelControlsGesture(){}void showLayer(int index,String name){}
     Button button(String name,Runnable action){return new Button(name,action);}
     void showTextInput(){++textRequests;}
+    void showChatInput(){++chatRequests;}
     void refreshZoningControls(){}
     HostActivity(){LinearLayout controls=new LinearLayout(this);BUILD_CONTROLS controller=new ControllerManager(controllerOutput);refreshControllerCapture();}
     PRODUCTION_METHODS

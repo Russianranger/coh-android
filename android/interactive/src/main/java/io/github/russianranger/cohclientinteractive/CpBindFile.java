@@ -21,10 +21,16 @@ import java.util.*;
  * a chord with a held key never reaches the game), CTRL+C/V/X/Z (edit shortcuts in text fields)
  * and CTRL+M (a carriage return: it would send an open chat line).
  * Chords use ControllerInput action names ("ControlLeft+F1"); ControllerBridge sends them.
+ *
+ * One more line, FIXED: the game's default profile binds Left Ctrl alone to "+alt2tray" (the
+ * third tray shows while it is held), so every Ctrl chord would flash that tray and holding
+ * jump would show it. The file binds LCTRL to "nop". Shift alone has no default bind.
  */
 public final class CpBindFile {
     public static final String FILE_NAME="consoleport-keybinds.txt";
     static final List<String> POOL;
+    /** Lines every generated file ends with (see the class comment). */
+    static final List<String> FIXED=Collections.unmodifiableList(Arrays.asList("LCTRL \"nop\""));
     static {
         List<String> pool=new ArrayList<>();
         for(int i=1;i<=12;i++)pool.add("ControlLeft+F"+i);
@@ -73,6 +79,7 @@ public final class CpBindFile {
             if(!safeCommand(command))throw new IllegalArgumentException("Refused bind command: "+command);
             lines.add(cohKey(chord)+" \""+command+"\"");
         }
+        lines.addAll(FIXED);
         return new Result(chords,lines,unassigned);
     }
     /** Nothing that could end the quoted command or chain another one ($$). */

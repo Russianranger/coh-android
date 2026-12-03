@@ -27,8 +27,8 @@ public final class ControllerInput {
         "A","B","X","Y","L1","R1","L2","R2","L3","R3","Start","Select",
         "DpadUp","DpadDown","DpadLeft","DpadRight","LeftUp","LeftDown","LeftLeft","LeftRight",
         "RightUp","RightDown","RightLeft","RightRight"));
-    /** COH one-shot commands: they fire on press and hold nothing. */
-    static final List<String> COMMANDS=Collections.unmodifiableList(Arrays.asList("ClientMenu","SendEnter","TextEntry"));
+    /** COH one-shot commands: they fire on press and hold nothing. ChatEntry (0.13.99) is the keyboard for a chat line. */
+    static final List<String> COMMANDS=Collections.unmodifiableList(Arrays.asList("ClientMenu","SendEnter","TextEntry","ChatEntry"));
     static final List<String> ACTIONS;
     static {
         List<String> list=new ArrayList<>(Arrays.asList("None","MouseLeft","MouseRight","MouseMiddle","PointerUp","PointerDown","PointerLeft","PointerRight","WheelUp","WheelDown"));
