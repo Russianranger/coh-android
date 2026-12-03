@@ -55,12 +55,14 @@ public final class ClientActivity extends Activity {
     private boolean orderedInputRelease;
     private AlertDialog activeTextDialog;
     private final Runnable inputTick=new Runnable(){@Override public void run(){
-        refreshDeadlineControls();refreshTestControls();updateCounter();controllerOutput.refresh();inputHandler.postDelayed(this,32);
+        refreshDeadlineControls();refreshTestControls();updateCounter();controllerOutput.refresh();refreshConsolePort();inputHandler.postDelayed(this,32);
     }};
     // Saved controller profile (controller.json) and its COH output; capture follows the game view.
     private ControllerManager controller;
     private final ControllerBridge controllerOutput=new ControllerBridge(controllerTarget());
     private boolean controllerCapturing,mappingsOpen;
+    // ConsolePort controller layer (integrations/consoleport): trigger sets, rings and the button HUD.
+    private CpController consolePort;private CheckBox consolePortBox;
     // Floating gear and overlay menu (ported from TRASC's ClientActivity).
     private static final String CONTROLS_PREFIX="coh.";
     private FrameLayout controlsHost,menuLayer;
@@ -158,6 +160,9 @@ public final class ClientActivity extends Activity {
         buildOverlay(root,scroll,panel);
         controller=new ControllerManager(this,new File(getFilesDir(),ControllerProfile.FILE_NAME),controllerOutput);
         if(!controller.loadError().isEmpty())Toast.makeText(this,controller.loadError()+" · using the default bindings",Toast.LENGTH_LONG).show();
+        consolePort=new CpController(this,root,root.indexOfChild(cursor),controller,controllerOutput,getFilesDir(),consolePortHost());
+        if(!consolePort.loadError().isEmpty())Toast.makeText(this,consolePort.loadError()+" · using the default ConsolePort bindings",Toast.LENGTH_LONG).show();
+        consolePort.setEnabled(ClientRuntime.consolePortEnabled(this));
 
         startTest.setEnabled(false);stopTest.setEnabled(false);setContentView(root);root.requestApplyInsets();immersive();setMenuOpen(true);setup.setEnabled(false);importAssets.setEnabled(false);run.setEnabled(false);createFresh.setEnabled(false);resumeCreation.setEnabled(false);stop.setEnabled(false);export.setEnabled(false);storage.setEnabled(false);finish.setEnabled(false);typeText.setEnabled(false);saveLogout.setEnabled(false);returnGround.setEnabled(false);captureContact.setEnabled(false);disableTaskControls();refreshMovementControls();refreshPerformanceControls();
     }
@@ -425,6 +430,13 @@ public final class ClientActivity extends Activity {
         controls.addView(text("Resume first character creation is only for a first hero whose creation was interrupted before it was saved.",12,false));
         controls.addView(text("Controller and options button",15,true));
         controls.addView(button("Controller mappings",this::controllerDialog));
+        consolePortBox=new CheckBox(this);consolePortBox.setText("ConsolePort-style controller (beta): LT and RT switch the buttons to more sets, the D-pad opens rings, a button HUD shows it all");
+        consolePortBox.setTextColor(Color.rgb(221,234,245));consolePortBox.setTextSize(13);
+        consolePortBox.setChecked(ClientRuntime.consolePortEnabled(this));
+        consolePortBox.setOnCheckedChangeListener((button,checked)->{if(consolePort!=null)consolePort.setEnabled(checked);});
+        controls.addView(consolePortBox);
+        controls.addView(button("ConsolePort bindings",()->{if(consolePort!=null)consolePort.showDialog();}));
+        controls.addView(text("ConsolePort: hold LT, RT or both for the first, second and third power trays; the D-pad opens rings for travel, inspirations, pets and windows; Start opens this menu. The binds load into the game when your hero enters the world. Recharge and toggle display needs the option on before Play.",12,false));
         controls.addView(text("Default controller: Left stick: WASD · X: jump · Right stick: cursor · A: click/talk · B: Esc · Shoulders: right click / turn view · D-pad: arrows · L3: text · Start: Enter. Triggers are unbound. The COH power trays preset adds hold LT for 1–0 and Select for this menu; Back or the gear also opens it.",12,false));
         controls.addView(button("Move options button",this::controlsPositionDialog));
         controls.addView(button("Reset options button position",()->{controlsX=1f;controlsY=0f;positionControls();saveControlsPosition();}));
@@ -935,6 +947,29 @@ public final class ClientActivity extends Activity {
         try{new ControllerDialog(this,controller,()->{mappingsOpen=false;refreshControllerCapture();if(hasWindowFocus())immersive();}).show();}
         catch(RuntimeException failure){mappingsOpen=false;refreshControllerCapture();Toast.makeText(this,"Could not open controller mappings.",Toast.LENGTH_SHORT).show();}
     }
+    /** ConsolePort controller layer, every input tick: the HUD follows the game view; the binds load once the hero is in the world. */
+    private void refreshConsolePort(){
+        if(consolePort==null)return;
+        boolean ready=canSendPerformanceCommand()&&service.canSendGameCommand(ClientCommands.Command.LOAD_BINDS);
+        consolePort.refresh(shownSession,ready,gameSessionRunning()&&inputActive&&!menuOpen&&hasWindowFocus());
+    }
+    /** ConsolePort controller layer: what CpController asks of the activity. */
+    private CpController.Host consolePortHost(){return new CpController.Host(){
+        @Override public boolean loadBinds(){
+            // The Commands tab's route and gate; the binds stay with the hero once loaded.
+            if(!canSendPerformanceCommand()||!service.canSendGameCommand(ClientCommands.Command.LOAD_BINDS))return false;
+            releaseControls(true);
+            boolean sent=service.requestGameCommand(ClientCommands.Command.LOAD_BINDS,null);
+            refreshMovementControls();refreshDeadlineControls();
+            return sent;
+        }
+        @Override public void dialogOpened(){mappingsOpen=true;refreshControllerCapture();}
+        @Override public void dialogClosed(){mappingsOpen=false;refreshControllerCapture();if(hasWindowFocus())immersive();}
+        @Override public void enabledChanged(boolean enabled){
+            ClientRuntime.setConsolePortEnabled(ClientActivity.this,enabled);
+            if(consolePortBox!=null&&consolePortBox.isChecked()!=enabled)consolePortBox.setChecked(enabled);
+        }
+    };}
     private void showLayer(int index,String name){
         if(layerBanner==null||controller==null||controller.layerCount()<2)return;
         inputHandler.removeCallbacks(hideLayer);layerBanner.animate().cancel();layerBanner.setText("Layer "+(index+1)+" · "+name);layerBanner.setAlpha(1f);
@@ -1192,5 +1227,5 @@ public final class ClientActivity extends Activity {
         }catch(RuntimeException failure){Toast.makeText(this,"Export could not start. The private report is retained.",Toast.LENGTH_LONG).show();}
     }
     @Override protected void onSaveInstanceState(Bundle out){out.putString("export",pendingExport);out.putString("storage_export",pendingStorageExport);out.putString("export_source",pendingExportSource);out.putString("export_destination",pendingExportDestination==null?null:pendingExportDestination.toString());out.putString("action",pendingAction);out.putString("import_uri",pendingImport==null?null:pendingImport.toString());out.putBoolean("import_waiting",importWaiting);super.onSaveInstanceState(out);}
-    @Override protected void onDestroy(){if(activeTextDialog!=null)activeTextDialog.dismiss();if(storageDialog!=null)storageDialog.dismiss();inputHandler.removeCallbacks(hideLayer);if(layerBanner!=null)layerBanner.animate().cancel();if(controller!=null)controller.close();super.onDestroy();}
+    @Override protected void onDestroy(){if(activeTextDialog!=null)activeTextDialog.dismiss();if(storageDialog!=null)storageDialog.dismiss();inputHandler.removeCallbacks(hideLayer);if(layerBanner!=null)layerBanner.animate().cancel();if(consolePort!=null)consolePort.close();if(controller!=null)controller.close();super.onDestroy();}
 }

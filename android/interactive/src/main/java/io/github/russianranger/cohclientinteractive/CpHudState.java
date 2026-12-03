@@ -1,0 +1,87 @@
+package io.github.russianranger.cohclientinteractive;
+
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+
+/**
+ * ConsolePort controller layer: what the game reports for the button HUD (client patch 0140).
+ *
+ * With ARMPORT_HUD_FILE set, the client rewrites a small text file (temporary file, then
+ * rename) at most five times a second, only when something changed:
+ *
+ *   COHHUD 1
+ *   seq 17
+ *   ui 0                       1 while a dialog, contact, store, trade or reward window is up
+ *   tray 0 1                   kind (0 powexec_slot, 1 altslot, 2 alt2slot) and the tray shown (1-10)
+ *   slot 0 3 640 1 Fire Blast  kind, slot 1-10, ready 0-1000, flags, display name (rest of the line)
+ *   end
+ *
+ * Flags: 1 toggle on, 2 auto power, 4 not enough endurance. Empty slots are not listed.
+ * Unknown lines are ignored (a newer client may add some); without "COHHUD 1" first and "end"
+ * last the text is refused. No Android classes (desktop tests).
+ */
+public final class CpHudState {
+    public static final String FILE_NAME="consoleport-hud.txt";
+    public static final int MAX_BYTES=16*1024,FLAG_ACTIVE=1,FLAG_AUTO=2,FLAG_LOW_ENDURANCE=4;
+    public static final CpHudState EMPTY=new CpHudState();
+
+    public final int seq;
+    public final boolean dialog;
+    /** [kind][slot 1-10]: display name or null, ready 0-1000, flags. */
+    private final String[][] names=new String[3][11];
+    private final int[][] ready=new int[3][11],flags=new int[3][11];
+    private final int[] trays=new int[3];
+    private CpHudState(){seq=-1;dialog=false;}
+    private CpHudState(int seq,boolean dialog){this.seq=seq;this.dialog=dialog;}
+
+    /** null when the text is not a whole HUD file. */
+    public static CpHudState parse(byte[] data){
+        if(data==null||data.length==0||data.length>MAX_BYTES)return null;
+        String[] lines=new String(data,StandardCharsets.UTF_8).split("\r?\n");
+        if(lines.length<3||!lines[0].equals("COHHUD 1")||!lines[lines.length-1].equals("end"))return null;
+        int seq=-1;boolean dialog=false;
+        List<String[]> slots=new ArrayList<>();int[] trays=new int[3];
+        for(int i=1;i<lines.length-1;i++){
+            String[] f=lines[i].split(" ",6);
+            try{
+                switch(f[0]){
+                    case "seq":if(f.length==2)seq=Integer.parseInt(f[1]);break;
+                    case "ui":if(f.length==2)dialog=f[1].equals("1");break;
+                    case "tray":if(f.length==3){int k=Integer.parseInt(f[1]),t=Integer.parseInt(f[2]);if(k>=0&&k<3&&t>=1&&t<=10)trays[k]=t;}break;
+                    case "slot":if(f.length==6)slots.add(f);break;
+                    default:break;
+                }
+            }catch(NumberFormatException ignored){return null;}
+        }
+        if(seq<0)return null;
+        CpHudState state=new CpHudState(seq,dialog);
+        System.arraycopy(trays,0,state.trays,0,3);
+        for(String[] f:slots){
+            try{
+                int kind=Integer.parseInt(f[1]),slot=Integer.parseInt(f[2]),r=Integer.parseInt(f[3]),fl=Integer.parseInt(f[4]);
+                String name=f[5].trim();
+                if(kind<0||kind>2||slot<1||slot>10||r<0||r>1000||fl<0||fl>7||name.isEmpty()||name.length()>64)continue;
+                state.names[kind][slot]=name;state.ready[kind][slot]=r;state.flags[kind][slot]=fl;
+            }catch(NumberFormatException ignored){}
+        }
+        return state;
+    }
+    public String name(int kind,int slot){return ok(kind,slot)?names[kind][slot]:null;}
+    /** 0-1000; 1000 when ready or unknown. */
+    public int ready(int kind,int slot){return ok(kind,slot)&&names[kind][slot]!=null?ready[kind][slot]:1000;}
+    public int flags(int kind,int slot){return ok(kind,slot)?flags[kind][slot]:0;}
+    public int tray(int kind){return kind>=0&&kind<3?trays[kind]:0;}
+    private static boolean ok(int kind,int slot){return kind>=0&&kind<3&&slot>=1&&slot<=10;}
+    /** {kind, slot} of the first slot holding this display name (case ignored), or null. */
+    public int[] find(String name){
+        if(name==null)return null;
+        for(int k=0;k<3;k++)for(int s=1;s<=10;s++)if(name.equalsIgnoreCase(names[k][s]))return new int[]{k,s};
+        return null;
+    }
+    /** Where an action's state lives: tray slot actions directly, powers by name through find(). */
+    public int[] locate(CpAction action){
+        if(action==null)return null;
+        if(action.trayKind()>=0)return new int[]{action.trayKind(),action.traySlot()};
+        return find(action.powerName());
+    }
+}

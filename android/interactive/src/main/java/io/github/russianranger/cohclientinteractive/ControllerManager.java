@@ -29,7 +29,10 @@ final class ControllerManager implements InputManager.InputDeviceListener {
     private String loadError="";
     private int device=-1;
     private final Map<String,Float> digital=new HashMap<>(),analog=new HashMap<>();
-    private final Runnable tick=new Runnable(){@Override public void run(){long now=SystemClock.uptimeMillis();input.tick((now-lastTick)/1000f);lastTick=now;handler.postDelayed(this,16);}};
+    // ConsolePort controller layer (integrations/consoleport): while set, the buttons, triggers and
+    // D-pad go to it and ControllerInput keeps only the sticks of the profile's Main layer.
+    private CpInput consolePort;
+    private final Runnable tick=new Runnable(){@Override public void run(){long now=SystemClock.uptimeMillis();input.tick((now-lastTick)/1000f);if(consolePort!=null)consolePort.tick();lastTick=now;handler.postDelayed(this,16);}};
     ControllerManager(Context context,File profileFile,ControllerInput.Sink sink){
         this.profileFile=profileFile;input=new ControllerInput(sink);
         reload();
@@ -47,7 +50,14 @@ final class ControllerManager implements InputManager.InputDeviceListener {
     void save(ControllerProfile next)throws IOException {next.save(profileFile);apply(next);loadError="";}
     private void apply(ControllerProfile next){
         boolean capturing=input.active();
-        capture(false);input.configure(next.layers,next.deadzone,next.sensitivity);profile=next;
+        capture(false);
+        input.configure(consolePort!=null?CpInput.baseLayers(next.layers.get(0).bindings):next.layers,next.deadzone,next.sensitivity);profile=next;
+        if(capturing)capture(true);
+    }
+    /** ConsolePort on (its input) or off (null); held input is released and the profile reapplied. */
+    void consolePort(CpInput next){
+        boolean capturing=input.active();
+        capture(false);consolePort=next;apply(profile);
         if(capturing)capture(true);
     }
     ControllerProfile profile(){return profile;}
@@ -55,8 +65,8 @@ final class ControllerManager implements InputManager.InputDeviceListener {
     String layerLabel(){return (input.currentLayer()+1)+"/"+input.layerCount()+" · "+input.layerName();}
     int layerCount(){return input.layerCount();}
     void capture(boolean active){
-        input.activate(false);digital.clear();analog.clear();device=-1;handler.removeCallbacks(tick);
-        input.activate(active);
+        input.activate(false);if(consolePort!=null)consolePort.activate(false);digital.clear();analog.clear();device=-1;handler.removeCallbacks(tick);
+        input.activate(active);if(consolePort!=null)consolePort.activate(active);
         if(active){lastTick=SystemClock.uptimeMillis();handler.post(tick);}
     }
     boolean active(){return input.active();}
@@ -78,7 +88,7 @@ final class ControllerManager implements InputManager.InputDeviceListener {
         if(event.getAction()==KeyEvent.ACTION_DOWN&&event.getRepeatCount()>0)return true;
         if(event.getAction()==KeyEvent.ACTION_DOWN||event.getAction()==KeyEvent.ACTION_UP){
             digital.put(source,event.getAction()==KeyEvent.ACTION_DOWN?1f:0f);
-            input.value(source,Math.max(digital.get(source),analog.getOrDefault(source,0f)));
+            feed(source,Math.max(digital.get(source),analog.getOrDefault(source,0f)));
         }
         return true;
     }
@@ -92,8 +102,12 @@ final class ControllerManager implements InputManager.InputDeviceListener {
         try{
             input.axis("LeftUp","LeftDown",event.getAxisValue(MotionEvent.AXIS_Y));
             input.axis("LeftLeft","LeftRight",event.getAxisValue(MotionEvent.AXIS_X));
-            input.axis("RightUp","RightDown",event.getAxisValue(yAxis));
-            input.axis("RightLeft","RightRight",event.getAxisValue(xAxis));
+            float rightX=event.getAxisValue(xAxis),rightY=event.getAxisValue(yAxis);
+            // ConsolePort: while a ring is open the right stick points at its slices and the cursor stays.
+            boolean ring=consolePort!=null&&consolePort.point(rightX,rightY);
+            input.axis("RightUp","RightDown",ring?0:rightY);
+            input.axis("RightLeft","RightRight",ring?0:rightX);
+            if(consolePort!=null&&!ring&&Math.hypot(rightX,rightY)>input.deadzone)consolePort.pointerActivity();
             float hatX=event.getAxisValue(MotionEvent.AXIS_HAT_X),hatY=event.getAxisValue(MotionEvent.AXIS_HAT_Y);
             analogValue("DpadLeft",Math.max(0,-hatX));analogValue("DpadRight",Math.max(0,hatX));
             analogValue("DpadUp",Math.max(0,-hatY));analogValue("DpadDown",Math.max(0,hatY));
@@ -104,7 +118,12 @@ final class ControllerManager implements InputManager.InputDeviceListener {
     }
     private void analogValue(String source,float value){
         if(!Float.isFinite(value))value=0;
-        analog.put(source,value);input.value(source,Math.max(value,digital.getOrDefault(source,0f)));
+        analog.put(source,value);feed(source,Math.max(value,digital.getOrDefault(source,0f)));
+    }
+    /** ConsolePort takes its sources while it is on; everything else goes to ControllerInput. */
+    private void feed(String source,float value){
+        if(consolePort!=null&&CpInput.handles(source))consolePort.value(source,value);
+        else input.value(source,value);
     }
     /** A lost or reconfigured controller releases everything; the next controller may take over. */
     private void restart(){if(input.active()){capture(false);capture(true);}}

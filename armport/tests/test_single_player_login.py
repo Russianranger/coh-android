@@ -243,7 +243,7 @@ class Login(unittest.TestCase):
                      '+            && loginToAuthServer(0)) {',
                      '+            smf_SetRawText(s_editAccount, armportShownAccount(), false);'):
             self.assertEqual(text.count(line), 1, line)
-        self.assertEqual((ROOT / 'armport/patches/series').read_text().split()[-2], PATCH.name)   # 0138 follows it
+        self.assertEqual((ROOT / 'armport/patches/series').read_text().split()[136], PATCH.name)   # the 137th patch; later ones follow it
 
 
 if __name__ == '__main__':

@@ -1,0 +1,146 @@
+diff --git a/Game/src/UI/uiCursor.c b/Game/src/UI/uiCursor.c
+index 0c21390..ee260a9 100644
+--- a/Game/src/UI/uiCursor.c
++++ b/Game/src/UI/uiCursor.c
+@@ -1086,6 +1086,97 @@ void handleMouseOverEntity( int mousedOverEnt, Entity * player )
+     } 
+ } 
+ 
++// ArmPort (patch 0139): what a left click on this entity would do, for /interact_nearest:
++// 0 nothing (not in reach, not clickable, not seen), 1 talk or use (CLIENTINP_TOUCH_NPC),
++// 2 enter (a door entity). The rules are handleMouseOverEntity's; the entity must be one the
++// cursor could pick (isEntitySelectable, as cursorFind requires).
++static int armportInteractKind( Entity *player, Entity *e )
++{
++    F32 distance;
++
++    if( !e || e == player || e->svr_idx <= 0 || e->noDrawOnClient || !isEntitySelectable( e ) )
++        return 0;
++    distance = distance3Squared( ENTPOS(player), ENTPOS(e) );
++    if( ENTTYPE(e) == ENTTYPE_DOOR )
++        return distance < SQR(INTERACT_DISTANCE) ? 2 : 0;
++    if( !entity_TargetIsInVisionPhase( player, e ) )
++        return 0;
++    if( ENTTYPE(e) == ENTTYPE_MISSION_ITEM )
++        return closeEnoughToInteract( player, e, INTERACT_DISTANCE ) ? 1 : 0;
++    if( ENTTYPE(e) == ENTTYPE_NPC || baseedit_IsClickableDetailEnt(e) || critter_and_friend(e, player) )
++        return distance < SQR(INTERACT_DISTANCE) ? 1 : 0;
++    return 0;
++}
++
++// ArmPort (patch 0139): the controller's Interact button (ConsolePort controller layer). Talk
++// to, use or enter what a left click would: the selected target when it qualifies, else the
++// nearest contact or other NPC, mission item, friendly critter, clickable base detail or door
++// entity in reach. Doors that are world geometry rather than entities still need the cursor.
++void interactNearest(void)
++{
++    static char nothing[] = "Nothing to talk to, use or enter within reach.";
++    Entity *player = playerPtr();
++    Entity *best = NULL;
++    F32 bestDistance = 0;
++    int bestKind = 0;
++    int i;
++
++    if( !player || entMode( player, ENT_DEAD ) )
++        return;
++    if( current_target )
++    {
++        bestKind = armportInteractKind( player, current_target );
++        if( bestKind )
++            best = current_target;
++    }
++    if( !best )
++    {
++        for( i = 1; i < entities_max; i++ )
++        {
++            Entity *e;
++            int kind;
++            F32 distance;
++
++            if( !(entity_state[i] & ENTITY_IN_USE) )
++                continue;
++            e = entities[i];
++            kind = armportInteractKind( player, e );
++            if( !kind )
++                continue;
++            distance = distance3Squared( ENTPOS(player), ENTPOS(e) );
++            if( !best || distance < bestDistance )
++            {
++                best = e;
++                bestKind = kind;
++                bestDistance = distance;
++            }
++        }
++    }
++    if( !best )
++    {
++        addSystemChatMsg( nothing, INFO_USER_ERROR, 0 );
++        printf( "ARMPORT_INTERACT_V1 found=0\n" );
++        return;
++    }
++    printf( "ARMPORT_INTERACT_V1 found=1 type=%d door=%d\n", ENTTYPE(best), bestKind == 2 );
++    playerStopFollowMode();
++    if( bestKind == 2 )
++    {
++        enterDoorClient( ENTPOS(best), 0 );
++        return;
++    }
++    // The target window names who answers, as after a click.
++    current_target = best;
++    gSelectedDBID = 0;
++    gSelectedHandle[0] = 0;
++    if( !game_state.pendingTSMapXfer )
++    {
++        START_INPUT_PACKET(pak, CLIENTINP_TOUCH_NPC);
++        pktSendBitsPack(pak, PKT_BITS_TO_REP_SVR_IDX, best->svr_idx);
++        END_INPUT_PACKET
++    }
++}
++
+ void handlePlayerTargetingConfusion( Entity * player )
+ {
+     static Entity *last_target = NULL;
+diff --git a/Game/src/UI/uiCursor.h b/Game/src/UI/uiCursor.h
+index bf564c4..b95b875 100644
+--- a/Game/src/UI/uiCursor.h
++++ b/Game/src/UI/uiCursor.h
+@@ -61,5 +61,7 @@ void handleCursor();
+ void setCursor( char *base, char *overlay, int software, int hotX, int hotY );
+ void destroyCursorHashTable();
+ void interactWithInterestingGroupDef( Entity * player, GroupDef * def, Vec3 collisionPos, DefTracker * tracker );
++// ArmPort (patch 0139): /interact_nearest, for controllers.
++void interactNearest(void);
+ 
+ #endif
+\ No newline at end of file
+diff --git a/Game/src/cmdparse/cmdgame.c b/Game/src/cmdparse/cmdgame.c
+index a7746e3..5cfafea 100644
+--- a/Game/src/cmdparse/cmdgame.c
++++ b/Game/src/cmdparse/cmdgame.c
+@@ -335,6 +335,7 @@ enum
+     CMD_SAY,
+     CMD_CONSOLE_CHAT,
+     CMD_UNSELECT,
++    CMD_INTERACT_NEAREST,
+     CMD_BONESCALE,
+     CMD_TEST_BONE_SLIDERS,
+     CMD_LOADMISSIONMAP,
+@@ -1704,6 +1705,9 @@ Cmd game_cmds[] =
+                         "see entities from very far away" },
+     { 0, "unselect", CMD_UNSELECT, {{ 0 }}, 0,
+                         "unselects currently selected thing" },
++    // ArmPort (patch 0139): the controller's Interact button (ConsolePort controller layer).
++    { 0, "interact_nearest", CMD_INTERACT_NEAREST, {{ 0 }}, 0,
++                        "talk to, use or enter the nearest contact, mission item or door in reach" },
+     { 9, "loadmap", CMD_LOADMAP, {{ CMDSTR(tmp_str)}}, 0 ,
+                         "loads the specified map" },
+     { 9, "loadmissionmap", CMD_LOADMISSIONMAP, {{ CMDSTR(tmp_str)}}, CMDF_HIDEVARS,
+@@ -3850,6 +3854,8 @@ int cmdGameParse(char *str, int x, int y)
+         {
+             uiChatStartChatting("/", false);
+         }
++        xcase CMD_INTERACT_NEAREST:
++            interactNearest();
+         xcase CMD_UNSELECT:
+         {
+             if(!current_target){

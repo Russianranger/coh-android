@@ -24,7 +24,9 @@ public final class CommandsHost {
  static void need(boolean value,String what){if(!value)throw new AssertionError(what);}
  public static void main(String[] args){
   ClientCommands.Command create=ClientCommands.Command.CREATE_SUPERGROUP,enter=ClientCommands.Command.ENTER_BASE,exit=ClientCommands.Command.EXIT_BASE;
-  need(ClientCommands.Command.values().length==3,"three commands");
+  ClientCommands.Command binds=ClientCommands.Command.LOAD_BINDS;
+  need(ClientCommands.Command.values().length==4,"four commands");
+  need(binds.chat.equals("/bind_load")&&!binds.takesName&&binds.safeName.equals("load_binds"),"binds");
   need(create.chat.equals("/sgcreate")&&create.takesName&&create.safeName.equals("create_supergroup"),"create");
   need(enter.chat.equals("/enterbase")&&!enter.takesName&&enter.safeName.equals("enter_base"),"enter");
   need(exit.chat.equals("/exitbase")&&!exit.takesName&&exit.safeName.equals("exit_base"),"exit");
@@ -47,7 +49,8 @@ public final class CommandsHost {
   need(ClientCommands.line(enter,"abc")==null&&ClientCommands.line(exit,"abc")==null&&ClientCommands.line(null,"abc")==null,"no name for these");
   // The transport keeps its own copy of the rule (it has standalone users); the two must agree.
   java.util.List<String> lines=new java.util.ArrayList<>(java.util.Arrays.asList(null,"","/enterbase","/exitbase","/sgcreate","/sgcreate ",
-    "/enterbase ","/enterbase now","/exitbase 1","/ENTERBASE","enterbase","/quit","/quittologin","/mapmove 1","/sgcreate\tabc","/sgcreateabc"));
+    "/enterbase ","/enterbase now","/exitbase 1","/ENTERBASE","enterbase","/quit","/quittologin","/mapmove 1","/sgcreate\tabc","/sgcreateabc",
+    "/bind_load","/bind_load keybinds.txt","/bind_load_file x","/bind_save","/bind_load "));
   for(String name:good)lines.add("/sgcreate "+name);
   for(String name:bad)if(name!=null)lines.add("/sgcreate "+name);        // "/sgcreate "+null would spell a name
   int allowed=0;
@@ -55,7 +58,7 @@ public final class CommandsHost {
    need(ClientCommands.allowed(line)==InteractiveRfbClient.gameCommandAllowed(line),"agree "+line);
    if(ClientCommands.allowed(line))++allowed;
   }
-  need(allowed==2+good.length,"allowed "+allowed);
+  need(allowed==3+good.length,"allowed "+allowed);
   for(ClientCommands.Command command:ClientCommands.Command.values()){
    String[] sent=ClientCommands.sent(command,"Thor Testers");
    need(sent.length==2&&sent[1].startsWith(command.chat+(command.takesName?" Thor Testers":"")+" was typed into the game."),"sent "+command);
@@ -64,6 +67,7 @@ public final class CommandsHost {
     &&ClientCommands.sent(exit,null)[0].equals("Exit base sent"),"headings");
   need(ClientCommands.unavailable(enter,false).equals("Enter base needs the Test option \"Supergroup bases\" ticked before Play."),"reason");
   need(ClientCommands.unavailable(enter,true)==null&&ClientCommands.unavailable(create,false)==null&&ClientCommands.unavailable(exit,false)==null,"no reason");
+  need(ClientCommands.unavailable(binds,false)==null&&"/bind_load".equals(ClientCommands.line(binds,null))&&ClientCommands.sent(binds,null)[0].equals("Controller binds loaded"),"binds line");
   System.out.println("commands ok");
  }
 }
@@ -140,7 +144,7 @@ class ClientCommandsJava(unittest.TestCase):
         import build_thor_apk
         self.assertIn('android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientCommands.java',
                       build_thor_apk.ADDED_JAVA_SOURCES)
-        self.assertEqual((build_thor_apk.VERSION_NAME, build_thor_apk.VERSION_CODE), ('0.13.95', 110))
+        self.assertGreaterEqual(build_thor_apk.VERSION_CODE, 110)      # the Commands tab arrived in 0.13.95 (110)
 
 
 if __name__ == '__main__':

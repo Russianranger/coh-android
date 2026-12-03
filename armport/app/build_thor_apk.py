@@ -125,6 +125,17 @@ ADDED_JAVA_SOURCES = frozenset({
     # 0.13.95: ClientCommands.java (the Commands tab: the chat lines its buttons may type).
     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientCommands.java',
     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientOverlayPosition.java',
+    # ConsolePort controller layer (integrations/consoleport, docs/consoleport_controller_handoff.md).
+    'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpAction.java',
+    'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpBindFile.java',
+    'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpBindingsDialog.java',
+    'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpController.java',
+    'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpHudState.java',
+    'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpHudView.java',
+    'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpIcons.java',
+    'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpInput.java',
+    'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpScheme.java',
+    'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpSvgPath.java',
     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ControllerBridge.java',
     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ControllerDialog.java',
     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ControllerInput.java',

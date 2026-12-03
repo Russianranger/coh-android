@@ -12,7 +12,9 @@ public final class ClientCommands {
     public enum Command {
         CREATE_SUPERGROUP("create_supergroup","/sgcreate",true),
         ENTER_BASE("enter_base","/enterbase",false),
-        EXIT_BASE("exit_base","/exitbase",false);
+        EXIT_BASE("exit_base","/exitbase",false),
+        /** ConsolePort controller layer: the game reads keybinds.txt beside it (the app's generated binds). */
+        LOAD_BINDS("load_binds","/bind_load",false);
         public final String safeName,chat;public final boolean takesName;
         Command(String safeName,String chat,boolean takesName){this.safeName=safeName;this.chat=chat;this.takesName=takesName;}
     }
@@ -48,6 +50,7 @@ public final class ClientCommands {
         switch(command){
             case CREATE_SUPERGROUP:return new String[]{"Supergroup command sent","/sgcreate "+name+" was typed into the game. The game answers in its chat window only; if it made the supergroup, Enter base will work."};
             case ENTER_BASE:return new String[]{"Enter base sent","/enterbase was typed into the game. A loading screen follows while the base's server starts. Nothing happens if the hero has no supergroup."};
+            case LOAD_BINDS:return new String[]{"Controller binds loaded","/bind_load was typed into the game. It reads the ConsolePort bind file; the game's chat says \"Keybinds loaded\" when it found it."};
             default:return new String[]{"Exit base sent","/exitbase was typed into the game. A loading screen follows, then the zone you came from. Nothing happens outside a base or mission."};
         }
     }

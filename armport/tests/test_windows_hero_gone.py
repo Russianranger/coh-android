@@ -24,7 +24,7 @@ def hunks(text, path):
 class WindowsHeroGone(unittest.TestCase):
     def test_series_and_files(self):
         text = PATCH.read_text()
-        self.assertEqual((ROOT / 'armport/patches/series').read_text().split()[-1], PATCH.name)
+        self.assertEqual((ROOT / 'armport/patches/series').read_text().split()[137], PATCH.name)   # the 138th patch
         self.assertEqual([line[6:] for line in text.splitlines() if line.startswith('+++ b/')],
                          ['Game/src/UI/uiWindows.c', 'Game/src/clientcomm/clientcomm.c'])
         # Nothing is removed from either file.

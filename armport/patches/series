@@ -136,3 +136,5 @@
 0136-armport-single-player-unlock.patch
 0137-armport-single-player-login.patch
 0138-armport-windows-stop-when-the-hero-is-gone.patch
+0139-armport-interact-nearest.patch
+0140-armport-controller-hud-state.patch

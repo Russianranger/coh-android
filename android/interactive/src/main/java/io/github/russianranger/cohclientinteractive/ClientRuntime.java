@@ -330,6 +330,15 @@ public final class ClientRuntime {
         for(Object[] option:options)if(!option[1].equals(option[2]))off.append(off.length()==0?"":",").append(option[0]);
         return off.toString();
     }
+    /** ConsolePort controller layer (integrations/consoleport): the app's mode, and COH_CONSOLEPORT for the guest. */
+    public static boolean consolePortEnabled(Context context) {
+        return context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
+                .getBoolean("consoleport-controller", false);
+    }
+    public static void setConsolePortEnabled(Context context, boolean enabled) {
+        context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
+                .edit().putBoolean("consoleport-controller", enabled).apply();
+    }
     public static boolean performanceGraphicsEnabled(Context context) {
         return context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
                 .getBoolean("performance-graphics", true);
@@ -1492,6 +1501,8 @@ public final class ClientRuntime {
                     "COH_UNLOCK_ALL="+(unlockAllRequested?"1":"0"), "COH_PRIMALIST="+(primalistRequested?"1":"0"),
                     // 0.13.94: the game submits its login screen by itself (client patch 0137).
                     "COH_QUICK_LOGIN="+(quickLoginRequested?"1":"0"),
+                    // ConsolePort controller layer: the game writes its tray and dialog state for the button HUD (client patch 0140).
+                    "COH_CONSOLEPORT="+(consolePortEnabled(context)?"1":"0"),
                     "COH_EXTERNAL_MAPS="+(stockTravelRequested?"1":"0"), "COH_STOCK_TRAVEL="+(stockTravelRequested?"1":"0"),
                     "/usr/bin/python3", "/opt/coh/" + (reopen ? "character_reopen_diagnostic.py" : "character_creation_diagnostic.py"), "--state", "/state", "--assets", "/opt/coh",
                     "--pg-bin", "/opt/coh/pgsql/bin", "--wine", "/opt/wine/bin/wine", "--wineserver", "/opt/wine/bin/wineserver",

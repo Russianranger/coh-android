@@ -328,7 +328,7 @@ public final class InteractiveRfbClient implements Closeable {
         sendChatCommand(line, expectedEpoch);
     }
     static boolean gameCommandAllowed(String line) {
-        if ("/enterbase".equals(line) || "/exitbase".equals(line)) return true;
+        if ("/enterbase".equals(line) || "/exitbase".equals(line) || "/bind_load".equals(line)) return true;
         if (line == null || !line.startsWith("/sgcreate ")) return false;
         String name = line.substring("/sgcreate ".length());
         if (name.length() < 3 || name.length() > 32 || name.charAt(0) == ' '
