@@ -12,7 +12,8 @@ public final class ClientInput {
     public enum PerformanceCommand {
         SHOW_FPS("show_fps"),
         FPS_10("cap_10"),
-        FPS_30("cap_30");
+        FPS_30("cap_30"),
+        FPS_60("cap_60");
         public final String safeName;
         PerformanceCommand(String safeName) {
             this.safeName = safeName;
@@ -102,6 +103,13 @@ public final class ClientInput {
         }
         /** Pair with KeyOwners.clear() and the runtime's emergency release. */
         public void reset() { mask = 0; }
+    }
+    /** Keyboard dialog, chat mode (0.13.99): the longest chat line or slash command it types. */
+    public static final int MAX_CHAT = 64;
+    public static boolean validChatLine(String value) {
+        if (value == null || value.length() > MAX_CHAT || value.trim().isEmpty()) return false;
+        for (int i = 0; i < value.length(); i++) if (value.charAt(i) < 32 || value.charAt(i) > 126) return false;
+        return true;
     }
     public static boolean validText(String value) {
         if (value == null || value.isEmpty() || value.length() > MAX_TEXT) return false;

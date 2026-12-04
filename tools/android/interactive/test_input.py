@@ -146,11 +146,11 @@ public class InputHarness {
           ref[0].sendPerformanceCommand(name,ref[0].inputEpoch());
         } else if(mode.equals("reject_performance")) {
           int before=output.size(),rejected=0;
-          for(String name:new String[]{null,"","showfps","/maxfps 30","cap_60","CAP_30","cap_30\n"}) {
+          for(String name:new String[]{null,"","showfps","/maxfps 30","cap_120","CAP_60","cap_60\n","CAP_30","cap_30\n"}) {
             try{ref[0].sendPerformanceCommand(name,ref[0].inputEpoch());}
             catch(IOException expected){rejected++;}
           }
-          check(rejected==7&&output.size()==before);
+          check(rejected==9&&output.size()==before);
           long stale=ref[0].inputEpoch();ref[0].cancelPendingInput();
           try{ref[0].sendPerformanceCommand("cap_30",stale);throw new AssertionError();}
           catch(InteractiveRfbClient.InputCancelledException expected){}
@@ -166,6 +166,19 @@ public class InputHarness {
           pending.start();check(commandKeySent.await(1,java.util.concurrent.TimeUnit.SECONDS));
           ref[0].cancelPendingInput();pending.join(1000);check(!pending.isAlive()&&cancelled[0]);
           ref[0].releaseAllInputs();
+        } else if(mode.equals("game_command_create")) {
+          // 0.13.95, the Commands tab: one chat line, typed like the logout command.
+          ref[0].sendGameCommand("/sgcreate Thor 1-A",ref[0].inputEpoch());
+        } else if(mode.equals("game_command_base")) {
+          ref[0].sendGameCommand("/enterbase",ref[0].inputEpoch());ref[0].sendGameCommand("/exitbase",ref[0].inputEpoch());
+        } else if(mode.equals("game_command_refused")) {
+          for(String line:new String[]{null,"","/quit","/sgcreate","/sgcreate ","/sgcreate ab","/sgcreate  abc","/sgcreate abc ","/sgcreate a  bc",
+              "/sgcreate Thor;quit","/sgcreate Thor/x","/sgcreate \"Thor\"","/sgcreate 0123456789012345678901234567890123","/enterbase now",
+              "/exitbase 1","/ENTERBASE","enterbase","/mapmove 1","/sgcreate Thor\n/quit"}){
+            boolean refused=false;
+            try{ref[0].sendGameCommand(line,ref[0].inputEpoch());}catch(IOException expected){refused=expected.getMessage().equals("Game command is unavailable");}
+            check(refused);
+          }
         } else if(mode.equals("save_logout")) {
           long before=System.nanoTime();ref[0].sendSaveLogout(ref[0].inputEpoch());
           check(System.nanoTime()-before>=3_000_000_000L);
@@ -337,6 +350,22 @@ class InputTests(unittest.TestCase):
         self.assertEqual([struct.pack('>BBHI', 4, down, 0, key) for key in keys for down in (1, 0)],
                          messages[1:-1])
 
+    def chat_command_keys(self, *lines):
+        return [struct.pack('>BBHI', 4, down, 0, key) for line in lines
+                for key in [0xff0d] + list(map(ord, line)) + [0xff0d] for down in (1, 0)]
+
+    def test_commands_tab_create_supergroup_types_the_command_with_the_name_between_two_enters(self):
+        # 0.13.95 (owner, 2026-11-30): Enter, "/sgcreate <name>", Enter; capitals, a digit, a space and a hyphen as typed.
+        self.assertEqual(self.chat_command_keys('/sgcreate Thor 1-A'),
+                         self.messages(self.run_harness('game_command_create'))[1:-1])
+
+    def test_commands_tab_enter_base_and_exit_base_type_their_fixed_commands(self):
+        self.assertEqual(self.chat_command_keys('/enterbase', '/exitbase'),
+                         self.messages(self.run_harness('game_command_base'))[1:-1])
+
+    def test_commands_tab_transport_refuses_every_other_line_and_types_nothing(self):
+        self.assertEqual([], self.messages(self.run_harness('game_command_refused'))[1:-1])
+
     def test_sidebar_enter_sends_one_settled_pair_without_chat_or_text(self):
         self.assertEqual([struct.pack('>BBHI',4,down,0,0xff0d) for down in (1,0)],
                          self.messages(self.run_harness('enter'))[1:-1])
@@ -367,7 +396,7 @@ class InputTests(unittest.TestCase):
 
     def test_fixed_performance_commands_release_held_control_then_type_atomic_chat(self):
         control=[struct.pack('>BBHI',4,down,0,0xffe3) for down in (1,0)]
-        for name,command in [('show_fps','/showfps 1'),('cap_10','/maxfps 10'),('cap_30','/maxfps 30')]:
+        for name,command in [('show_fps','/showfps 1'),('cap_10','/maxfps 10'),('cap_30','/maxfps 30'),('cap_60','/maxfps 60')]:
             with self.subTest(name=name):
                 keys=[0xff0d]+list(map(ord,command))+[0xff0d]
                 expected=control+[struct.pack('>BBHI',4,down,0,key) for key in keys for down in (1,0)]
@@ -451,7 +480,22 @@ _decoder.HARNESS = _decoder.HARNESS.replace('io.github.russianranger.cohpresenta
 
 
 class InteractiveDecoderTests(_decoder.RfbDecoderTests):
-    pass
+    def test_rectangle_count_unknown_encoding_and_server_message_rejected(self):
+        """0.13.64: every U16 rectangle count is a valid update (Thor 0.13.63's fast camera turns
+        exceeded the presentation decoder's 1024); unknown encodings and messages still fail."""
+        init, update, rect = _decoder.init, _decoder.update, _decoder.rect
+        for suffix in [update(rect(0, 0, 1, 1, encoding=5)), b'\1', b'\xff']:
+            frames, end, _ = self.decode(init() + suffix)
+            self.assertEqual([], frames)
+            self.assertIn('IOException', end)
+        # 1025 rectangles over the 2x2 desktop: one frame, each pixel from its last rectangle.
+        frames, end, _ = self.decode(init() + update(*[rect(i % 2, (i // 2) % 2, 1, 1, [i]) for i in range(1025)]))
+        self.assertEqual([(1, 2, 2, [0xff000000 | 1024, 0xff000000 | 1021, 0xff000000 | 1022, 0xff000000 | 1023])], frames)
+        self.assertIn('EOFException', end)
+        # The same count without its rectangles publishes nothing.
+        frames, end, _ = self.decode(init() + update(count=1025))
+        self.assertEqual([], frames)
+        self.assertIn('EOFException', end)
 
 
 if __name__ == '__main__':

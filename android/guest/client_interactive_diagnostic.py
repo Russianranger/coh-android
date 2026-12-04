@@ -71,6 +71,9 @@ class ClientInteractiveDiagnostic(startup.ClientStartupDiagnostic):
         """Modes may bound a validated phase; ordinary menu/creation stay fixed."""
         return deadline
 
+    def between_polls(self):
+        """Every pass of the loop (ten a second); the base session has nothing to do here."""
+
     def interaction_dependencies_ready(self):
         """Subclass-owned local world readiness; input waits for both producers."""
         return True
@@ -416,6 +419,9 @@ class ClientInteractiveDiagnostic(startup.ClientStartupDiagnostic):
                             self.ctx.passed(**evidence, startup_elapsed_seconds=round(client_ready_at-started, 3),
                                 startup_dependencies_join_elapsed_seconds=round(ready_at-started, 3))
                             self.ctx.stage('actual_client_interaction')
+                            # 0.13.94: with quick login the client can be logged in before this point;
+                            # the login is announced after it (client_login_diagnostic.observe_console).
+                            self.interaction_ready_announced = True
                             self.ctx.event('client_interaction_ready', session_id=self.args.session_id,
                                 client_pid=launch['pid'], minimum_observation_seconds=0 if self.MANUAL_SESSION else self.args.observation_seconds,
                                 interaction_timeout_seconds=0 if self.MANUAL_SESSION else self.args.interaction_seconds,
@@ -451,6 +457,7 @@ class ClientInteractiveDiagnostic(startup.ClientStartupDiagnostic):
                     # A slow native query must not add another idle five seconds
                     # before the next current evidence inspection.
                     next_progress = now + PROGRESS_POLL_SECONDS
+                self.between_polls()
                 time.sleep(.1)
         finally:
             self.save_evidence()

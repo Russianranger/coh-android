@@ -1,0 +1,240 @@
+diff --git a/Game/src/UI/uiTray.c b/Game/src/UI/uiTray.c
+index e2c7476..62f9022 100644
+--- a/Game/src/UI/uiTray.c
++++ b/Game/src/UI/uiTray.c
+@@ -3560,6 +3560,8 @@ void  tray_toggleSticky( CurTrayType tray )
+ //                                 when another hero entered and loads its binds for it
+ //   ui 0|1                        1 while a dialog, contact, store, trade, reward, map
+ //                                 choice or defeat window is up (the app wakes its cursor)
++//   look 0|1                      (patch 0143) 1 while the stick's mouse look is on
++//                                 ("stick_look N", win/input.c): the app hides its cursor
+ //   tray KIND NUMBER              per kind: the tray (1-10) the slot commands use
+ //   slot KIND SLOT READY FLAGS NAME
+ //   icon KIND SLOT KEY            (patch 0142) the slot's picture: the file
+@@ -3792,6 +3794,9 @@ void armportHudStatePoll(void)
+     armportHudAppend(b, size, &at, "\nui ");
+     armportHudInt(b, size, &at, in_game ? armportHudDialogUp() : 0);
+     armportHudAppend(b, size, &at, "\n");
++    armportHudAppend(b, size, &at, "look ");
++    armportHudInt(b, size, &at, in_game && inpArmportStickLook() ? 1 : 0);
++    armportHudAppend(b, size, &at, "\n");
+     if (in_game && e->pl->tray && e->powerInfo) {
+         for (k = 0; k < 3; k++) {
+             CurTrayType tray = tray_razer_adjust(kinds[k]);
+diff --git a/Game/src/cmdparse/cmdgame.c b/Game/src/cmdparse/cmdgame.c
+index 5cfafea..cae7550 100644
+--- a/Game/src/cmdparse/cmdgame.c
++++ b/Game/src/cmdparse/cmdgame.c
+@@ -326,6 +326,7 @@ enum
+ 
+     CMD_INTERACT,
+     CMD_MOUSE_LOOK,
++    CMD_STICK_LOOK,
+     CMD_INFO,
+     CMD_INFO_TAB,
+     CMD_INFO_SELF,
+@@ -1607,6 +1608,9 @@ Cmd game_cmds[] =
+                         "Sets the MTU size for client-generated packets (command line option)" },
+     { 0, "mouse_look", CMD_MOUSE_LOOK, {{ CMDINT(tmp_int) }}, CMDF_HIDEVARS,
+                         "Command key for mouselook" },
++    // ArmPort (patch 0143): mouse look from a controller's right stick (win/input.c).
++    { 0, "stick_look", CMD_STICK_LOOK, {{ CMDINT(tmp_int) }}, CMDF_HIDEVARS,
++                        "mouse look from a controller stick: 0 off, else the top turning speed in degrees a second" },
+     { 0, "info", CMD_INFO, {{ 0 }}, 0,
+                         "Opens the info window for the current target (yourself if you have no target)." },
+     { 0, "info_tab", CMD_INFO_TAB, {{ CMDINT(tmp_int) }}, 0,
+@@ -3826,6 +3830,10 @@ int cmdGameParse(char *str, int x, int y)
+         {
+              control_state.canlook = tmp_int;
+         }
++        xcase CMD_STICK_LOOK:
++        {
++            inpArmportStickLookSet(tmp_int);
++        }
+         xcase CMD_INFO:
+         {
+             info_Entity(current_target ? current_target : playerPtr(), 0);
+diff --git a/Game/src/win/input.c b/Game/src/win/input.c
+index 797ab94..0cd971c 100644
+--- a/Game/src/win/input.c
++++ b/Game/src/win/input.c
+@@ -1499,6 +1499,156 @@ void inpUpdateKeyEx(int keyIndex, int keyState, int timeStamp, int x, int y )
+     }
+ }
+ 
++// ArmPort (patch 0143): the controller's right stick as mouse look ("stick_look N", the
++// device app's ConsolePort controller layer). The app's pointer is absolute (a VNC pointer),
++// so a held stick cannot keep sending motion: the cursor would stop at the window's edge.
++// While this look is on, the app instead parks the pointer at the middle of the window and
++// offsets it by the stick's deflection, and the camera turns at a rate read from that offset
++// each frame, in place of the mouse's own motion:
++//   reach  = two fifths of the window's height (240 pixels at 800x600), rest = a tenth of that;
++//   deflection per axis = (|offset| - rest) / (reach - rest), from 0 to 1;
++//   turning = deflection x N degrees a second, looking up and down at three fifths of that.
++// The lowest bit of each offset is not read: together they are a counter the app steps several
++// times a second for as long as it holds the look. Time in which the pointer did not change
++// is counted in frames (at most a tenth of a second each, so a frame the game took long over
++// counts little): after STALE milliseconds of it nothing turns, and after SILENT the look ends
++// by itself. An app that stopped (its menu is open, it was closed, the controller layer was
++// switched off) must not leave the camera turning or the cursor hidden; it asks again when it
++// is back. N is 0 (off) or 30 to 720. The look also ends like any mouse look when the game
++// leaves the world (uiCursor.c clears canlook).
++#define ARMPORT_STICK_LOOK_STALE 400
++#define ARMPORT_STICK_LOOK_SILENT 1500
++static struct {
++    int speed, frames, quiet, seen_any;
++    float rest[2], turned[2];
++    LARGE_INTEGER last;
++    POINT seen;
++} armport_stick_look;
++
++int inpArmportStickLook(void)
++{
++    return armport_stick_look.speed > 0 && mouse_lock;
++}
++
++static void armportStickLookEnd(const char *why)
++{
++    if (!armport_stick_look.speed)
++        return;
++    printf("ARMPORT_STICK_LOOK_V1 on=0 why=%s frames=%d yaw=%d pitch=%d\n", why, armport_stick_look.frames,
++           (int)armport_stick_look.turned[0], (int)armport_stick_look.turned[1]);
++    armport_stick_look.speed = 0;
++}
++
++void inpArmportStickLookSet(int degrees_per_second)
++{
++    int speed = degrees_per_second <= 0 ? 0 : degrees_per_second < 30 ? 30 : degrees_per_second > 720 ? 720 : degrees_per_second;
++
++    if (!speed)
++    {
++        if (armport_stick_look.speed)
++        {
++            armportStickLookEnd("command");
++            control_state.canlook = 0;
++        }
++        return;
++    }
++    if (!armport_stick_look.speed)
++    {
++        memset(&armport_stick_look, 0, sizeof(armport_stick_look));
++        printf("ARMPORT_STICK_LOOK_V1 on=1 speed=%d\n", speed);
++    }
++    armport_stick_look.speed = speed;
++    control_state.canlook = 1;
++}
++
++// Once a frame, after the mouse was read: the stick's turning in place of the mouse's motion.
++static void armportStickLookFrame(void)
++{
++    LARGE_INTEGER now, frequency;
++    POINT cursor, origin;
++    RECT client;
++    int offset[2], axis, reach, rest;
++    float seconds, speed;
++
++    if (!armport_stick_look.speed)
++        return;
++    if (!control_state.canlook)
++    {
++        armportStickLookEnd("game");
++        return;
++    }
++    QueryPerformanceCounter(&now);
++    QueryPerformanceFrequency(&frequency);
++    seconds = armport_stick_look.last.QuadPart && frequency.QuadPart > 0
++        ? (float)((double)(now.QuadPart - armport_stick_look.last.QuadPart) / (double)frequency.QuadPart) : 0.f;
++    armport_stick_look.last = now;
++    if (seconds < 0.f)
++        seconds = 0.f;
++    if (seconds > 0.1f)
++        seconds = 0.1f;
++    mouse_dx = 0;
++    mouse_dy = 0;
++    if (!GetCursorPos(&cursor))
++        return;
++    if (!armport_stick_look.seen_any || cursor.x != armport_stick_look.seen.x || cursor.y != armport_stick_look.seen.y)
++    {
++        armport_stick_look.seen = cursor;
++        armport_stick_look.seen_any = 1;
++        armport_stick_look.quiet = 0;
++    }
++    else
++    {
++        armport_stick_look.quiet += (int)(seconds * 1000.f);
++    }
++    if (armport_stick_look.quiet > ARMPORT_STICK_LOOK_SILENT)
++    {
++        armportStickLookEnd("silent");
++        control_state.canlook = 0;
++        return;
++    }
++    origin.x = origin.y = 0;
++    if (!mouse_lock || armport_stick_look.quiet > ARMPORT_STICK_LOOK_STALE
++        || !ClientToScreen(hwnd, &origin) || !GetClientRect(hwnd, &client) || client.right <= 0 || client.bottom <= 0)
++        return;
++    offset[0] = (cursor.x - origin.x - client.right / 2) & ~1;
++    offset[1] = (cursor.y - origin.y - client.bottom / 2) & ~1;
++    reach = client.bottom * 2 / 5;
++    if (reach < 40)
++        reach = 40;
++    rest = reach / 10;
++    speed = optionGetf(kUO_MouseSpeed);
++    if (speed < 0.05f)
++        speed = 0.05f;
++    armport_stick_look.frames++;
++    for (axis = 0; axis < 2; axis++)
++    {
++        int size = offset[axis] < 0 ? -offset[axis] : offset[axis];
++        float deflection, degrees, pixels;
++        int whole;
++
++        if (size <= rest)
++        {
++            armport_stick_look.rest[axis] = 0.f;
++            continue;
++        }
++        deflection = (float)(size - rest) / (float)(reach - rest);
++        if (deflection > 1.f)
++            deflection = 1.f;
++        if (offset[axis] < 0)
++            deflection = -deflection;
++        degrees = deflection * (float)armport_stick_look.speed * (axis ? 0.6f : 1.f) * seconds;
++        armport_stick_look.turned[axis] += degrees;
++        // playerProcessMouseInput turns by MouseSpeed x pixels / 500 radians.
++        pixels = degrees * (3.14159265f / 180.f) * 500.f / speed + armport_stick_look.rest[axis];
++        whole = (int)pixels;
++        armport_stick_look.rest[axis] = pixels - (float)whole;
++        if (axis)
++            mouse_dy = whole;
++        else
++            mouse_dx = whole;
++    }
++}
++
+ void inpUpdate()
+ {
+ int        j=0;
+@@ -1565,6 +1715,7 @@ static DWORD lastInpTime = 0;
+     inpReadMouse();
+     inpKeyboardUpdate();
+     inpJoystickState();
++    armportStickLookFrame();    // ArmPort (patch 0143)
+ 
+     GetCursorPos(&point);
+      mouse_lastx = point.x;
+diff --git a/Game/src/win/input.h b/Game/src/win/input.h
+index 4344779..a46a520 100644
+--- a/Game/src/win/input.h
++++ b/Game/src/win/input.h
+@@ -353,6 +353,10 @@ KeyInput* inpGetKeyBuf();
+ void inpGetNextKey(KeyInput** input);
+ void inpLockMouse(int lock);
+ int inpIsMouseLocked();
++// ArmPort (patch 0143): mouse look from a controller stick ("stick_look N"): 0 ends it, else the
++// top turning speed in degrees a second; and whether that look is on now.
++void inpArmportStickLookSet(int degrees_per_second);
++int inpArmportStickLook(void);
+ int inpMousePos(int *xp,int *yp);
+ void inpLastMousePos(int *xp, int *yp);
+ int inpFocus();
