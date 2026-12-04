@@ -94,7 +94,10 @@ CONTROLLER_COMMAND = 'interact_nearest'
 # pointer parked at the middle and offset to the right by the full reach with the beat in the
 # lowest bits (CpLook), the state file's look line, the look-off chord; then on again and
 # silence, which the game must end by itself. The waits follow the state file: the game counts
-# quiet time in frames, and CI's frame rate is not known here.
+# quiet time in frames, and CI's frame rate is not known here. The whole sequence is one action
+# that keeps its own time: the beat must not pause for longer than the game's watch allows
+# (1.5 s of frames), and this script's actions are several screen updates apart, which took
+# seconds in CI (run 47225104159: both looks ended "silent" before the turn began).
 CONTROLLER_ICON_PREFIX, CONTROLLER_ICON_SUFFIX, CONTROLLER_ICON_HEAD = 'consoleport-icon-', '.rgba', 16
 CONTROLLER_ICON_KEY = re.compile(r'[a-z0-9_-]{1,40}')
 LOOK_CHORDS = {'on': (0xffe3, 0xffc8, 'CTRL+F11 "stick_look 180"'), 'off': (0xffe3, 0xffc9, 'CTRL+F12 "stick_look 0"')}
@@ -138,14 +141,7 @@ def controller_probe_actions():
     for label, _, modifier, key in CONTROLLER_CHORDS:
         actions += [('chord', (modifier, key), 'chord_' + label), ('pause', 1, 'settle_chord_' + label)]
     return actions + [('pause', 4, 'wait_controller_pictures'), ('hud_state', None, 'read_controller_state'),
-                      ('look', 'on', 'stick_look_on'), ('look_wait', ('1', LOOK_REPORT_SECONDS), 'wait_look_reported_on'),
-                      ('look_turn', LOOK_TURN_SECONDS, 'stick_look_turn_right'), ('hud_state', 'look_on', 'read_state_while_looking'),
-                      ('look', 'off', 'stick_look_off'), ('look_wait', ('0', LOOK_REPORT_SECONDS), 'wait_look_reported_off'),
-                      ('hud_state', 'look_off', 'read_state_after_look'),
-                      ('look', 'on', 'stick_look_on_again'), ('look_wait', ('1', LOOK_REPORT_SECONDS), 'wait_look_reported_on_again'),
-                      # Not a pointer event from here: the game ends a look it hears nothing from.
-                      ('look_wait', ('0', LOOK_SILENT_SECONDS), 'say_nothing_to_the_game'),
-                      ('hud_state', 'look_silent', 'read_state_after_silence'),
+                      ('look_probe', None, 'stick_look_on_turn_off_and_silence'),
                       ('move', (600, 100), 'pointer_back_after_look')]
 
 
@@ -274,7 +270,7 @@ class ReopenInteraction(character.CharacterInteraction):
             (folder / CONTROLLER_BINDS_NAME).write_text(controller_probe_binds())
             self.result['controller_probe'] = {'binds_sha256': hashlib.sha256(controller_probe_binds().encode()).hexdigest(),
                                                'chords': [], 'state': None, 'looks': [], 'picture': None, 'waits': []}
-        self.look_wait_started, self.look_beat_at, self.look_beat = None, 0.0, 0
+        self.look_beat = 0
         if probe_requested(RELOG_PROBE_ENV):
             self.result['relog_probe'] = {'other_hero_asked': False, 'message_checks': [], 'reentries': [],
                                           'help_checks': []}
@@ -312,7 +308,7 @@ class ReopenInteraction(character.CharacterInteraction):
                 host.pointer_click(connection, *self.modal_position)
             self.modal_position = None
             return True
-        if kind in ('pause', 'look_wait'):      # on_frame held this action until its seconds had passed
+        if kind == 'pause':                     # on_frame held this action until its seconds had passed
             return True
         if kind == 'chord':
             # Modifier first and last, as ControllerBridge sends a chord.
@@ -334,26 +330,25 @@ class ReopenInteraction(character.CharacterInteraction):
                     picture['base64'] = base64.b64encode(picture.pop('data')).decode('ascii')
                     self.result['controller_probe']['picture'] = picture
             return True
-        if kind == 'look':
-            # As CpInput: the pointer goes to the middle first, then the chord (modifier first and last).
-            modifier, key, _ = LOOK_CHORDS[value]
-            if value == 'on':
-                host.pointer_move(connection, host.WIDTH // 2, host.HEIGHT // 2)
-            for code, down in ((modifier, 1), (key, 1), (key, 0), (modifier, 0)):
-                connection.sendall(character.struct.pack('!BBHI', 4, down, 0, code))
-                time.sleep(character.KEY_SETTLE_SECONDS)
-            self.result['controller_probe']['looks'].append({'action': name, 'look': value, 'frame_sequence': sequence})
-            return True
-        if kind == 'look_turn':
-            # Full deflection to the right, as CpLook parks the pointer: the reach is two fifths of the height
-            # (even), and the beat steps ten times a second. It ends at rest, at the middle.
-            reach, events_sent = (host.HEIGHT * 2 // 5) & ~1, int(round(value * 10))
-            for _ in range(events_sent):
-                self.look_beat_event(connection, reach)
-                time.sleep(.1)
-            self.look_beat_event(connection)
-            self.result['controller_probe']['looks'].append({'action': name, 'seconds': value, 'pointer_events': events_sent,
-                                                              'offset': reach, 'frame_sequence': sequence})
+        if kind == 'look_probe':
+            # One action on its own clock (see the comment at LOOK_CHORDS). The reach is two fifths of the
+            # height (even); the turn is full deflection to the right, as CpLook parks the pointer.
+            probe = self.result['controller_probe']
+            reach = (host.HEIGHT * 2 // 5) & ~1
+            self.look_chord(connection, 'on')
+            self.look_hold(connection, 'wait_look_reported_on', '1', LOOK_REPORT_SECONDS)
+            self.look_hold(connection, 'stick_look_turn_right', None, 0, offset=reach, at_least=LOOK_TURN_SECONDS)
+            self.look_beat_event(connection)                    # at rest, at the middle
+            probe['look_on'] = self.look_state()
+            self.look_chord(connection, 'off')
+            self.look_hold(connection, 'wait_look_reported_off', '0', LOOK_REPORT_SECONDS)
+            probe['look_off'] = self.look_state()
+            self.look_chord(connection, 'on')
+            self.look_hold(connection, 'wait_look_reported_on_again', '1', LOOK_REPORT_SECONDS)
+            # Not a pointer event from here: the game ends a look it hears nothing from.
+            self.look_hold(connection, 'say_nothing_to_the_game', '0', LOOK_SILENT_SECONDS, beat=False)
+            probe['look_silent'] = self.look_state()
+            probe['looks'].append({'action': name, 'frame_sequence': sequence, 'offset': reach})
             return True
         if kind == 'other_hero':
             if self.OTHER_HERO_SLOT is None:
@@ -378,39 +373,56 @@ class ReopenInteraction(character.CharacterInteraction):
             name = 'world_after_stuck_captures'
         return super().proof_frames(name, event_generation, request_generation, frame, events, sequence, now)
 
-    def look_reported(self):
-        """The state file's look line now ('0', '1'), or None while the file is not there or not whole."""
+    def look_state(self):
+        """The state file as read now, or None while it is not there or not whole."""
         try:
-            return read_controller_state(self.finish_path.parent.parent / 'socket' / CONTROLLER_HUD_NAME)['look']
+            return read_controller_state(self.finish_path.parent.parent / 'socket' / CONTROLLER_HUD_NAME)
         except (OSError, ValueError, IndexError):
             return None
+
+    def look_reported(self):
+        """The state file's look line now ('0', '1'), or None."""
+        state = self.look_state()
+        return None if state is None else state['look']
 
     def look_beat_event(self, connection, offset=0):
         """One pointer event of the app's beat (CpLook): the lowest bits of both offsets count 0 to 3."""
         self.look_beat = (self.look_beat + 1) % 4
         host.pointer_move(connection, host.WIDTH // 2 + offset + (self.look_beat & 1), host.HEIGHT // 2 + (self.look_beat >> 1))
 
-    def probe_wait(self, frame, events, sequence, now, connection=None):
+    def look_chord(self, connection, value):
+        """As CpInput: the pointer at the middle before look-on, then the chord (modifier first and last)."""
+        modifier, key, _ = LOOK_CHORDS[value]
+        if value == 'on':
+            host.pointer_move(connection, host.WIDTH // 2, host.HEIGHT // 2)
+        for code, down in ((modifier, 1), (key, 1), (key, 0), (modifier, 0)):
+            connection.sendall(character.struct.pack('!BBHI', 4, down, 0, code))
+            time.sleep(character.KEY_SETTLE_SECONDS)
+
+    def look_hold(self, connection, name, expected, bound, *, offset=0, beat=True, at_least=0.0):
+        """Ten times a second: one beat (unless silent), until the state says what is expected or the bound.
+
+        at_least: keep going that long whatever the state says (the turn). Returns what was seen last.
+        """
+        started, events_sent, seen = time.monotonic(), 0, None
+        while True:
+            if beat:
+                self.look_beat_event(connection, offset)
+                events_sent += 1
+            time.sleep(.1)
+            waited = round(time.monotonic() - started, 3)
+            seen = self.look_reported()
+            if waited >= at_least and (expected is None or seen == expected or waited >= bound):
+                break
+        self.result['controller_probe']['waits'].append({'action': name, 'expected': expected, 'seen': seen, 'offset': offset,
+                                                          'seconds': round(time.monotonic() - started, 3), 'pointer_events': events_sent})
+        return seen
+
+    def probe_wait(self, frame, events, sequence, now):
         """True while the current probe action must still wait (nothing is recorded for a waiting frame)."""
         if self.action >= len(self.ACTIONS):
             return False
         kind, value, name = self.ACTIONS[self.action]
-        if kind == 'look_wait':
-            # Until the state file says what is expected, or the bound: the host's check reads what was seen.
-            # Waiting for "1" the script keeps the app's beat going, at rest at the middle; waiting for "0"
-            # after the look-off chord it does too; waiting for the game's own end it sends nothing.
-            expected, bound = value
-            if self.look_wait_started is None:
-                self.look_wait_started = now
-            seen = self.look_reported()
-            if seen != expected and now - self.look_wait_started < bound:
-                if name != 'say_nothing_to_the_game' and connection is not None and now - self.look_beat_at >= .1:
-                    self.look_beat_at = now
-                    self.look_beat_event(connection)
-                return True
-            self.result['controller_probe']['waits'].append({'action': name, 'expected': expected, 'seen': seen,
-                                                              'seconds': round(now - self.look_wait_started, 3)})
-            self.look_wait_started = None
         if kind == 'pause':
             if self.pause_started is None:
                 self.pause_started = now
@@ -440,7 +452,7 @@ class ReopenInteraction(character.CharacterInteraction):
         return False
 
     def on_frame(self, connection, frame, events, sequence, captures, now):
-        if self.probe_wait(frame, events, sequence, now, connection):
+        if self.probe_wait(frame, events, sequence, now):
             return
         if self.ACTIONS[min(self.action, len(self.ACTIONS)-1)][0] == 'relocated' and events.relocated_generation == 0:
             require(self.stuck_delivered_at is not None and now-self.stuck_delivered_at < 180,

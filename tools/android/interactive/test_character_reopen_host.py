@@ -390,10 +390,7 @@ class CharacterReopenHostTests(unittest.TestCase):
                  'chord_ctrl_f3', 'settle_chord_ctrl_f3', 'chord_shift_f12', 'settle_chord_shift_f12', 'chord_ctrl_0',
                  'settle_chord_ctrl_0', 'chord_ctrl_y', 'settle_chord_ctrl_y', 'chord_shift_z', 'settle_chord_shift_z',
                  # 0.13.100: the pictures, then the stick's mouse look: on, turn, off; on again and silence.
-                 'wait_controller_pictures', 'read_controller_state',
-                 'stick_look_on', 'wait_look_reported_on', 'stick_look_turn_right', 'read_state_while_looking',
-                 'stick_look_off', 'wait_look_reported_off', 'read_state_after_look',
-                 'stick_look_on_again', 'wait_look_reported_on_again', 'say_nothing_to_the_game', 'read_state_after_silence',
+                 'wait_controller_pictures', 'read_controller_state', 'stick_look_on_turn_off_and_silence',
                  'pointer_back_after_look'])
             # The file is the app's default one with one chord of each kind on the command that answers in the log.
             written = (root / 'socket/consoleport-keybinds.txt').read_text().splitlines()
@@ -429,7 +426,7 @@ class CharacterReopenHostTests(unittest.TestCase):
                     mock.patch.object(host.time, 'time', side_effect=lambda: 1000000 + clock[0]), \
                     mock.patch.object(host.time, 'sleep', side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)), \
                     mock.patch.object(reopen.time, 'monotonic', side_effect=lambda: clock[0]), \
-                    mock.patch.object(reopen.time, 'sleep', side_effect=lambda seconds: None), \
+                    mock.patch.object(reopen.time, 'sleep', side_effect=lambda seconds: clock.__setitem__(0, round(clock[0] + seconds, 3))), \
                     mock.patch.object(host, 'save_png', side_effect=save), \
                     mock.patch.object(character, 'read_rendered_account', return_value=(True, 'whole-account-ocr')), \
                     mock.patch.object(character, 'read_button', side_effect=lambda _f, _e, label, *_args:
@@ -466,13 +463,15 @@ class CharacterReopenHostTests(unittest.TestCase):
                 self.assertIsNone(reopen.read_controller_picture(root / 'socket', bad), bad)
             for name in ('look_on', 'look_off', 'look_silent'):
                 self.assertEqual(script.result['controller_probe'][name]['look'], '0')
-            # The state file here never says "look 1": the waits for it run out their bound and say what they saw.
-            self.assertEqual([(row['action'], row['expected'], row['seen'], row['seconds']) for row in script.result['controller_probe']['waits']],
-                             [('wait_look_reported_on', '1', '0', 20.0), ('wait_look_reported_off', '0', '0', 0.0),
-                              ('wait_look_reported_on_again', '1', '0', 20.0), ('say_nothing_to_the_game', '0', '0', 0.0)])
-            self.assertEqual([(row['action'], row.get('look'), row.get('pointer_events')) for row in script.result['controller_probe']['looks']],
-                             [('stick_look_on', 'on', None), ('stick_look_turn_right', None, 40), ('stick_look_off', 'off', None),
-                              ('stick_look_on_again', 'on', None)])
+            # The look is one action on its own clock. The state file here never says "look 1": the waits for it
+            # run out their bound (twenty seconds, a beat every tenth of one) and say what they saw.
+            self.assertEqual([(row['action'], row['expected'], row['seen'], row['seconds'], row['pointer_events'], row['offset'])
+                              for row in script.result['controller_probe']['waits']],
+                             [('wait_look_reported_on', '1', '0', 20.0, 200, 0), ('stick_look_turn_right', None, '0', 4.0, 40, 240),
+                              ('wait_look_reported_off', '0', '0', 0.1, 1, 0), ('wait_look_reported_on_again', '1', '0', 20.0, 200, 0),
+                              ('say_nothing_to_the_game', '0', '0', 0.1, 0, 0)])
+            self.assertEqual([(row['action'], row['offset']) for row in script.result['controller_probe']['looks']],
+                             [('stick_look_on_turn_off_and_silence', 240)])
             # What went to the game after the five chords, in order: K = a key event, P = a pointer event.
             trail = []
             for item in connection.sent:
@@ -488,24 +487,19 @@ class CharacterReopenHostTests(unittest.TestCase):
             self.assertEqual(trail[first_on - 1], ('P', 400, 300))
             held = trail[first_on + 4:first_off]
             self.assertTrue(all(event[0] == 'P' for event in held))
-            # While it waits for "look 1" the script keeps the beat going at the middle; then forty events at the
-            # full reach to the right (240), every one a step of the beat; then one at rest; then CTRL+F12.
-            turn = [event for event in held if event[1] >= 640]
-            rest = held[:held.index(turn[0])]
-            self.assertEqual(len(rest), 10)
-            self.assertTrue(all(event[1] in (400, 401) and event[2] in (300, 301) for event in rest))
-            self.assertEqual(len(turn), 40)
-            self.assertEqual(held[len(rest):len(rest) + 40], turn)
-            self.assertTrue(all(event[1] in (640, 641) and event[2] in (300, 301) for event in turn))
-            beats = [(event[1] & 1) | (event[2] & 1) << 1 for event in rest + turn + held[-1:]]
-            self.assertTrue(all((before + 1) % 4 == after for before, after in zip(beats, beats[1:])), beats)
-            self.assertEqual(len(held), 51)
-            self.assertIn(held[-1][1:], ((400, 300), (401, 300), (400, 301), (401, 301)))
-            # After the second look-on: the beat at the middle while waiting for the report, then silence until
-            # the pointer goes back (the "say nothing" wait sends no event).
+            # The beat never pauses: at the middle while the report is awaited, then forty events at the full
+            # reach to the right (240), then one at rest; every event is the next of the four beats.
+            self.assertEqual(len(held), 241)
+            self.assertTrue(all(event[1] in (400, 401) and event[2] in (300, 301) for event in held[:200] + held[-1:]))
+            self.assertTrue(all(event[1] in (640, 641) and event[2] in (300, 301) for event in held[200:240]))
+            beats = [(event[1] & 1) | (event[2] & 1) << 1 for event in held]
+            self.assertTrue(all((before + 1) % 4 == after for before, after in zip(beats, beats[1:])), beats[:12])
+            # Look off, one beat while its report is read; look on again with the beat; then nothing at all
+            # until the pointer goes back.
+            self.assertEqual(trail[first_off + 4:second_on], [trail[first_off + 4], ('P', 400, 300)])
+            self.assertEqual(trail[first_off + 4][0], 'P')
             after = trail[second_on + 4:]
-            self.assertEqual(trail[second_on - 1], ('P', 400, 300))
-            self.assertEqual(len(after), 11)
+            self.assertEqual(len(after), 201)
             self.assertTrue(all(event[0] == 'P' and event[1] in (400, 401) and event[2] in (300, 301) for event in after[:-1]))
             self.assertEqual(after[-1], ('P', 600, 100))
             self.assertEqual(len([i for i in range(len(trail)) if trail[i:i + 4] == on]), 2)
@@ -537,7 +531,7 @@ class CharacterReopenHostTests(unittest.TestCase):
                         mock.patch.object(host.time, 'time', side_effect=lambda: 1000000 + clock[0]), \
                         mock.patch.object(host.time, 'sleep', side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)), \
                         mock.patch.object(reopen.time, 'monotonic', side_effect=lambda: clock[0]), \
-                        mock.patch.object(reopen.time, 'sleep', side_effect=lambda seconds: None), \
+                        mock.patch.object(reopen.time, 'sleep', side_effect=lambda seconds: clock.__setitem__(0, round(clock[0] + seconds, 3))), \
                         mock.patch.object(host, 'save_png', side_effect=save), \
                         mock.patch.object(host, 'pointer_click', side_effect=lambda _c, x, y: clicks.append((x, y))), \
                         mock.patch.object(host, 'pointer_move'), \
