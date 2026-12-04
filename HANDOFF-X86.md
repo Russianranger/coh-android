@@ -623,6 +623,71 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 0.13.100 (115): the game's pictures on the controller HUD; mouse look
+
+Owner, 2026-12-03 13:46 CST, 0.13.99 on the Thor (exports 20261203-194010 setup, -194024
+play, and a screenshot of the HUD): "The implementation of the controls is great, but we
+need to tweak it a bit. I would like powers to maintain the graphics you would see
+normally. I also need a way to alternate the cursor from a mouselook mode and a free cursor
+mode. I know with other controls that utilize mouse look, the cursor needs to pin itself in
+the middle and hide itself while in mouselook mode, so implement something similar here".
+
+**Export (0.13.99, play).** Layer on, binds linked, `load_binds` typed; Interact twice,
+nothing in reach; one return from the character list counted (`logins_in_session` 2, left
+19:38:42, resumed 19:39:15); 60 FPS median of 88 samples. The session ended through the
+game's own Quit ("ArmPort dialog: QuitNow", client exit 0): the app reports that as failed
+and verifies no save. Not changed; offered.
+
+**Pictures** (client patch 0142; `CpIconStore`, `CpHudState`, `CpHudView`, `CpController`).
+The client writes `consoleport-icon-KEY.rgba` beside the state file: `COHICON1`, width,
+height (u16 LE), four zero bytes, RGBA rows from the top; KEY is the sprite's name in lower
+case (`[a-z0-9_-]{1,40}`). `armportAtlasSpritePixels` (textureatlas.c) loads the raw
+texture on the main thread, copies and unloads it; a texture still queued is left for a
+later poll (`load_state[1] != TEX_LOADED`: `texUnloadRawData` asserts otherwise). At most
+two files per 200 ms poll. State lines: `icon KIND SLOT KEY` (powers, inspirations, macros),
+`power KEY NAME`, `insp KEY NAME`; `ARMPORT_HUD_MAX` 12288. Client line
+`ARMPORT_HUD_ICON_V1 key= width= height= written= total= refused=`. The guest removes the
+files at launch. The app reads them on its reader thread (up to five tries, 2 s apart) and
+draws them clipped to the slot's circle; initials until a picture is there.
+
+**Mouse look** (client patch 0143; `CpLook`, `CpInput`, `ClientSurface`, `ControllerManager`).
+The app's pointer is absolute (RFB), so a held stick cannot keep sending motion. Command
+`stick_look N` (0 off, 30 to 720 degrees a second) sets `control_state.canlook`;
+`armportStickLookFrame()` in `inpUpdate` replaces the mouse's motion with a rate read from
+the cursor's offset from the window's middle: reach = two fifths of the client height, rest
+= a tenth of that, yaw N, pitch 0.6 N. The lowest bit of each offset is a 2-bit counter the
+app steps about every 120 ms; unchanged cursor time is counted in frames (at most 100 ms
+each): 400 ms without a change stops the turning, 1,500 ms ends the look (`why=silent`), so
+a menu, a closed app or a switched-off layer cannot leave the camera turning. Lines
+`ARMPORT_STICK_LOOK_V1 on=1 speed=` / `on=0 why=command|game|silent frames= yaw= pitch=`;
+state line `look 0|1`. App: chords CTRL+F11 (`stick_look <speed>`) and CTRL+F12 (`stick_look
+0`), pool 70 of 72; the pointer is parked at the middle before the on chord and the cursor
+hidden while parked; `native:LookToggle` on R3 (nearest enemy to LT + R3; 0.13.99 schemes
+are migrated by `Draft.addLookToggle`); settings `look` (default on) and `lookSpeed` (60 to
+360, default 180); a dialog (`ui 1`), the app's menus or a touch free the cursor.
+The game's default profile already strafes on A and D, so the left stick needed no change.
+
+**CI at `96e38c197`** (pack run 46808367434, 1.2.0, unchanged):
+
+| Run | What | Result |
+| --- | --- | --- |
+| 47198193909 | build | success |
+| 47218822023 | trusted (APK source) | zone 382.8 s / 24.6 s |
+| 47225104159 | mission on the spare, `controller` | **failed** on "The stick look did not follow its chords": both looks `why=silent`, 4 frames, yaw 0. The script's actions are RFB frames apart (seconds in CI) and it sent no pointer event between them, so the client's watch ended the look before the turn. Before that: `icons_written` 5, `icons_refused` 0, 15 `icon` and 5 `power` lines, 5 pictures valid 32x32, first `archery_quickarrow` (printed, decoded, viewed: correct); `MISSION_FINISHED_V1` `ended` [915, exit 0], `server_left_first` [`returned`, 8.922 s] |
+| 47232827294 | `controller`, own servers, on `x86/probe-100` (`dc164a523`: the look as one self-timed action with a pointer event every 0.1 s; client and data of build 47198193909) | success. `CONTROLLER_LOOK_V1`: `look 1` after 0.10 s; 4.07 s at offset 240, 40 pointer events: first look `why=command`, 19 frames, yaw 234, pitch 0; off after 0.10 s; second look `why=silent`, 5.3 s after the last event; pictures as above; `RELOG_PROBE_V1` one counted row, `LoginCount` 1 to 3 |
+| 47238012172 | APK, published | 94,057,048 bytes, sha256 `f7e9339dd29d568ffed9a6514c1d1f95573e439f357b0f91e2d09dccc1d72abb`, signer unchanged, downloaded and hashed; 54 guest files equal the commit; 13 of 106 entries differ from 0.13.99; descriptor in the APK `13660e1a…332d` |
+
+234 degrees in 4 s is 13 frames of 18 degrees: CI's client draws about three frames a
+second and a frame counts at most 100 ms. Below 10 FPS the turn is slower than set.
+
+Not shown: anything of the Android side (the parked pointer, the hidden cursor, R3, the
+pictures drawn, the settings: desktop-Java tests only, with the real `ClientSurface`); how
+the look feels at 20 to 60 FPS; inspirations' and macros' pictures (the CI hero has none);
+the i686 reference build of 0139 to 0143; two heroes, base and account probes for this
+version. Open: the app's menu ends the look (it returns about a second after closing); the
+game's own Quit ends the session as failed; a picture that failed five tries is not asked
+for again until the state changes. Sheet: `THOR-TEST-0.13.100.md`.
+
 ## 0.13.99 (114): the controller layer, and the character list in a session
 
 Owner, 2026-12-03 00:25 CST, 0.13.98 on the Thor (exports 20261203-060353 play, -060332

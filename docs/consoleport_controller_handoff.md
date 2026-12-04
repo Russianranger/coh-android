@@ -109,6 +109,13 @@ while in mouselook mode, so implement something similar here".
   reach with the beat for four seconds, reads `look 1` and `look 0` from the state, and leaves a
   second look without a pointer event, which the client must end as `silent`
   (`CONTROLLER_LOOK_V1`; the waits follow the state file, since CI's frame rate is not known).
+  The look is one action on the script's own clock, a pointer event every tenth of a second:
+  run 47225104159 failed because the first version's steps were RFB frames (seconds) apart
+  with no pointer event between them, and the client's watch ended the look in the gap.
+  Run 47232827294 (build 47198193909's client): `look 1` after 0.1 s, yaw 234 degrees in 4 s
+  (13 frames of 18 degrees at about 3 FPS; a frame counts at most 100 ms), pitch 0, then
+  `command` and `silent`. Five pictures written, one decoded and viewed. Nothing of the
+  app's side ran there.
 
 ---
 
