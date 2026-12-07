@@ -1,0 +1,140 @@
+diff --git a/Game/src/UI/uiTray.c b/Game/src/UI/uiTray.c
+index 62f9022..2c507ed 100644
+--- a/Game/src/UI/uiTray.c
++++ b/Game/src/UI/uiTray.c
+@@ -3562,6 +3562,10 @@ void  tray_toggleSticky( CurTrayType tray )
+ //                                 choice or defeat window is up (the app wakes its cursor)
+ //   look 0|1                      (patch 0143) 1 while the stick's mouse look is on
+ //                                 ("stick_look N", win/input.c): the app hides its cursor
++//   binds ID                      (patch 0144, with ARMPORT_HUD_ENTRY) the hero whose entry
++//                                 into the world loaded keybinds.txt here (0: none yet)
++//   side 0|1|2                    (patch 0144) hero, villain, or in Praetoria: the app
++//                                 colours its button HUD like the game's windows
+ //   tray KIND NUMBER              per kind: the tray (1-10) the slot commands use
+ //   slot KIND SLOT READY FLAGS NAME
+ //   icon KIND SLOT KEY            (patch 0142) the slot's picture: the file
+@@ -3578,9 +3582,15 @@ void  tray_toggleSticky( CurTrayType tray )
+ // tray_razer_adjust, as those commands). READY 0-1000 (recharge done); FLAGS 1 toggle on,
+ // 2 auto power, 4 not enough endurance. Empty slots are not listed. Win32 calls only (the CRT
+ // file calls are the game's wrappers here). Without the variable nothing runs.
++// Patch 0144 (owner, 2026-12-07: "a lag between when the character entered the world and when
++// I could effectively use mouse look. Preferably this would be initiated prior to world
++// entry"): with ARMPORT_HUD_ENTRY=N the client does at a hero's entry what the app did seconds
++// later by typing: it loads keybinds.txt (bindListLoad, as /bind_load) once for each hero that
++// enters, and with N > 0 starts the stick look at N degrees a second (inpArmportStickLookEntry).
+ #define ARMPORT_HUD_MAX 12288
+ typedef struct ArmportHud {
+     int checked, enabled, seq, last_length, text_length;
++    int entry_checked, entry, entry_look, entry_hero;       // patch 0144
+     DWORD last_poll, last_write;
+     char path[MAX_PATH], tmp[MAX_PATH];
+     char body[ARMPORT_HUD_MAX], last[ARMPORT_HUD_MAX], text[ARMPORT_HUD_MAX + 64];
+@@ -3794,8 +3804,31 @@ void armportHudStatePoll(void)
+     armportHudAppend(b, size, &at, "\nui ");
+     armportHudInt(b, size, &at, in_game ? armportHudDialogUp() : 0);
+     armportHudAppend(b, size, &at, "\n");
++    if (!armport_hud.entry_checked) {       // patch 0144
++        const char *value = getenv("ARMPORT_HUD_ENTRY");
++        armport_hud.entry_checked = 1;
++        if (value && value[0] >= '0' && value[0] <= '9') {
++            int n = 0, digit;
++            for (digit = 0; digit < 4 && value[digit] >= '0' && value[digit] <= '9'; digit++)
++                n = n * 10 + (value[digit] - '0');
++            armport_hud.entry = 1;
++            armport_hud.entry_look = n <= 0 ? 0 : n < 30 ? 30 : n > 720 ? 720 : n;
++            printf("ARMPORT_HUD_ENTRY_V1 on=1 look=%d\n", armport_hud.entry_look);
++        }
++    }
++    if (armport_hud.entry && in_game && e->db_id > 0 && e->db_id != armport_hud.entry_hero) {
++        armport_hud.entry_hero = e->db_id;
++        bindListLoad(NULL, 1);
++        if (armport_hud.entry_look)
++            inpArmportStickLookEntry(armport_hud.entry_look);
++        printf("ARMPORT_HUD_ENTRY_V1 hero=%d binds=1 look=%d\n", e->db_id, armport_hud.entry_look);
++    }
+     armportHudAppend(b, size, &at, "look ");
+     armportHudInt(b, size, &at, in_game && inpArmportStickLook() ? 1 : 0);
++    armportHudAppend(b, size, &at, "\nbinds ");
++    armportHudInt(b, size, &at, armport_hud.entry ? armport_hud.entry_hero : 0);
++    armportHudAppend(b, size, &at, "\nside ");
++    armportHudInt(b, size, &at, !in_game ? 0 : ENT_IS_IN_PRAETORIA(e) ? 2 : ENT_IS_VILLAIN(e) ? 1 : 0);
+     armportHudAppend(b, size, &at, "\n");
+     if (in_game && e->pl->tray && e->powerInfo) {
+         for (k = 0; k < 3; k++) {
+diff --git a/Game/src/win/input.c b/Game/src/win/input.c
+index 0cd971c..5f4574a 100644
+--- a/Game/src/win/input.c
++++ b/Game/src/win/input.c
+@@ -1518,8 +1518,11 @@ void inpUpdateKeyEx(int keyIndex, int keyState, int timeStamp, int x, int y )
+ // leaves the world (uiCursor.c clears canlook).
+ #define ARMPORT_STICK_LOOK_STALE 400
+ #define ARMPORT_STICK_LOOK_SILENT 1500
++// Patch 0144: a look the client starts by itself when a hero enters the world (uiTray.c,
++// ARMPORT_HUD_ENTRY) has this long, in the same counted time, for the app's first sign of life.
++#define ARMPORT_STICK_LOOK_ENTRY 4000
+ static struct {
+-    int speed, frames, quiet, seen_any;
++    int speed, frames, quiet, seen_any, grace;
+     float rest[2], turned[2];
+     LARGE_INTEGER last;
+     POINT seen;
+@@ -1561,6 +1564,28 @@ void inpArmportStickLookSet(int degrees_per_second)
+     control_state.canlook = 1;
+ }
+ 
++// Patch 0144: the look at a hero's entry into the world, before the app has asked for it. The
++// cursor is put at the middle of the window first (the app parks its pointer there when it
++// takes over; a cursor left elsewhere would turn the camera until then), and the first sign of
++// life may take ARMPORT_STICK_LOOK_ENTRY.
++void inpArmportStickLookEntry(int degrees_per_second)
++{
++    POINT origin;
++    RECT client;
++
++    if (degrees_per_second <= 0 || armport_stick_look.speed)
++        return;
++    origin.x = origin.y = 0;
++    if (ClientToScreen(hwnd, &origin) && GetClientRect(hwnd, &client) && client.right > 0 && client.bottom > 0)
++        SetCursorPos(origin.x + client.right / 2, origin.y + client.bottom / 2);
++    inpArmportStickLookSet(degrees_per_second);
++    if (armport_stick_look.speed)
++    {
++        armport_stick_look.grace = ARMPORT_STICK_LOOK_ENTRY;
++        printf("ARMPORT_STICK_LOOK_V1 entry=1 speed=%d grace_ms=%d\n", armport_stick_look.speed, ARMPORT_STICK_LOOK_ENTRY);
++    }
++}
++
+ // Once a frame, after the mouse was read: the stick's turning in place of the mouse's motion.
+ static void armportStickLookFrame(void)
+ {
+@@ -1592,6 +1617,8 @@ static void armportStickLookFrame(void)
+         return;
+     if (!armport_stick_look.seen_any || cursor.x != armport_stick_look.seen.x || cursor.y != armport_stick_look.seen.y)
+     {
++        if (armport_stick_look.seen_any)
++            armport_stick_look.grace = 0;       // patch 0144: the app is there; the ordinary watch from here
+         armport_stick_look.seen = cursor;
+         armport_stick_look.seen_any = 1;
+         armport_stick_look.quiet = 0;
+@@ -1600,7 +1627,7 @@ static void armportStickLookFrame(void)
+     {
+         armport_stick_look.quiet += (int)(seconds * 1000.f);
+     }
+-    if (armport_stick_look.quiet > ARMPORT_STICK_LOOK_SILENT)
++    if (armport_stick_look.quiet > (armport_stick_look.grace > ARMPORT_STICK_LOOK_SILENT ? armport_stick_look.grace : ARMPORT_STICK_LOOK_SILENT))
+     {
+         armportStickLookEnd("silent");
+         control_state.canlook = 0;
+diff --git a/Game/src/win/input.h b/Game/src/win/input.h
+index a46a520..22f0506 100644
+--- a/Game/src/win/input.h
++++ b/Game/src/win/input.h
+@@ -356,6 +356,8 @@ int inpIsMouseLocked();
+ // ArmPort (patch 0143): mouse look from a controller stick ("stick_look N"): 0 ends it, else the
+ // top turning speed in degrees a second; and whether that look is on now.
+ void inpArmportStickLookSet(int degrees_per_second);
++// ArmPort (patch 0144): the same look started by the client itself when a hero enters the world.
++void inpArmportStickLookEntry(int degrees_per_second);
+ int inpArmportStickLook(void);
+ int inpMousePos(int *xp,int *yp);
+ void inpLastMousePos(int *xp, int *yp);

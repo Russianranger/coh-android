@@ -191,6 +191,10 @@ public final class CpInput {
     }
     private void lookTick(long now){
         boolean want=lookWanted();
+        // 14.0.1 (client patch 0144): the game starts the look itself when a hero enters the world. A look it
+        // reports that this class never asked for counts as asked for: wanted, it is kept without a chord;
+        // unwanted (a dialog is up, the mode is the free cursor), the off chord below ends it.
+        if(lookKnown&&lookReported&&!lookSent&&lookTries==0){lookSent=true;lookSentAt=now;lookTries=1;}
         // The pointer parks before the look-on chord goes out: the place the game keeps for its cursor is the middle.
         if(want&&!lookParked)park(true);
         if(lookKnown&&lookReported==lookSent&&lookTries>1)lookTries=1;
@@ -207,7 +211,9 @@ public final class CpInput {
         // The stick turns only while the look is wanted; an open ring has the stick.
         float x=want&&ring==null?stickX:0,y=want&&ring==null?stickY:0;
         // The beat: every LOOK_BEAT_MS, every third time LOOK_BEAT_VARY_MS later.
-        boolean beat=now-lookBeatAt>=LOOK_BEAT_MS+(lookBeats%3==2?LOOK_BEAT_VARY_MS:0);
+        // 14.0.1: only for a look that is wanted or was asked for. A look the game still reports after the off
+        // chord (the chord met a closed gate, or the binds are not this scheme's) hears nothing and ends by itself.
+        boolean beat=(want||lookSent)&&now-lookBeatAt>=LOOK_BEAT_MS+(lookBeats%3==2?LOOK_BEAT_VARY_MS:0);
         if(beat){lookBeat=(lookBeat+1)%CpLook.BEATS;lookBeats++;lookBeatAt=now;}
         if(beat||x!=aimedX||y!=aimedY){aimedX=x;aimedY=y;look.aim(x,y,lookBeat);}
     }

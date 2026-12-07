@@ -12,7 +12,9 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import java.util.*;
 
 /**
@@ -30,6 +32,13 @@ import java.util.*;
  * power's initials, as in 0.13.99.
  * The view never takes touch, focus or accessibility focus; ClientActivity adds it between the
  * game surface and the cursor (the cursor stays on top) and below the options menu.
+ *
+ * 14.0.1 (owner, 2026-12-07): the HUD sits on a panel in the colour of the hero's side (blue
+ * for heroes, red for villains: the game's own window colours; CpScheme.theme can fix one), it
+ * can be moved (CpScheme.x, y), and it has an arrange mode (CpHudEditor): there, and only there,
+ * it takes touch. A tap on a block opens that block's menu; a block dragged onto another
+ * exchanges what the two do; one of the hero's powers dragged from the row at the top goes onto
+ * the block it is dropped on; a drag that starts anywhere else moves the whole HUD.
  */
 final class CpHudView extends View {
     /** {source, x, y, direction the small icons fan out}: the mockup's CL table. */
@@ -59,6 +68,101 @@ final class CpHudView extends View {
     private final Path wedge=new Path();
     private final DashPathEffect dashes=new DashPathEffect(new float[]{6,5},0);
     private float s=1,ox,oy;
+    /** The game's window colours (Common/entity/gametypes.h), the villain's a little lighter so it reads on dark. */
+    static final int HERO_COLOR=0xff3399ff,VILLAIN_COLOR=0xffd23c3c,PRAETORIAN_COLOR=0xff9a9aa6;
+    /** The side last named by the game: the colour stays while a zone loads and the state says nothing. */
+    private int side;
+
+    // ---- arrange mode (CpHudEditor) --------------------------------------------------------------
+    interface EditListener {
+        /** A tap on a block: the editor shows its menu. */
+        void blockTapped(String button,int set);
+        /** The draft changed by a drag (an exchange, a power dropped, the HUD moved). */
+        void draftChanged();
+    }
+    /** A block or a power in the row, where it was last drawn (view pixels). */
+    private static final class Spot {
+        final String button,power,key;final float cx,cy,r;
+        Spot(String button,String power,String key,float cx,float cy,float r){this.button=button;this.power=power;this.key=key;this.cx=cx;this.cy=cy;this.r=r;}
+    }
+    private CpScheme.Draft draft;
+    private CpScheme editScheme;
+    private EditListener editListener;
+    private int editSet,palettePage,palettePages=1;
+    private final List<Spot> blocks=new ArrayList<>(),palette=new ArrayList<>();
+    private Spot dragFrom,dragOver;
+    private float downX,downY,dragX,dragY,moveFromX,moveFromY;
+    private boolean dragging,movingHud;
+    private float pageLeftX,pageRightX,pageY,pageR;
+
+    boolean editing(){return draft!=null;}
+    void beginEdit(CpScheme.Draft next,EditListener listener){
+        draft=next;editListener=listener;editSet=0;palettePage=0;dragFrom=null;dragOver=null;dragging=false;movingHud=false;
+        setClickable(true);rebuildEdit();
+    }
+    void endEdit(){draft=null;editScheme=null;editListener=null;blocks.clear();palette.clear();setClickable(false);invalidate();}
+    void setEditSet(int set){editSet=Math.max(0,Math.min(3,set));invalidate();}
+    int editSet(){return editSet;}
+    /** After the editor changed the draft (a menu choice, size, opacity, colours). */
+    void rebuildEdit(){
+        if(draft==null)return;
+        try{editScheme=draft.build();}catch(RuntimeException refused){/* the last good one stays shown */}
+        invalidate();
+    }
+    private Spot spotAt(List<Spot> spots,float x,float y){
+        Spot best=null;float bestDistance=Float.MAX_VALUE;
+        for(Spot spot:spots){
+            float d=(float)Math.hypot(x-spot.cx,y-spot.cy);
+            if(d<=spot.r*1.25f&&d<bestDistance){best=spot;bestDistance=d;}
+        }
+        return best;
+    }
+    @Override public boolean onTouchEvent(MotionEvent event){
+        if(draft==null)return false;
+        float x=event.getX(),y=event.getY();
+        switch(event.getActionMasked()){
+            case MotionEvent.ACTION_DOWN:
+                downX=x;downY=y;dragX=x;dragY=y;dragging=false;movingHud=false;dragOver=null;
+                dragFrom=spotAt(palette,x,y);
+                if(dragFrom==null)dragFrom=spotAt(blocks,x,y);
+                moveFromX=draft.x;moveFromY=draft.y;
+                return true;
+            case MotionEvent.ACTION_MOVE:
+                dragX=x;dragY=y;
+                if(!dragging&&!movingHud&&Math.hypot(x-downX,y-downY)>ViewConfiguration.get(getContext()).getScaledTouchSlop()){
+                    if(dragFrom!=null)dragging=true;else movingHud=true;
+                }
+                if(dragging)dragOver=spotAt(blocks,x,y);
+                if(movingHud&&getWidth()>0&&getHeight()>0){
+                    draft.place(moveFromX+(x-downX)/getWidth(),moveFromY+(y-downY)/getHeight());
+                    rebuildEdit();
+                }
+                invalidate();return true;
+            case MotionEvent.ACTION_UP:
+                if(dragging){
+                    Spot target=spotAt(blocks,x,y);
+                    if(target!=null&&dragFrom!=null){
+                        if(dragFrom.power!=null)draft.buttons.get(target.button).set(editSet,"power:"+dragFrom.power);
+                        else if(!target.button.equals(dragFrom.button))draft.swap(dragFrom.button,editSet,target.button,editSet);
+                        rebuildEdit();if(editListener!=null)editListener.draftChanged();
+                    }
+                }else if(movingHud){if(editListener!=null)editListener.draftChanged();}
+                else if(pageR>0&&Math.hypot(x-pageLeftX,y-pageY)<=pageR*1.4f){palettePage=Math.max(0,palettePage-1);}
+                else if(pageR>0&&Math.hypot(x-pageRightX,y-pageY)<=pageR*1.4f){palettePage=Math.min(palettePages-1,palettePage+1);}
+                else if(dragFrom!=null&&dragFrom.button!=null&&editListener!=null)editListener.blockTapped(dragFrom.button,editSet);
+                dragFrom=null;dragOver=null;dragging=false;movingHud=false;invalidate();return true;
+            case MotionEvent.ACTION_CANCEL:
+                if(movingHud){draft.place(moveFromX,moveFromY);rebuildEdit();}
+                dragFrom=null;dragOver=null;dragging=false;movingHud=false;invalidate();return true;
+            default:return true;
+        }
+    }
+    /** The colour of the hero's side: the scheme's choice, else what the game says, else the last it said. */
+    private int themeColor(CpScheme scheme){
+        if(state.sideKnown)side=state.side;
+        int shown="hero".equals(scheme.theme)?0:"villain".equals(scheme.theme)?1:side;
+        return shown==1?VILLAIN_COLOR:shown==2?PRAETORIAN_COLOR:HERO_COLOR;
+    }
 
     CpHudView(Context context){
         super(context);
@@ -101,11 +205,18 @@ final class CpHudView extends View {
     private float Y(float y){return oy-(720-y)*s;}
 
     @Override protected void onDraw(Canvas canvas){
-        if(input==null||!input.active())return;
-        CpScheme scheme=input.scheme();
+        boolean edit=draft!=null&&editScheme!=null;
+        if(input==null||!edit&&!input.active())return;
+        CpScheme scheme=edit?editScheme:input.scheme();
         float base=Math.min(getWidth()/1280f,getHeight()/720f)*scheme.scale;
         if(base!=s)shaders.clear();
-        s=base;ox=getWidth()/2f;oy=getHeight();
+        s=base;
+        // The HUD's place: bottom centre, shifted by the scheme, and never off the view.
+        float halfWidth=Math.min(456*s,getWidth()/2f),height=Math.min(250*s,getHeight());
+        ox=Math.max(halfWidth,Math.min(getWidth()-halfWidth,getWidth()/2f+scheme.x*getWidth()));
+        oy=Math.max(height,Math.min(getHeight(),getHeight()+scheme.y*getHeight()));
+        theme=themeColor(scheme);
+        if(edit){drawEdit(canvas,scheme);return;}
         if(input.menus()){
             // A full-screen menu of the game: no binds there, so only say what the buttons are.
             banner(canvas,"Menus · A click · B back · X Enter · Y keyboard · D-pad arrows",0xffe9edf3);
@@ -113,12 +224,87 @@ final class CpHudView extends View {
         }
         int set=input.set();
         boolean animating=false;
+        panel(canvas);
         for(Object[] c:CLUSTERS)animating|=cluster(canvas,scheme,(String)c[0],(Integer)c[1],(Integer)c[2],(Character)c[3],set);
         for(String[] small:SMALL)animating|=small(canvas,scheme,small[0],Integer.parseInt(small[1]),set);
         trigger(canvas,"L2","LT",498,set==1||set==3);trigger(canvas,"R2","RT",782,set==2||set==3);
         banner(canvas,set);
         if(input.ring()!=null)ring(canvas,scheme,input.ring());
         if(animating)postInvalidateOnAnimation();
+    }
+
+    private int theme=HERO_COLOR;
+    /** The plate under the HUD, in the colour of the hero's side, like a tray window of the game. */
+    private void panel(Canvas canvas){
+        rect.set(X(186),Y(468),X(1094),Y(718));
+        fill.setShader(null);fill.setStyle(Paint.Style.FILL);
+        fill.setColor(mix(theme,0xff000000,.86f));fill.setAlpha(150);canvas.drawRoundRect(rect,24*s,24*s,fill);
+        stroke.setPathEffect(null);stroke.setStrokeWidth(2*s);stroke.setColor(theme);stroke.setAlpha(215);canvas.drawRoundRect(rect,24*s,24*s,stroke);
+        rect.inset(4*s,4*s);
+        stroke.setStrokeWidth(1*s);stroke.setColor(mix(theme,0xffffffff,.45f));stroke.setAlpha(70);canvas.drawRoundRect(rect,20*s,20*s,stroke);
+        stroke.setAlpha(255);
+    }
+    /** Arrange mode: the set chosen in the editor on the big icons, the hero's powers in a row, what is dragged. */
+    private void drawEdit(Canvas canvas,CpScheme scheme){
+        fill.setShader(null);fill.setStyle(Paint.Style.FILL);fill.setColor(0x73000000);canvas.drawRect(0,0,getWidth(),getHeight(),fill);
+        float unit=Math.min(getWidth()/1280f,getHeight()/720f);
+        text.setTextAlign(Paint.Align.CENTER);text.setColor(0xffe9edf3);text.setTextSize(15*unit);text.setShadowLayer(2*unit,0,unit,0xff000000);
+        canvas.drawText("Tap a block for its menu · drag a block onto another to exchange them · drag anywhere else to move the HUD",getWidth()/2f,112*unit,text);
+        // The hero's powers, as the game lists them (none without a hero in the world).
+        palette.clear();pageR=0;
+        List<String[]> powers=state.powers();
+        if(!powers.isEmpty()){
+            float r=24*unit,step=58*unit,left=84*unit,usable=getWidth()-2*left;
+            int perPage=Math.max(1,(int)(usable/step));
+            palettePages=Math.max(1,(powers.size()+perPage-1)/perPage);
+            if(palettePage>=palettePages)palettePage=palettePages-1;
+            float y=176*unit,start=getWidth()/2f-(Math.min(perPage,powers.size()-palettePage*perPage)-1)*step/2f;
+            canvas.drawText("This hero's powers: drag one onto a block"+(palettePages>1?" ("+(palettePage+1)+" of "+palettePages+")":""),getWidth()/2f,138*unit,text);
+            for(int i=palettePage*perPage,n=0;i<powers.size()&&n<perPage;i++,n++){
+                String[] power=powers.get(i);float cx=start+n*step;
+                Bitmap own=pictures.get(power[1]);
+                if(own!=null)drawPicture(canvas,own,cx,y,r,255);
+                else{fill.setColor(CpAction.POWER);canvas.drawCircle(cx,y,r,fill);
+                    text.setTextSize(r*.8f);canvas.drawText(power[0].substring(0,1).toUpperCase(Locale.ROOT),cx,y+r*.28f,text);text.setTextSize(15*unit);}
+                stroke.setPathEffect(null);stroke.setStrokeWidth(2*unit);stroke.setColor(0x99ffffff);canvas.drawCircle(cx,y,r,stroke);
+                palette.add(new Spot(null,power[0],power[1],cx,y,r));
+            }
+            if(palettePages>1){
+                pageR=18*unit;pageLeftX=40*unit;pageRightX=getWidth()-40*unit;pageY=y;
+                for(int arrow=0;arrow<2;arrow++){
+                    float cx=arrow==0?pageLeftX:pageRightX;
+                    fill.setColor(0xd90a0d14);canvas.drawCircle(cx,pageY,pageR,fill);stroke.setColor(0xff8b95a5);canvas.drawCircle(cx,pageY,pageR,stroke);
+                    text.setTextSize(22*unit);canvas.drawText(arrow==0?"<":">",cx,pageY+7*unit,text);text.setTextSize(15*unit);
+                }
+            }
+        }else canvas.drawText("With a hero in the world, that hero's powers are listed here to drag onto a block",getWidth()/2f,138*unit,text);
+        text.clearShadowLayer();
+        panel(canvas);
+        blocks.clear();
+        for(Object[] c:CLUSTERS){
+            String b=(String)c[0];float cx=X((Integer)c[1]),cy=Y((Integer)c[2]);
+            boolean over=dragOver!=null&&b.equals(dragOver.button),from=dragging&&dragFrom!=null&&b.equals(dragFrom.button);
+            slot(canvas,scheme.action(b,editSet),cx,cy,30,over?0xffffffff:editSet>0?SET_COLORS[editSet]:mix(theme,0xffffffff,.55f),over?5:3,from?.35f:1f,over,30);
+            glyph(canvas,b,cx,Y((Integer)c[2]+((Character)c[3]=='U'?28:-32)),24);
+            blocks.add(new Spot(b,null,null,cx,cy,30*s));
+        }
+        for(String[] small:SMALL){
+            String b=small[0];float cx=X(Integer.parseInt(small[1])),cy=Y(684);
+            boolean over=dragOver!=null&&b.equals(dragOver.button),from=dragging&&dragFrom!=null&&b.equals(dragFrom.button);
+            slot(canvas,scheme.action(b,editSet),cx,cy,15,over?0xffffffff:SET_COLORS[editSet],over?4:2,from?.35f:.95f,over,16);
+            glyph(canvas,b,cx,Y(707),14);
+            blocks.add(new Spot(b,null,null,cx,cy,22*s));
+        }
+        trigger(canvas,"L2","LT",498,editSet==1||editSet==3);trigger(canvas,"R2","RT",782,editSet==2||editSet==3);
+        banner(canvas,"Arranging: "+(editSet==0?"no trigger held":"hold "+CpScheme.setLabel(editSet)),editSet==0?mix(theme,0xffffffff,.55f):SET_COLORS[editSet]);
+        if(dragging&&dragFrom!=null){
+            // What is carried, under the finger.
+            if(dragFrom.power!=null){
+                Bitmap own=pictures.get(dragFrom.key);
+                if(own!=null)drawPicture(canvas,own,dragX,dragY,30*s,230);
+                else{fill.setShader(null);fill.setColor(CpAction.POWER);fill.setAlpha(230);canvas.drawCircle(dragX,dragY,30*s,fill);fill.setAlpha(255);}
+            }else slot(canvas,scheme.action(dragFrom.button,editSet),dragX,dragY,30,0xffffffff,3,.9f,true,30);
+        }
     }
 
     // ---- clusters ----------------------------------------------------------------------------
@@ -137,7 +323,7 @@ final class CpHudView extends View {
         String id=scheme.action(b,shown);
         if(shown==0&&input.pointerAwake()&&(b.equals("A")||b.equals("B")))id=b.equals("A")?"native:MouseLeft":"native:Escape";
         float r=30*(flash?.88f:1f);
-        slot(canvas,id,X(x),Y(y),r,shown>0?SET_COLORS[shown]:0xffaeb8c6,3,!swap&&set>0?.42f:1f,false,30);
+        slot(canvas,id,X(x),Y(y),r,shown>0?SET_COLORS[shown]:mix(theme,0xffffffff,.55f),3,!swap&&set>0?.42f:1f,false,30);
         glyph(canvas,b,X(x),Y(y+(dir=='U'?28:-32)),24);
         return flash;
     }
@@ -257,7 +443,7 @@ final class CpHudView extends View {
         if(!input.hint().isEmpty()){label=input.hint();color=0xffaab3c2;}
         else if(ring!=null){label=ring.sticky?"A uses · B closes":"Point · release to use · B cancels";color=0xffe0b85a;}
         else if(set==0&&input.pointerAwake()){label="Cursor · A clicks · B closes";color=0xffe9edf3;}
-        else{label=set==0?(input.lookMode()?"Mouse look":"Free cursor")+" · hold LT or RT for more":CpScheme.setLabel(set)+" set";color=SET_COLORS[set];}
+        else{label=set==0?(input.lookMode()?"Mouse look":"Free cursor")+" · hold LT or RT for more":CpScheme.setLabel(set)+" set";color=set==0?mix(theme,0xffffffff,.55f):SET_COLORS[set];}
         banner(canvas,label,color);
     }
     private void banner(Canvas canvas,String label,int color){
@@ -271,7 +457,8 @@ final class CpHudView extends View {
 
     // ---- ring --------------------------------------------------------------------------------
     private void ring(Canvas canvas,CpScheme scheme,CpInput.Ring ring){
-        float cx=X(640),cy=Y(300);
+        // The ring opens at the middle of the game whatever the HUD's place (14.0.1: the HUD can be moved).
+        float cx=getWidth()/2f,cy=getHeight()*.42f;
         fill.setShader(new RadialGradient(cx,cy,180*s,new int[]{0xf0080a10,0xf0080a10,0xe60e111a,0xe60e111a,0x00080a10},
                 new float[]{0f,.35f,.36f,.70f,.71f},Shader.TileMode.CLAMP));
         fill.setStyle(Paint.Style.FILL);canvas.drawCircle(cx,cy,180*s,fill);fill.setShader(null);

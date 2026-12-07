@@ -2741,9 +2741,20 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
             return value if value is not None and value['utc_ms'] >= self.ready_floor_ms else None
         if self.active_map_id == 1:
             if self.immediate_event_contract() is None:
+                now_ms = int(time.time() * 1000)
+                # 14.0.1. Thor 0.13.100 (export 20261207-060612): Prima entered Atlas Park at
+                # 06:02:19; its zone server printed the resume line at once, and the session read
+                # the entity log instead, which the DbServer's log service wrote about a minute
+                # later (native_ready_to_observation_ms 67479). Until then the app had no hero in
+                # the world: no /bind_load, no mouse look, FPS buttons grey. Atlas Park's server
+                # under the game's own zone travel is an owned zone server like any other: read
+                # its console first, as stock_ready_now does for every other zone.
+                record = self.owned_console_ready(1, self.ready_floor_ms, now_ms)
+                if record is not None:
+                    return record
                 # Retained legacy MapServer (the CI donor): its first log match
                 # has no time; take the newest CLIENT_READY after this launch.
-                return legacy_ready(self.current_logs(), self.ready_floor_ms, int(time.time() * 1000))
+                return legacy_ready(self.current_logs(), self.ready_floor_ms, now_ms)
             value = super().native_ready_record()
             if value is not None and value.get('utc_ms', 0) >= self.ready_floor_ms:
                 return value
@@ -2794,19 +2805,27 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         counts['count'] += 1
         return counts['count'] <= READY_PEEK_LIMIT
 
+    def owned_console_ready(self, map_id, minimum_ms, now_ms):
+        """The resume line on the console of this session's own server for a zone, or None."""
+        owned = getattr(self, 'maps', {}).get(map_id)
+        if owned is None:
+            return None
+        try:
+            record = console_ready(owned['process'].output, map_id, minimum_ms, now_ms)
+        except (KeyError, AttributeError, TypeError, ValueError, base.DiagnosticError):
+            return None
+        if record is not None:
+            counts = self.__dict__.setdefault('zoning_report', {}).setdefault(
+                'ready_records', {'format': 1, 'from_console': 0, 'from_entity_log': 0})
+            counts['from_console'] += 1
+        return record
+
     def stock_ready_now(self, map_id, minimum_ms, now_ms, logs=None):
         """This character's resume on a zone: its server's console line when it prints one, else the entity log."""
-        record = None
-        owned = getattr(self, 'maps', {}).get(map_id)
-        if owned is not None:
-            try:
-                record = console_ready(owned['process'].output, map_id, minimum_ms, now_ms)
-            except (KeyError, AttributeError, TypeError, ValueError):
-                record = None
+        record = self.owned_console_ready(map_id, minimum_ms, now_ms)
         counts = self.__dict__.setdefault('zoning_report', {}).setdefault(
             'ready_records', {'format': 1, 'from_console': 0, 'from_entity_log': 0})
         if record is not None:
-            counts['from_console'] += 1
             return record
         record = stock_ready(self.current_logs() if logs is None else logs, map_id, minimum_ms, now_ms)
         if record is not None:

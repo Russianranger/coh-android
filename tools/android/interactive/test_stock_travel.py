@@ -675,6 +675,29 @@ class StockTravelTests(unittest.TestCase):
             self.assertEqual(value.stock_ready_now(5, 0, 1795496000000), {'utc_ms': 1, 'line_ordinal': 0})
             self.assertEqual(value.stock_ready_now(7, 0, 1795496000000), {'utc_ms': 1, 'line_ordinal': 0})
         self.assertEqual(value.zoning_report['ready_records'], {'format': 1, 'from_console': 1, 'from_entity_log': 2})
+        # 14.0.1 (Thor 0.13.100, Prima in Atlas Park: observed 67 s late): Atlas Park's own zone server
+        # is read the same way. Its console line wins; the entity log (about a minute behind on the
+        # device) is read only without one; a line older than this launch's floor is not this arrival.
+        atlas = line % (1795495999001, 1)
+        value.maps[1] = dict(owned(), launch_utc_ms=1795495000000)
+        value.maps[1]['process'].output = bytearray(b'Server ready.\r\n' + atlas)
+        value.active_map_id, value.ready_floor_ms = 1, 1795495999000
+        value.initial_zone_pending = Mock(return_value=False)
+        value.immediate_event_contract = Mock(return_value=None)
+        with patch.object(zoning.LocalCharacterZoningServer, 'monorail_enabled', return_value=False), \
+                patch.object(zoning, 'legacy_ready', return_value={'utc_ms': 2, 'line_ordinal': 0}) as slow, \
+                patch.object(zoning.time, 'time', return_value=1795496000.0):
+            found = value.native_ready_record()
+            self.assertEqual((found['log_route'], found['map_id'], found['utc_ms'], found['name']),
+                             ('owned_zone_server_console', 1, 1795495999001, zoning.character.CHARACTER))
+            slow.assert_not_called()
+            value.ready_floor_ms = 1795495999002
+            self.assertEqual(value.native_ready_record(), {'utc_ms': 2, 'line_ordinal': 0})
+            value.ready_floor_ms = 0
+            del value.maps[1]
+            self.assertEqual(value.native_ready_record(), {'utc_ms': 2, 'line_ordinal': 0})
+            self.assertEqual(slow.call_count, 2)
+        self.assertEqual(value.zoning_report['ready_records']['from_console'], 2)
         # The binding that lets a reopened character save accepts either route and nothing else.
         binding = (ROOT / 'android/guest/local_character_server.py').read_text()
         self.assertIn("and ready.get('log_route') in ('embedded_dbserver_logserver', 'owned_zone_server_console')", binding)

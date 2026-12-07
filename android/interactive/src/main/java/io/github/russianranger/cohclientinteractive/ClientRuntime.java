@@ -330,6 +330,30 @@ public final class ClientRuntime {
         for(Object[] option:options)if(!option[1].equals(option[2]))off.append(off.length()==0?"":",").append(option[0]);
         return off.toString();
     }
+    /** 14.0.1: the game's screen size for the next launch, "WIDTHxHEIGHT" (one of ClientInput.SCREENS). */
+    public static String clientScreen(Context context) {
+        return ClientInput.screen(context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
+                .getString("client-screen", null));
+    }
+    public static synchronized void setClientScreen(Context context, String size) {
+        if(operationInProgress())return;
+        context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
+                .edit().putString("client-screen", ClientInput.screen(size)).apply();
+    }
+    /**
+     * 14.0.1: what the game does for the controller layer when a hero enters the world: "0" loads
+     * the binds; a speed (60-360) also starts the mouse look. CpController keeps this in step with
+     * the saved scheme (its "starts in mouse look" setting and speed); the scheme's defaults before that.
+     */
+    public static String consolePortEntryLook(Context context) {
+        int speed = context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
+                .getInt("consoleport-entry-look", 180);
+        return speed >= 60 && speed <= 360 ? Integer.toString(speed) : "0";
+    }
+    public static void setConsolePortEntryLook(Context context, int speed) {
+        context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
+                .edit().putInt("consoleport-entry-look", speed >= 60 && speed <= 360 ? speed : 0).apply();
+    }
     /** ConsolePort controller layer (integrations/consoleport): the app's mode, and COH_CONSOLEPORT for the guest. */
     public static boolean consolePortEnabled(Context context) {
         return context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
@@ -1503,6 +1527,11 @@ public final class ClientRuntime {
                     "COH_QUICK_LOGIN="+(quickLoginRequested?"1":"0"),
                     // ConsolePort controller layer: the game writes its tray and dialog state for the button HUD (client patch 0140).
                     "COH_CONSOLEPORT="+(consolePortEnabled(context)?"1":"0"),
+                    // 14.0.1, client patch 0144: the game loads the controller binds itself when a hero enters the world
+                    // and starts the mouse look there (0: binds only; else the scheme's speed).
+                    "COH_CONSOLEPORT_LOOK="+consolePortEntryLook(context),
+                    // 14.0.1: the game's screen size (the X display and the game start at it).
+                    "COH_CLIENT_SCREEN="+clientScreen(context),
                     "COH_EXTERNAL_MAPS="+(stockTravelRequested?"1":"0"), "COH_STOCK_TRAVEL="+(stockTravelRequested?"1":"0"),
                     "/usr/bin/python3", "/opt/coh/" + (reopen ? "character_reopen_diagnostic.py" : "character_creation_diagnostic.py"), "--state", "/state", "--assets", "/opt/coh",
                     "--pg-bin", "/opt/coh/pgsql/bin", "--wine", "/opt/wine/bin/wine", "--wineserver", "/opt/wine/bin/wineserver",
@@ -2849,7 +2878,7 @@ public final class ClientRuntime {
                         if ("map_server_ready_observed".equals(event.optString("type"))) observeMapServerReady(event);
                         if ("client_display_ready".equals(event.optString("type"))
                                 && session.equals(event.optString("session_id"))
-                                && event.optInt("width", -1) == 800 && event.optInt("height", -1) == 600
+                                && ClientInput.frameSize(event.optInt("width", -1), event.optInt("height", -1))
                                 && event.optInt("startup_timeout_seconds", -1) == 900
                                 && launcherBudgetStartedUptime < 0 && !cancelled && !finished)
                             launcherBudgetStartedUptime = SystemClock.uptimeMillis();
@@ -3305,8 +3334,9 @@ public final class ClientRuntime {
         Set<String> actualCaptures = new HashSet<>();
         for (int i=0;i<screenshots.length();i++) {
             JSONObject capture = screenshots.getJSONObject(i);
-            if (!session.equals(capture.optString("session_id")) || capture.optInt("width") != 800
-                    || capture.optInt("height") != 600 || !capture.optString("sha256").matches("[0-9a-f]{64}")) return false;
+            // 14.0.1: the guest keeps the top-left 800x600 of the game's screen (all of a smaller one).
+            if (!session.equals(capture.optString("session_id")) || capture.optInt("width") < 320 || capture.optInt("width") > 800
+                    || capture.optInt("height") < 200 || capture.optInt("height") > 600 || !capture.optString("sha256").matches("[0-9a-f]{64}")) return false;
             if (capture.optInt("distinct_colors_capped") >= 8) actualCaptures.add(capture.optString("path"));
         }
         return actualCaptures.contains("client-startup.ppm") && actualCaptures.contains("client-observed.ppm");

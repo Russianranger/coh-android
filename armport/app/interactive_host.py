@@ -1339,6 +1339,13 @@ def require_controller_probe(report, observer):
     look-on chord, look 0 after the look-off chord, and look 0 again after a second look that was
     left without a pointer event; the client counted a turn to the right for the first (the
     pointer was held at the full reach) and ended the second by itself ("silent").
+
+    14.0.1 (patch 0144, COH_CONSOLEPORT_LOOK): the game loaded the bind file itself when the hero
+    entered the world (nothing was typed: the five chords and the look chords answer only then),
+    named that hero in the state's "binds" line and the hero's side in its "side" line, and
+    started one stick look by itself. That look comes first in the client's list: the script
+    either found it on, kept it alive with the app's beat, turned and ended it with the look-off
+    chord ("command", with a turn), or found it over, ended by the game ("silent").
     """
     if not reopen.probe_requested(reopen.CONTROLLER_PROBE_ENV):
         return
@@ -1352,6 +1359,9 @@ def require_controller_probe(report, observer):
     looks = {name: (script.get(name) or {}).get('look') for name in ('look_on', 'look_off', 'look_silent')}
     print('CONTROLLER_LOOK_V1 ' + json.dumps({'state_look': looks, 'waits': script.get('waits'), 'script': script.get('looks'),
                                               'client': client.get('looks')}, sort_keys=True)[:2400], flush=True)
+    entry = script.get('entry') if isinstance(script.get('entry'), dict) else {}
+    print('CONTROLLER_ENTRY_V1 ' + json.dumps({'script': entry, 'guest_entry_look': record.get('entry_look'),
+          'client': {key: client.get(key) for key in ('entry_on', 'entry_binds', 'entry_looks')}}, sort_keys=True)[:1200], flush=True)
     picture = script.get('picture') if isinstance(script.get('picture'), dict) else {}
     encoded = picture.get('base64') if type(picture.get('base64')) is str else ''
     parts = [encoded[at:at + 4000] for at in range(0, len(encoded), 4000)]
@@ -1373,9 +1383,28 @@ def require_controller_probe(report, observer):
                 'icons', 'powers', 'insps', 'pictures')}, 'client': {key: client.get(key) for key in ('icons_written', 'icons_refused')}})[:300])
     require(picture.get('key') == pictures.get('first') and encoded, 'No picture of the first slot was read')
     turned = client.get('looks') if isinstance(client.get('looks'), list) else []
-    require(looks == {'look_on': '1', 'look_off': '0', 'look_silent': '0'} and client.get('look_on') == 2
-            and client.get('look_off') == 2 and len(turned) == 2,
+    # 14.0.1: the game's own work at the hero's entry.
+    entered = entry.get('state') if isinstance(entry.get('state'), dict) else {}
+    require(record.get('entry_look') == reopen.LOOK_SPEED and client.get('entry_on') == 1 and client.get('entry_binds') == 1
+            and client.get('entry_looks') == 1,
+            'The game did not load the binds and start the look when the hero entered: ' + json.dumps(
+                {'guest': record.get('entry_look'), 'client': {key: client.get(key) for key in ('entry_on', 'entry_binds', 'entry_looks')}})[:300])
+    require(entered.get('game') == [1, 1] and entered.get('binds') == 1 and entered.get('side') == '0'
+            and state.get('binds') == 1 and state.get('side') == '0',
+            'The state file does not name the hero whose binds were loaded, or its side: ' + json.dumps({'entry': entered, 'state': {
+                key: state.get(key) for key in ('game', 'binds', 'side')}})[:300])
+    require(looks == {'look_on': '1', 'look_off': '0', 'look_silent': '0'} and client.get('look_on') == 3
+            and client.get('look_off') == 3 and len(turned) == 3,
             'The stick look did not follow its chords: ' + json.dumps({'state_look': looks, 'client': client})[:300])
+    first, turned = turned[0], turned[1:]
+    if entry.get('taken_over') is True:
+        require(first.get('why') == 'command' and type(first.get('yaw_degrees')) is int and first['yaw_degrees'] >= 10
+                and first.get('pitch_degrees') == 0 and entry.get('look_after_off') == '0',
+                'The look the game started at entry was held by the beat but did not turn, or did not end by its chord: '
+                + json.dumps({'client': first, 'script': entry})[:300])
+    else:
+        require(first.get('why') == 'silent' and first.get('yaw_degrees') == 0,
+                'The look the game started at entry, which nothing held, did not end by itself: ' + json.dumps({'client': first, 'script': entry})[:300])
     # The pointer was held at the full reach for four seconds: 720 degrees at any frame rate above ten a second,
     # 18 degrees for every frame below that. One frame is the least that shows the path.
     require(turned[0].get('why') == 'command' and type(turned[0].get('yaw_degrees')) is int and turned[0]['yaw_degrees'] >= 10
@@ -2277,6 +2306,8 @@ def main():
         if reopen.probe_requested(reopen.CONTROLLER_PROBE_ENV):
             # As the app's "ConsolePort-style controller" option: the client writes its state file.
             command.insert(command.index('/usr/bin/python3'), 'COH_CONSOLEPORT=1')
+            # 14.0.1 (patch 0144): as the app with its default scheme: binds and the stick look at the hero's entry.
+            command.insert(command.index('/usr/bin/python3'), 'COH_CONSOLEPORT_LOOK=%d' % reopen.LOOK_SPEED)
         if shared_server_requested():
             command.insert(command.index('/usr/bin/python3'), 'COH_SHARED_SERVER_DATA=1')
         if serverdata_probe_requested():

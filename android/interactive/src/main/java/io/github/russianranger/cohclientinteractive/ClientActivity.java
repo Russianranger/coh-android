@@ -45,7 +45,7 @@ public final class ClientActivity extends Activity {
     private TextView recommendedStatus,optionsNotice;
     private CheckBox quickLogin,supergroupBases;private TextView loginStatus;private EditText loginNameField,loginPasswordField;
     private CheckBox performanceGraphics,prootFastMode,prestartNextZone,trustedBins,gameplay60,idleResidentMaps,sharedServerData,clientSkipServerFolders,clientFolderIndex,clientAudio,sharedHeap,stockTravel,earlyZone,spareZone,glDirect,prootIoctlFilter,prootSocketFilter,prootCasefold,serverQuickStart,wineserverPathCache,physxCache,serverX87,deferZoneLoads,clientGroupBins,keepPreviousZone,missionMaps,unlockAll,primalist;
-    private Spinner gpuProfile,clientArchitecture;
+    private Spinner gpuProfile,clientArchitecture,clientScreen;
     private CursorOverlay cursor;
     private final Handler inputHandler=new Handler(Looper.getMainLooper());
     private final ClientInput.KeyOwners heldKeys=new ClientInput.KeyOwners();
@@ -387,6 +387,27 @@ public final class ClientActivity extends Activity {
         controls.addView(clientGroupBins);
         recommendedChanged();
         category(controls,"Client and renderer","Change these only after finishing a run.");
+        // 14.0.1 (owner, 2026-12-07: "enable the ability to change the resolution - I would like a bigger screen").
+        controls.addView(text("Game screen size for next launch",12,true));
+        clientScreen=new Spinner(this);
+        final String[] screenLabels=new String[ClientInput.SCREENS.length];
+        int screenChosen=0;String screenNow=ClientRuntime.clientScreen(this);
+        for(int i=0;i<screenLabels.length;i++){
+            int[] size=ClientInput.SCREENS[i];String value=size[0]+"x"+size[1];
+            screenLabels[i]=size[0]+" × "+size[1]+(i==0?" (as before)":size[0]*3==size[1]*4?"":" (wide)");
+            if(value.equals(screenNow))screenChosen=i;
+        }
+        clientScreen.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,screenLabels));
+        clientScreen.setSelection(screenChosen);
+        clientScreen.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+            @Override public void onItemSelected(AdapterView<?> parent,View view,int position,long id){
+                if(clientScreen.isEnabled()&&position>=0&&position<ClientInput.SCREENS.length)
+                    ClientRuntime.setClientScreen(ClientActivity.this,ClientInput.SCREENS[position][0]+"x"+ClientInput.SCREENS[position][1]);
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent){}
+        });
+        controls.addView(clientScreen);
+        controls.addView(text("A larger screen gives the game's windows and the controller HUD more room: everything in the game is drawn smaller, and the wide sizes fill the Thor's screen. Larger sizes cost frame rate. The game starts at this size at every Play; a size chosen in the game's own options lasts until the game closes.",12,false));
         controls.addView(text("Client for next launch",12,true));
         clientArchitecture=new Spinner(this);
         clientArchitecture.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
@@ -439,13 +460,19 @@ public final class ClientActivity extends Activity {
         consolePortBox.setOnCheckedChangeListener((button,checked)->{if(consolePort!=null)consolePort.setEnabled(checked);});
         controls.addView(consolePortBox);
         controls.addView(button("ConsolePort bindings",()->{if(consolePort!=null)consolePort.showDialog();}));
+        // 14.0.1: tap a block for its menu, drag blocks onto each other, drag the HUD to another place, size, opacity, colours.
+        controls.addView(button("Arrange the controller HUD (on the game)",()->{
+            if(consolePort==null)return;
+            if(!consolePort.enabled()){Toast.makeText(this,"Tick \"ConsolePort-style controller\" first.",Toast.LENGTH_SHORT).show();return;}
+            setMenuOpen(false);consolePort.showEditor();
+        }));
         controls.addView(text("ConsolePort: hold LT, RT or both for the first, second and third power trays; the D-pad opens rings for travel, inspirations, pets and windows; Start opens this menu. The keyboard is the top of the Windows ring (hold D-pad down, push the right stick up, let go). On the login screen, the character list and the other full-screen menus A clicks, B goes back, X is Enter and Y opens the text dialog. The binds load into the game each time a hero enters the world (about three seconds of typing). Tick the option before Play: the game then tells the app where the hero is, and the HUD shows recharge and toggles.",12,false));
         controls.addView(text("Default controller: Left stick: WASD · X: jump · Right stick: cursor · A: click/talk · B: Esc · Shoulders: right click / turn view · D-pad: arrows · L3: text · Start: Enter. Triggers are unbound. The COH power trays preset adds hold LT for 1–0 and Select for this menu; Back or the gear also opens it.",12,false));
         controls.addView(button("Move options button",this::controlsPositionDialog));
         controls.addView(button("Reset options button position",()->{controlsX=1f;controlsY=0f;positionControls();saveControlsPosition();}));
         controls.addView(text("Reports and storage",15,true));
         recoverReports=button("Recover interrupted reports",()->{if(service!=null)startForegroundService(new Intent(this,ClientService.class).setAction(ClientService.RECOVER_REPORTS));});controls.addView(recoverReports);
-        storage=button("Storage and cleanup",this::showStorage);controls.addView(storage);
+        storage=button("Storage: see and remove old data",this::showStorage);controls.addView(storage);
         // 0.13.86 (owner, 2026-11-25): what a session checks is recorded in its report, not shown in the menu.
         // This box brings the check wording, the counters, the log and the test buttons back for a test sheet.
         testDetails=new CheckBox(this);testDetails.setText("Show test details and tools");
@@ -773,7 +800,7 @@ public final class ClientActivity extends Activity {
         state=next;refreshTestControls();showStatus(next);setTextIfChanged(logs,next.log);updateCounter();
         recoverReports.setEnabled(!next.busy&&!next.storageBusy&&!next.reportExporting&&!ClientRuntime.operationInProgress());
         boolean diagnostics=diagnosticControlsReady(next,service!=null,exporting,ClientRuntime.operationInProgress());
-        boolean idle=diagnostics&&!next.blocked;setup.setEnabled(idle);importAssets.setEnabled(idle);refreshProfileControls(next);refreshHeroSlotControl(next);performanceGraphics.setEnabled(idle);prootFastMode.setEnabled(idle);prestartNextZone.setEnabled(idle);trustedBins.setEnabled(idle);gameplay60.setEnabled(idle);idleResidentMaps.setEnabled(idle);sharedServerData.setEnabled(idle);clientSkipServerFolders.setEnabled(idle);clientFolderIndex.setEnabled(idle);clientAudio.setEnabled(idle);sharedHeap.setEnabled(idle);stockTravel.setEnabled(idle);earlyZone.setEnabled(idle);spareZone.setEnabled(idle);glDirect.setEnabled(idle);gpuProfile.setEnabled(idle);clientArchitecture.setEnabled(idle);storage.setEnabled(diagnostics);refreshAbortControl(next);export.setEnabled(diagnostics);
+        boolean idle=diagnostics&&!next.blocked;setup.setEnabled(idle);importAssets.setEnabled(idle);refreshProfileControls(next);refreshHeroSlotControl(next);performanceGraphics.setEnabled(idle);if(clientScreen!=null)clientScreen.setEnabled(idle);prootFastMode.setEnabled(idle);prestartNextZone.setEnabled(idle);trustedBins.setEnabled(idle);gameplay60.setEnabled(idle);idleResidentMaps.setEnabled(idle);sharedServerData.setEnabled(idle);clientSkipServerFolders.setEnabled(idle);clientFolderIndex.setEnabled(idle);clientAudio.setEnabled(idle);sharedHeap.setEnabled(idle);stockTravel.setEnabled(idle);earlyZone.setEnabled(idle);spareZone.setEnabled(idle);glDirect.setEnabled(idle);gpuProfile.setEnabled(idle);clientArchitecture.setEnabled(idle);storage.setEnabled(diagnostics);refreshAbortControl(next);export.setEnabled(diagnostics);
         if(storageDialogRequested&&diagnostics){storageDialogRequested=false;showStorage();}
         if(!next.session.isEmpty()&&!next.session.equals(shownSession)){releaseControls();shownSession=next.session;movementSuppressed=false;deadlineMovementSuppressed=false;display.setSession(shownSession);}
         boolean enabled=next.busy&&next.inputReady&&!next.finishing&&!next.blocked;
@@ -1026,6 +1053,8 @@ public final class ClientActivity extends Activity {
         // Mouse look (0.13.100): the game view holds the pointer at the middle, hidden, and offsets it by the right stick.
         @Override public void lookParked(boolean parked){display.setLookParked(parked);}
         @Override public void lookAim(float x,float y,int beat){display.lookAim(x,y,beat);}
+        // 14.0.1: the next launch's game loads the binds, and starts the mouse look at this speed, when a hero enters the world.
+        @Override public void entryLook(int speed){ClientRuntime.setConsolePortEntryLook(ClientActivity.this,speed);}
     };}
     private void showLayer(int index,String name){
         if(layerBanner==null||controller==null||controller.layerCount()<2)return;
@@ -1185,42 +1214,68 @@ public final class ClientActivity extends Activity {
         if(bytes<1024)return bytes+" B";double value=bytes;String[] units={"B","KiB","MiB","GiB","TiB"};int unit=0;
         while(value>=1024&&unit<units.length-1){value/=1024;unit++;}return String.format(Locale.ROOT,"%.2f %s",value,units[unit]);
     }
+    /**
+     * 14.0.1 (owner, 2026-12-07: "select multiple blocks after a singular scan and remove the old data").
+     * One scan lists what can go, each item with what it frees and a tick box; "Remove ticked" deletes those
+     * items whole and comes back to the same list without them. Nothing is scanned again unless asked.
+     * StorageSweep says exactly what may be offered; the saved game, the current runtime, the imported
+     * game data and the packs never are.
+     */
     private void showStorage(){
         if(!diagnosticControlsReady(state,service!=null,exporting,ClientRuntime.operationInProgress()))return;
         if(storageDialog!=null)storageDialog.dismiss();
-        final StorageAudit.Plan plan=state.storagePlan;
+        final StorageSweep.Plan plan=service.sweepPlan();
         LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(dp(16),dp(8),dp(16),dp(8));
-        TextView message=new TextView(this);message.setText(state.storageStatus+"\nThese totals cover private app files; Android also counts the installed APK and its cache. Allocated size counts storage blocks once; apparent size can include shared files. Character data, current runtime, imported assets and startup caches are protected.");body.addView(message);
-        if(state.blocked){TextView blockedNote=new TextView(this);blockedNote.setText("Read-only scan and report export remain available. File deletion stays disabled until owned-process cleanup is verified.");body.addView(blockedNote);}
+        TextView message=new TextView(this);
+        message.setText(plan==null?state.storageStatus+"\n\nScan once to see what the app keeps and what can be removed. A scan removes nothing and takes about a minute."
+                :state.storageStatus);
+        body.addView(message);
+        if(state.blocked){TextView blockedNote=new TextView(this);blockedNote.setText("Storage work is off until the last session's cleanup has been checked (export the report, then force-stop and reopen the app).");body.addView(blockedNote);}
         final Map<String,CheckBox> choices=new LinkedHashMap<>();
+        final Button remove=new Button(this);remove.setAllCaps(false);
+        final Runnable count=()->{
+            long bytes=0;int ticked=0;
+            if(plan!=null)for(StorageSweep.Item item:plan.items){CheckBox box=choices.get(item.id);if(box!=null&&box.isChecked()){bytes+=item.bytes;ticked++;}}
+            remove.setText(ticked==0?"Remove ticked":"Remove ticked ("+ticked+", about "+StorageSweep.size(bytes)+")");
+            remove.setEnabled(ticked>0&&!state.blocked);
+        };
         if(plan!=null){
-            TextView totals=new TextView(this);totals.setText("\nTotal allocated: "+storageBytes(plan.allocatedBytes)+"\nTotal apparent: "+storageBytes(plan.apparentBytes)+"\nEstimated removable: "+storageBytes(plan.reclaimableBytes)+"\nEntries inspected: "+plan.entryCount);body.addView(totals);
-            if(!plan.errors.isEmpty()){TextView errors=new TextView(this);StringBuilder text=new StringBuilder("\nScan notes:");for(int i=0;i<Math.min(3,plan.errors.size());i++)text.append("\n").append(plan.errors.get(i));errors.setText(text.toString());body.addView(errors);}
-            for(StorageAudit.Category category:plan.categories){
-                String description=category.label+"\nAllocated: "+storageBytes(category.allocatedBytes)+" · Apparent: "+storageBytes(category.apparentBytes)+"\nRemovable: "+storageBytes(category.reclaimableBytes);
-                if(plan.cleanupAllowed&&category.candidateCount>0&&Arrays.asList("old_runtime","downloads","old_reports").contains(category.id)){
-                    CheckBox choice=new CheckBox(this);choice.setText(description);choice.setChecked(false);choices.put(category.id,choice);body.addView(choice);
-                }else{TextView line=new TextView(this);line.setText(description+" · protected");line.setPadding(0,dp(8),0,dp(8));body.addView(line);}
+            List<String> failures=service.sweepFailures();
+            if(!failures.isEmpty()){
+                StringBuilder text=new StringBuilder("\nCould not be removed:");
+                for(int i=0;i<Math.min(6,failures.size());i++)text.append("\n· ").append(failures.get(i));
+                TextView failed=new TextView(this);failed.setText(text.toString());body.addView(failed);
             }
+            if(!plan.items.isEmpty()){TextView head=new TextView(this);head.setText("\nCan be removed");head.setTypeface(null,android.graphics.Typeface.BOLD);body.addView(head);}
+            for(final StorageSweep.Item item:plan.items){
+                CheckBox choice=new CheckBox(this);
+                choice.setText(item.title+" · "+(item.bytes>0?StorageSweep.size(item.bytes):"size not measured")+"\n"+item.detail);
+                choice.setChecked(item.suggested&&!state.blocked);choice.setOnCheckedChangeListener((box,on)->count.run());
+                choices.put(item.id,choice);body.addView(choice);
+            }
+            StringBuilder kept=new StringBuilder("\nWhat is there now\n");
+            for(Map.Entry<String,Long> area:plan.kept.entrySet())kept.append(area.getKey()).append(": ").append(StorageSweep.size(area.getValue())).append("\n");
+            kept.append("Never removed: your heroes, the current runtime, the imported game data, the asset and navigation packs. Android also counts the installed app itself.");
+            if(!plan.notes.isEmpty()){kept.append("\n\nNotes:");for(String note:plan.notes)kept.append("\n· ").append(note);}
+            TextView keptView=new TextView(this);keptView.setText(kept.toString());body.addView(keptView);
         }
-        Button scan=new Button(this);scan.setText("Scan storage");scan.setOnClickListener(v->{storageDialog.dismiss();storageDialogRequested=true;request(ClientService.STORAGE_SCAN);});body.addView(scan);
-        Button clean=new Button(this);clean.setText("Review selected cleanup");clean.setEnabled(!state.blocked&&plan!=null&&plan.cleanupAllowed&&!choices.isEmpty());clean.setOnClickListener(v->{
-            Set<String> selected=new LinkedHashSet<>();for(Map.Entry<String,CheckBox> choice:choices.entrySet())if(choice.getValue().isChecked())selected.add(choice.getKey());
-            if(selected.isEmpty()){Toast.makeText(this,"Select a disposable category first.",Toast.LENGTH_LONG).show();return;}
-            StringBuilder review=new StringBuilder("Remove these disposable files from the reviewed scan?\n");long reclaimable=0;
-            for(StorageAudit.Category category:plan.categories)if(selected.contains(category.id)){review.append("\n").append(category.label).append(": ").append(category.candidateCount).append(" candidates · ").append(storageBytes(category.reclaimableBytes));reclaimable+=category.reclaimableBytes;}
-            int shown=0,total=0;for(StorageAudit.Candidate candidate:plan.candidates)if(selected.contains(candidate.categoryId)){total++;if(shown++<12)review.append("\n").append(candidate.path);}
-            if(total>12)review.append("\n").append(total-12).append(" more candidates are listed in the storage report.");
-            review.append("\n\nEstimated space recoverable: ").append(storageBytes(reclaimable)).append(". Current runtime, character database, imported assets and startup caches remain protected. Old support reports selected here will be removed.");
-            new AlertDialog.Builder(this).setTitle("Confirm selected cleanup").setMessage(review.toString()).setNegativeButton("Cancel",null).setPositiveButton("Clean selected",(dialog,which)->{
+        count.run();
+        remove.setOnClickListener(v->{
+            final List<String> ticked=new ArrayList<>();StringBuilder review=new StringBuilder();long bytes=0;
+            for(StorageSweep.Item item:plan.items){CheckBox box=choices.get(item.id);if(box!=null&&box.isChecked()){ticked.add(item.id);bytes+=item.bytes;review.append("· ").append(item.title).append(" · ").append(StorageSweep.size(item.bytes)).append("\n");}}
+            if(ticked.isEmpty())return;
+            review.append("\nAbout ").append(StorageSweep.size(bytes)).append(" in all. This cannot be undone. What is removed is made again when it is needed; the next launch can take longer once.");
+            new AlertDialog.Builder(this).setTitle("Remove these?").setMessage(review.toString()).setNegativeButton("Cancel",null).setPositiveButton("Remove",(dialog,which)->{
                 if(state==null||state.busy||state.storageBusy||state.reportExporting||state.blocked||exporting||ClientRuntime.operationInProgress())return;
                 storageDialog.dismiss();storageDialogRequested=true;
-                Intent intent=new Intent(this,ClientService.class).setAction(ClientService.STORAGE_CLEAN).putExtra("storage_snapshot",plan.snapshotId).putExtra("storage_categories",selected.toArray(new String[0]));
-                try{startForegroundService(intent);}catch(RuntimeException e){storageDialogRequested=false;Toast.makeText(this,"Could not start cleanup. Scan again and retry.",Toast.LENGTH_LONG).show();}
+                Intent intent=new Intent(this,ClientService.class).setAction(ClientService.STORAGE_SWEEP_REMOVE).putExtra("sweep_plan",plan.id).putExtra("sweep_items",ticked.toArray(new String[0]));
+                try{startForegroundService(intent);}catch(RuntimeException e){storageDialogRequested=false;Toast.makeText(this,"Could not start the removal. Scan again and retry.",Toast.LENGTH_LONG).show();}
             }).show();
-        });body.addView(clean);
-        Button exportStorage=new Button(this);exportStorage.setText("Export storage report");exportStorage.setEnabled(state.storageReport!=null);exportStorage.setOnClickListener(v->{storageDialog.dismiss();chooseStorageExport();});body.addView(exportStorage);
-        ScrollView scroll=new ScrollView(this);scroll.addView(body);storageDialog=new AlertDialog.Builder(this).setTitle("Storage and cleanup").setView(scroll).setNegativeButton("Close",null).create();storageDialog.show();
+        });
+        if(plan!=null&&!plan.items.isEmpty())body.addView(remove);
+        Button scan=new Button(this);scan.setAllCaps(false);scan.setText(plan==null?"Scan storage":"Scan again");scan.setOnClickListener(v->{storageDialog.dismiss();storageDialogRequested=true;request(ClientService.STORAGE_SWEEP);});body.addView(scan);
+        Button exportStorage=new Button(this);exportStorage.setAllCaps(false);exportStorage.setText("Export storage report");exportStorage.setEnabled(state.storageReport!=null);exportStorage.setOnClickListener(v->{storageDialog.dismiss();chooseStorageExport();});body.addView(exportStorage);
+        ScrollView scroll=new ScrollView(this);scroll.addView(body);storageDialog=new AlertDialog.Builder(this).setTitle("Storage").setView(scroll).setNegativeButton("Close",null).create();storageDialog.show();
     }
     private void chooseExport(){
         if(!diagnosticControlsReady(state,service!=null,exporting,ClientRuntime.operationInProgress()))return;

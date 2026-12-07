@@ -384,9 +384,14 @@ class CharacterReopenHostTests(unittest.TestCase):
             root = Path(temporary)
             script, frame, proof = self.probe_script(root)
             names = [action[2] for action in script.ACTIONS]
-            # After the help windows, before anything else: /bind_load, five chords, the state file.
+            # 14.0.1 (patch 0144): the game loads the bind file itself when the hero enters, and starts the stick
+            # look. The first thing after the connection, before anything needs the cursor, looks at that; and
+            # nothing types "/bind_load" any more: the five chords answer only if the game loaded the file.
+            self.assertEqual(names[names.index('wait_reopened_atlas_connection') + 1:names.index('check_atlas_help_1')],
+                             ['entry_look_taken_over_or_over', 'clear_cursor_before_atlas_help'])
+            self.assertNotIn('type_bind_load', names)
             self.assertEqual(names[names.index('verify_atlas_help_dismissed') + 1:names.index('open_quit_chat')],
-                ['open_bind_load_chat', 'type_bind_load', 'submit_bind_load', 'wait_binds_loaded',
+                ['settle_before_chords',
                  'chord_ctrl_f3', 'settle_chord_ctrl_f3', 'chord_shift_f12', 'settle_chord_shift_f12', 'chord_ctrl_0',
                  'settle_chord_ctrl_0', 'chord_ctrl_y', 'settle_chord_ctrl_y', 'chord_shift_z', 'settle_chord_shift_z',
                  # 0.13.100: the pictures, then the stick's mouse look: on, turn, off; on again and silence.
@@ -411,7 +416,7 @@ class CharacterReopenHostTests(unittest.TestCase):
                 sequence[0] += 1; clock[0] += step
                 script.on_frame(connection, frame, proof, sequence[0], [{}, {}, {}], clock[0])
             state = root / 'socket/consoleport-hud.txt'
-            state.write_bytes(b'COHHUD 1\nseq 9\ngame 1 1\nui 0\nlook 0\ntray 0 1\ntray 1 2\ntray 2 3\n'
+            state.write_bytes(b'COHHUD 1\nseq 9\ngame 1 1\nui 0\nlook 0\nbinds 1\nside 0\ntray 0 1\ntray 1 2\ntray 2 3\n'
                               b'slot 0 1 1000 0 Brawl\nicon 0 1 brawl\nslot 0 2 640 1 Fire Blast\nicon 0 2 fire_blast\n'
                               b'power sprint Sprint\ninsp heal_1 Respite\npower gone Rest\nend\n')
             # Three whole pictures as the client writes them (patch 0142), one cut short; "gone" has no file.
@@ -463,6 +468,11 @@ class CharacterReopenHostTests(unittest.TestCase):
                 self.assertIsNone(reopen.read_controller_picture(root / 'socket', bad), bad)
             for name in ('look_on', 'look_off', 'look_silent'):
                 self.assertEqual(script.result['controller_probe'][name]['look'], '0')
+            # 14.0.1: at the hero's entry this state said the look was over: recorded, nothing pressed, no wait.
+            entry = script.result['controller_probe']['entry']
+            self.assertEqual((entry['action'], entry['taken_over'], entry['waited_seconds']), ('entry_look_taken_over_or_over', False, 0.0))
+            self.assertEqual(entry['state'], {'game': [1, 1], 'look': '0', 'binds': 1, 'side': '0', 'ui': '0', 'seq': 9})
+            self.assertEqual((read['binds'], read['side']), (1, '0'))
             # The look is one action on its own clock. The state file here never says "look 1": the waits for it
             # run out their bound (twenty seconds, a beat every tenth of one) and say what they saw.
             self.assertEqual([(row['action'], row['expected'], row['seen'], row['seconds'], row['pointer_events'], row['offset'])
@@ -508,6 +518,55 @@ class CharacterReopenHostTests(unittest.TestCase):
                 state.write_bytes(broken)
                 with self.assertRaises(ValueError):
                     reopen.read_controller_state(state)
+
+    def test_a_look_the_game_started_at_the_heros_entry_is_held_turned_and_ended_as_the_app_does(self):
+        # 14.0.1 (client patch 0144). The state says the look is on when the hero is connected: the script
+        # keeps it alive with the app's beat at the middle, turns right, and ends it with the look-off chord,
+        # a bind of the file the game loaded by itself. Nothing was typed before.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            script, frame, proof = self.probe_script(root)
+            names = [action[2] for action in script.ACTIONS]
+            (root / 'socket/consoleport-hud.txt').write_bytes(b'COHHUD 1\nseq 3\ngame 1 1\nui 0\nlook 1\nbinds 1\nside 0\nend\n')
+            connection = Connection(); clock = [0.0]; sequence = [0]
+            def tick(step=2):
+                sequence[0] += 1; clock[0] += step
+                script.on_frame(connection, frame, proof, sequence[0], [{}, {}, {}], clock[0])
+            with mock.patch.object(host.time, 'monotonic', side_effect=lambda: clock[0]), \
+                    mock.patch.object(host.time, 'time', side_effect=lambda: 1000000 + clock[0]), \
+                    mock.patch.object(host.time, 'sleep', side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)), \
+                    mock.patch.object(reopen.time, 'monotonic', side_effect=lambda: clock[0]), \
+                    mock.patch.object(reopen.time, 'sleep', side_effect=lambda seconds: clock.__setitem__(0, round(clock[0] + seconds, 3))), \
+                    mock.patch.object(host, 'save_png', side_effect=save), \
+                    mock.patch.object(character, 'read_rendered_account', return_value=(True, 'whole-account-ocr')), \
+                    mock.patch.object(character, 'read_button', side_effect=lambda _f, _e, label, *_args:
+                        (((200, 72, 95), 'actual-thorhero-ocr') if label == 'THORHERO' else (None, 'no-help-dialog'))):
+                before, after = names.index('entry_look_taken_over_or_over'), names.index('clear_cursor_before_atlas_help')
+                for _ in range(200):
+                    if script.action == before:
+                        connection.sent.clear()
+                    tick()
+                    if script.action == after: break
+                self.assertEqual(script.action, after)
+            entry = script.result['controller_probe']['entry']
+            self.assertEqual((entry['taken_over'], entry['look_while_held'], entry['state']['look'], entry['state']['binds']), (True, '1', '1', 1))
+            self.assertEqual([(row['action'], row['expected'], row['seen'], row['seconds'], row['pointer_events'], row['offset'])
+                              for row in script.result['controller_probe']['waits']],
+                             [('entry_look_beat_at_the_middle', None, '1', 2.0, 20, 0), ('entry_look_turn_right', None, '1', 2.0, 20, 240),
+                              ('entry_look_reported_off', '0', '1', 20.0, 200, 0)])       # this file never says the look ended
+            trail = []
+            for item in connection.sent:
+                if item[0] == 4:
+                    trail.append(('K',) + struct.unpack('!BBHI', item)[1::2])
+                elif item[0] == 5:
+                    trail.append(('P',) + struct.unpack('!BBHH', item)[2:])
+            off = [('K', 1, 0xffe3), ('K', 1, 0xffc9), ('K', 0, 0xffc9), ('K', 0, 0xffe3)]
+            at = next(i for i in range(len(trail)) if trail[i:i + 4] == off)
+            self.assertEqual(at, 41)
+            self.assertTrue(all(event[0] == 'P' and event[1] in (400, 401) and event[2] in (300, 301) for event in trail[:20] + trail[40:41]))
+            self.assertTrue(all(event[0] == 'P' and event[1] in (640, 641) and event[2] in (300, 301) for event in trail[20:40]))
+            self.assertEqual(len(trail), 41 + 4 + 200)
+            self.assertFalse(any(event[0] == 'K' for event in trail[:41] + trail[45:]))
 
     def test_the_return_probe_quits_to_the_list_asks_for_the_other_hero_and_waits_for_the_hero(self):
         for other in (None, (200, 112)):

@@ -88,7 +88,7 @@ def java(name):
 class ClientPatches(unittest.TestCase):
     def test_series_and_files(self):
         series = (ROOT / 'armport/patches/series').read_text().split()
-        self.assertEqual(series[141:], [ICONS.name, LOOK.name])                 # the 142nd and 143rd patch
+        self.assertEqual(series[141:143], [ICONS.name, LOOK.name])              # the 142nd and 143rd patch; later ones follow
         files = lambda path: [line[6:] for line in path.read_text().splitlines() if line.startswith('+++ b/')]
         self.assertEqual(files(ICONS), ['Game/src/UI/uiTray.c', 'Game/src/graphics/textureatlas.c', 'Game/src/graphics/textureatlas.h'])
         self.assertEqual(files(LOOK), ['Game/src/UI/uiTray.c', 'Game/src/cmdparse/cmdgame.c', 'Game/src/win/input.c', 'Game/src/win/input.h'])
@@ -216,11 +216,13 @@ class GuestRecord(unittest.TestCase):
                     b'ARMPORT_STICK_LOOK_V1 on=0 why=silent frames=20 yaw=-31 pitch=4\n')
         record = armport.controller_client_record(captured)
         self.assertEqual(record, {'interact_found': 0, 'interact_nothing': 1, 'look_on': 2, 'look_off': 2,
+                                  'entry_on': 0, 'entry_binds': 0, 'entry_looks': 0,          # 14.0.1, patch 0144
                                   'icons_written': 2, 'icons_refused': 1,
                                   'looks': [{'why': 'command', 'frames': 64, 'yaw_degrees': 212, 'pitch_degrees': 0},
                                             {'why': 'silent', 'frames': 20, 'yaw_degrees': -31, 'pitch_degrees': 4}]})
         self.assertEqual(armport.controller_client_record(b''), {'interact_found': 0, 'interact_nothing': 0, 'look_on': 0,
-                                                                  'look_off': 0, 'icons_written': 0, 'icons_refused': 0, 'looks': []})
+                                                                  'look_off': 0, 'entry_on': 0, 'entry_binds': 0, 'entry_looks': 0,
+                                                                  'icons_written': 0, 'icons_refused': 0, 'looks': []})
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / 'work').mkdir()
@@ -236,7 +238,7 @@ class GuestRecord(unittest.TestCase):
                 client.controller_environment({})
             self.assertEqual(sorted(path.name for path in (root / 'socket').iterdir()),
                              ['consoleport-icon-folder.rgba', 'consoleport-keybinds.txt', 'other.rgba'])
-            self.assertEqual(client.ctx.report['controller_consoleport'], {'format': 1, 'binds_linked': True, 'hud_requested': True})
+            self.assertEqual(client.ctx.report['controller_consoleport'], {'format': 1, 'binds_linked': True, 'hud_requested': True, 'entry_look': None})
 
 
 class HostCheck(unittest.TestCase):
@@ -244,22 +246,27 @@ class HostCheck(unittest.TestCase):
 
     def probe(self, **changes):
         state = {'game': [1, 1], 'slots': 5, 'age_seconds': 0.4, 'trays': ['0:1', '1:1', '2:1'], 'look': '0', 'icons': 5, 'powers': 6, 'insps': 0,
+                 'binds': 1, 'side': '0',
                  'pictures': {'keys': 9, 'valid': 9, 'sizes': ['32x32'], 'first': 'archery_snapshot'}}
+        # 14.0.1 (patch 0144): the look the game started at the hero's entry comes first; here the script took it over.
+        entry = {'state': {'game': [1, 1], 'look': '1', 'binds': 1, 'side': '0'}, 'taken_over': True, 'look_while_held': '1', 'look_after_off': '0'}
         script = {'chords': [{}] * 5, 'state': state, 'look_on': {'look': '1'}, 'look_off': {'look': '0'}, 'look_silent': {'look': '0'},
-                  'looks': [], 'picture': {'key': 'archery_snapshot', 'width': 32, 'height': 32, 'base64': 'Q09ISUNPTjE='}}
-        client = {'interact_found': 0, 'interact_nothing': 5, 'look_on': 2, 'look_off': 2, 'icons_written': 9, 'icons_refused': 0,
-                  'looks': [{'why': 'command', 'frames': 40, 'yaw_degrees': 150, 'pitch_degrees': 0},
+                  'looks': [], 'entry': entry, 'picture': {'key': 'archery_snapshot', 'width': 32, 'height': 32, 'base64': 'Q09ISUNPTjE='}}
+        client = {'interact_found': 0, 'interact_nothing': 5, 'look_on': 3, 'look_off': 3, 'icons_written': 9, 'icons_refused': 0,
+                  'entry_on': 1, 'entry_binds': 1, 'entry_looks': 1,
+                  'looks': [{'why': 'command', 'frames': 22, 'yaw_degrees': 90, 'pitch_degrees': 0},
+                            {'why': 'command', 'frames': 40, 'yaw_degrees': 150, 'pitch_degrees': 0},
                             {'why': 'silent', 'frames': 12, 'yaw_degrees': 40, 'pitch_degrees': 0}]}
+        record = {'binds_linked': True, 'hud_requested': True, 'entry_look': 180, 'client': client}
         for path, value in changes.items():
-            target, parts = {'script': script, 'client': client, 'state': state}, path.split('.')
+            target, parts = {'script': script, 'client': client, 'state': state, 'entry': entry, 'record': record}, path.split('.')
             for part in parts[:-1]:
                 target = target[int(part)] if isinstance(target, list) else target[part]
             if isinstance(target, list):
                 target[int(parts[-1])] = value
             else:
                 target[parts[-1]] = value
-        report = {'controller_consoleport': {'binds_linked': True, 'hud_requested': True, 'client': client}}
-        return report, {'interaction_script': {'controller_probe': script}}
+        return {'controller_consoleport': record}, {'interaction_script': {'controller_probe': script}}
 
     def test_pictures_and_both_looks_are_required(self):
         import interactive_host as host
@@ -269,7 +276,23 @@ class HostCheck(unittest.TestCase):
             self.assertTrue(lines[0].startswith('CONTROLLER_PROBE_V1 {'))
             look = json.loads(lines[1][len('CONTROLLER_LOOK_V1 '):])
             self.assertEqual(look['state_look'], {'look_on': '1', 'look_off': '0', 'look_silent': '0'})
-            self.assertEqual(lines[2], 'CONTROLLER_PICTURE_V1 key=archery_snapshot width=32 height=32 part=1/1 Q09ISUNPTjE=')
+            entered = json.loads(lines[2][len('CONTROLLER_ENTRY_V1 '):])
+            self.assertEqual((entered['guest_entry_look'], entered['client'], entered['script']['taken_over']),
+                             (180, {'entry_on': 1, 'entry_binds': 1, 'entry_looks': 1}, True))
+            self.assertEqual(lines[3], 'CONTROLLER_PICTURE_V1 key=archery_snapshot width=32 height=32 part=1/1 Q09ISUNPTjE=')
+            # The look the game started may also be over before the script looks: then the game ended it, without a turn.
+            over = {'entry.taken_over': False, 'client.looks.0': {'why': 'silent', 'frames': 40, 'yaw_degrees': 0, 'pitch_degrees': 0}}
+            host.require_controller_probe(*self.probe(**over))
+            for change in ({'record.entry_look': None}, {'record.entry_look': 0}, {'client.entry_on': 0}, {'client.entry_binds': 0}, {'client.entry_binds': 2},
+                           {'client.entry_looks': 0}, {'state.binds': 0}, {'state.binds': None}, {'state.side': '1'}, {'state.side': None},
+                           {'entry.state': {'game': [1, 1], 'look': '1', 'binds': 0, 'side': '0'}}, {'entry.state': None},
+                           # Taken over: it must have turned right, not up or down, and ended by its chord.
+                           {'client.looks.0.yaw_degrees': 0}, {'client.looks.0.pitch_degrees': -7}, {'client.looks.0.why': 'silent'}, {'entry.look_after_off': '1'},
+                           # Not taken over: the game must have ended it, and nothing may have turned.
+                           dict(over, **{'client.looks.0': {'why': 'command', 'frames': 40, 'yaw_degrees': 0, 'pitch_degrees': 0}}),
+                           dict(over, **{'client.looks.0': {'why': 'silent', 'frames': 40, 'yaw_degrees': 33, 'pitch_degrees': 0}})):
+                with self.subTest(entry=change), self.assertRaises(Exception):
+                    host.require_controller_probe(*self.probe(**change))
             # A long picture is printed in parts of 4000 characters.
             printed.reset_mock()
             host.require_controller_probe(*self.probe(**{'script.picture': {'key': 'archery_snapshot', 'width': 64, 'height': 64, 'base64': 'A' * 9000}}))
@@ -280,9 +303,9 @@ class HostCheck(unittest.TestCase):
                            {'state.pictures': {'keys': 0, 'valid': 0, 'sizes': [], 'first': None}}, {'client.icons_written': 8},
                            {'script.picture': None}, {'script.picture': {'key': 'other', 'width': 32, 'height': 32, 'base64': 'QQ=='}},
                            {'script.look_on': {'look': '0'}}, {'script.look_off': {'look': '1'}}, {'script.look_silent': {'look': '1'}},
-                           {'client.look_on': 1}, {'client.look_off': 3}, {'client.looks.0.yaw_degrees': 5}, {'client.looks.0.yaw_degrees': -150},
-                           {'client.looks.0.pitch_degrees': 3}, {'client.looks.0.frames': 0}, {'client.looks.0.why': 'silent'},
-                           {'client.looks.1.why': 'command'}, {'client.looks': []}):
+                           {'client.look_on': 2}, {'client.look_off': 4}, {'client.looks.1.yaw_degrees': 5}, {'client.looks.1.yaw_degrees': -150},
+                           {'client.looks.1.pitch_degrees': 3}, {'client.looks.1.frames': 0}, {'client.looks.1.why': 'silent'},
+                           {'client.looks.2.why': 'command'}, {'client.looks': []}):
                 with self.subTest(change=change), self.assertRaises(Exception):
                     host.require_controller_probe(*self.probe(**change))
         # Without the probe nothing is asked.

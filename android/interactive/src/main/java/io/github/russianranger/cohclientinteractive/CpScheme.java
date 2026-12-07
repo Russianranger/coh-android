@@ -15,6 +15,9 @@ import java.util.*;
  * by default. Four rings carry eight actions each, slice 0 at the top, clockwise.
  * The defaults follow the approved mockup, with the game's tray slots in the LT/RT sets so the
  * scheme works for every hero without naming powers. No Android classes (desktop tests).
+ * 14.0.1 (owner, 2026-12-07): the HUD can be moved (x, y: its shift from the bottom centre as a
+ * part of the game view's width and height) and takes the colour of the hero's side (theme:
+ * auto follows the game, hero is blue, villain is red).
  */
 public final class CpScheme {
     public static final String FILE_NAME="consoleport.json";
@@ -26,6 +29,9 @@ public final class CpScheme {
             "DpadUp","DpadLeft","DpadRight","DpadDown","A","B","X","Y","L1","R1","L3","R3","Select"));
     public static final int RING_SIZE=8;
     public static final float MIN_SCALE=.6f,MAX_SCALE=1.4f,MIN_OPACITY=.3f,MAX_OPACITY=1f;
+    /** 14.0.1: the HUD's shift: x from the centre (left is negative), y upwards from the bottom (0 to -MAX_SHIFT_Y). */
+    public static final float MAX_SHIFT_X=.5f,MAX_SHIFT_Y=.85f;
+    public static final List<String> THEMES=Collections.unmodifiableList(Arrays.asList("auto","hero","villain"));
     /** Mouse look: the camera's top turning speed, in degrees a second (the client clamps to 30-720). */
     public static final int MIN_LOOK_SPEED=60,MAX_LOOK_SPEED=360,DEFAULT_LOOK_SPEED=180;
     static final String LOOK_TOGGLE="native:"+CpAction.LOOK_TOGGLE;
@@ -40,11 +46,15 @@ public final class CpScheme {
     /** 0.13.100: the right stick starts in mouse look when a hero enters the world (off: as the free cursor). */
     public final boolean look;
     public final int lookSpeed;
+    /** 14.0.1: where the HUD sits and which side's colours it wears. */
+    public final float x,y;
+    public final String theme;
 
     private CpScheme(Draft d){
         this.buttons=freeze(d.buttons);this.rings=freeze(d.rings);
         this.hud=d.hud;this.swap=d.swap;this.petals=d.petals;this.hold=d.hold;this.pointerWake=d.pointerWake;this.scale=d.scale;this.opacity=d.opacity;
         this.look=d.look;this.lookSpeed=d.lookSpeed;
+        this.x=d.x;this.y=d.y;this.theme=d.theme;
         validate();
     }
     private static Map<String,List<String>> freeze(Map<String,List<String>> map){
@@ -71,6 +81,8 @@ public final class CpScheme {
         if(!Float.isFinite(scale)||scale<MIN_SCALE||scale>MAX_SCALE)throw new IllegalArgumentException("HUD size must be between 0.6 and 1.4");
         if(!Float.isFinite(opacity)||opacity<MIN_OPACITY||opacity>MAX_OPACITY)throw new IllegalArgumentException("HUD opacity must be between 0.3 and 1");
         if(lookSpeed<MIN_LOOK_SPEED||lookSpeed>MAX_LOOK_SPEED)throw new IllegalArgumentException("Mouse look speed must be between "+MIN_LOOK_SPEED+" and "+MAX_LOOK_SPEED+" degrees a second");
+        if(!Float.isFinite(x)||Math.abs(x)>MAX_SHIFT_X||!Float.isFinite(y)||y>0||y<-MAX_SHIFT_Y)throw new IllegalArgumentException("The HUD's place is outside the game view");
+        if(theme==null||!THEMES.contains(theme))throw new IllegalArgumentException("The HUD colours must be one of "+THEMES);
     }
     /** The scheme has the mouse look switch on a button or in a ring. */
     public boolean hasLookToggle(){
@@ -112,6 +124,8 @@ public final class CpScheme {
         public float scale=1f,opacity=.9f;
         public boolean look=true;
         public int lookSpeed=DEFAULT_LOOK_SPEED;
+        public float x=0f,y=0f;
+        public String theme="auto";
         public Draft(){
             for(String b:BUTTONS)buttons.put(b,new ArrayList<>(Arrays.asList(null,null,null,null)));
             for(String r:CpAction.RINGS)rings.put(r,new ArrayList<>(Collections.nCopies(RING_SIZE,(String)null)));
@@ -122,6 +136,18 @@ public final class CpScheme {
             for(String r:CpAction.RINGS)rings.put(r,new ArrayList<>(from.rings.get(r)));
             hud=from.hud;swap=from.swap;petals=from.petals;hold=from.hold;pointerWake=from.pointerWake;scale=from.scale;opacity=from.opacity;
             look=from.look;lookSpeed=from.lookSpeed;
+            x=from.x;y=from.y;theme=from.theme;
+        }
+        /** The HUD's shift, kept inside what a scheme takes (the editor drags freely). */
+        public void place(float nextX,float nextY){
+            if(!Float.isFinite(nextX)||!Float.isFinite(nextY))return;
+            x=Math.max(-MAX_SHIFT_X,Math.min(MAX_SHIFT_X,nextX));y=Math.max(-MAX_SHIFT_Y,Math.min(0f,nextY));
+        }
+        /** Exchange what two buttons do in their sets (the editor's drag from one block to another). */
+        public void swap(String buttonA,int setA,String buttonB,int setB){
+            List<String> a=buttons.get(buttonA),b=buttons.get(buttonB);
+            if(a==null||b==null||setA<0||setA>=SETS.size()||setB<0||setB>=SETS.size())return;
+            String moved=a.get(setA);a.set(setA,b.get(setB));b.set(setB,moved);
         }
         void set(String button,String none,String lt,String rt,String both){buttons.put(button,new ArrayList<>(Arrays.asList(none,lt,rt,both)));}
         void ring(String ring,String... slices){rings.put(ring,new ArrayList<>(Arrays.asList(slices)));}
@@ -151,7 +177,8 @@ public final class CpScheme {
         out.append("\"hud\": ").append(hud).append(", \"swap\": ").append(swap).append(", \"petals\": ").append(petals)
            .append(", \"hold\": ").append(hold).append(", \"pointerWake\": ").append(pointerWake)
            .append(", \"scale\": ").append(scale).append(", \"opacity\": ").append(opacity)
-           .append(", \"look\": ").append(look).append(", \"lookSpeed\": ").append(lookSpeed).append("},\n  \"buttons\": {\n");
+           .append(", \"look\": ").append(look).append(", \"lookSpeed\": ").append(lookSpeed)
+           .append(", \"x\": ").append(x).append(", \"y\": ").append(y).append(", \"theme\": ").append(Json.quote(theme)).append("},\n  \"buttons\": {\n");
         list(out,buttons);out.append("  },\n  \"rings\": {\n");list(out,rings);out.append("  }\n}\n");
         return out.toString();
     }
@@ -173,8 +200,10 @@ public final class CpScheme {
         // The two mouse look settings came with 0.13.100: a file saved before has neither and gets the defaults.
         Set<String> earlier=new HashSet<>(Arrays.asList("hud","swap","petals","hold","pointerWake","scale","opacity")),now=new HashSet<>(earlier);
         now.addAll(Arrays.asList("look","lookSpeed"));
-        boolean before=settings.keySet().equals(earlier);
-        if(!before&&!settings.keySet().equals(now))throw new IllegalArgumentException("Unexpected settings in consoleport.json");
+        // 14.0.1 added the HUD's place and colours: a 0.13.100 file has neither and keeps the defaults.
+        Set<String> placed=new HashSet<>(now);placed.addAll(Arrays.asList("x","y","theme"));
+        boolean before=settings.keySet().equals(earlier),unplaced=before||settings.keySet().equals(now);
+        if(!unplaced&&!settings.keySet().equals(placed))throw new IllegalArgumentException("Unexpected settings in consoleport.json");
         d.hud=Json.bool(settings.get("hud"));d.swap=Json.bool(settings.get("swap"));d.petals=Json.bool(settings.get("petals"));
         d.hold=Json.bool(settings.get("hold"));d.pointerWake=Json.bool(settings.get("pointerWake"));
         d.scale=Json.number(settings.get("scale"));d.opacity=Json.number(settings.get("opacity"));
@@ -183,6 +212,11 @@ public final class CpScheme {
             float speed=Json.number(settings.get("lookSpeed"));
             if(speed!=Math.rint(speed))throw new IllegalArgumentException("Mouse look speed must be a whole number");
             d.lookSpeed=(int)speed;
+        }
+        if(!unplaced){
+            d.x=Json.number(settings.get("x"));d.y=Json.number(settings.get("y"));
+            if(!(settings.get("theme") instanceof String))throw new IllegalArgumentException("Expected a theme name");
+            d.theme=(String)settings.get("theme");
         }
         d.buttons.clear();d.rings.clear();
         for(Map.Entry<String,Object> e:Json.object(top.get("buttons"),"buttons").entrySet())d.buttons.put(e.getKey(),Json.ids(e.getValue()));

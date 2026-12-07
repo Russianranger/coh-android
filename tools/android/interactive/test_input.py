@@ -32,6 +32,21 @@ public class InputHarness {
       check(ClientInput.map(Float.NaN,100,800,600,800,600,true)==null);
       check(ClientInput.map(100,100,800,600,5000,600,true)==null);
       check(ClientInput.map(1023.9f,767.9f,1024,768,1024,768,false).x==1023);
+      // 14.0.1: the game's screen may be any of the offered sizes; a touch maps onto each of them.
+      check(ClientInput.map(1919.9f,1079.9f,1920,1080,1920,1080,false).x==1919);
+      check(ClientInput.map(960,540,1920,1080,1280,720,false).x==640 && ClientInput.map(960,540,1920,1080,1280,720,false).y==360);
+      check(ClientInput.map(100,100,800,600,1921,600,true)==null && ClientInput.map(100,100,800,600,800,1201,true)==null);
+      check(ClientInput.SCREENS.length==6 && ClientInput.SCREENS[0][0]==800 && ClientInput.SCREENS[0][1]==600);
+      for(int[] size:ClientInput.SCREENS){
+        String name=size[0]+"x"+size[1];
+        check(ClientInput.screen(name).equals(name) && ClientInput.frameSize(size[0],size[1]));
+        check(ClientInput.map(size[0]-.5f,size[1]-.5f,size[0],size[1],size[0],size[1],false).x==size[0]-1);
+      }
+      for(String bad:new String[]{null,"","1280x721","1280X720","1280x720 ","640x480","2560x1440","800x600x1","x","1280"})
+        check(ClientInput.screen(bad).equals("800x600"));
+      check(ClientInput.frameSize(320,200) && ClientInput.frameSize(1920,1200) && ClientInput.frameSize(1280,720));
+      check(!ClientInput.frameSize(319,200) && !ClientInput.frameSize(320,199) && !ClientInput.frameSize(1921,1200)
+          && !ClientInput.frameSize(1920,1201) && !ClientInput.frameSize(-1,-1) && !ClientInput.frameSize(1L<<40,600));
       check(ClientInput.axis(0.1f)==0 && ClientInput.axis(-0.18f)==0);
       check(ClientInput.axis(1)==1 && ClientInput.axis(-1)==-1 && ClientInput.axis(Float.NaN)==0);
       check(ClientInput.validText("COHINPUT") && !ClientInput.validText("login\n"));
@@ -496,6 +511,48 @@ class InteractiveDecoderTests(_decoder.RfbDecoderTests):
         frames, end, _ = self.decode(init() + update(count=1025))
         self.assertEqual([], frames)
         self.assertIn('EOFException', end)
+
+    # 14.0.1. Thor 0.13.100 (export 20261207-060612): the owner chose 1280x720 in the game's options, the
+    # display followed, and the session ended with "RFB framebuffer size exceeds bounds: 1280x720". The
+    # interactive receiver now takes any size up to 1920x1200, at the start and while the game runs.
+    def test_initial_dimensions_and_name_lengths_bounded_before_allocation(self):
+        init = _decoder.init
+        for stream in [init(0, 1), init(1, 0), init(1921, 1), init(1, 1201), init(65535, 65535),
+                       init(name=b'', name_length=4097), init(name=b'', name_length=0xffffffff)]:
+            with self.subTest(stream=stream[:24]):
+                frames, end, _ = self.decode(stream)
+                self.assertEqual([], frames)
+                self.assertIn('IOException', end)
+                self.assertNotIn('EOFException', end)
+        for width, height in ((1280, 720), (1920, 1080), (1920, 1200), (1025, 769)):
+            with self.subTest(size=(width, height)):
+                frames, end, _ = self.decode(init(width, height))
+                self.assertIn('EOFException', end)             # accepted: the stream simply ends after the handshake
+
+    def test_desktop_resize_bounds_and_position_rejected(self):
+        init, update, rect = _decoder.init, _decoder.update, _decoder.rect
+        for invalid in [rect(1, 0, 2, 2, encoding=-223), rect(0, 0, 0, 1, encoding=-223), rect(0, 0, 1921, 1, encoding=-223),
+                        rect(0, 0, 1, 1201, encoding=-223)]:
+            frames, end, _ = self.decode(init() + update(invalid))
+            self.assertEqual([], frames)
+            self.assertIn('IOException', end)
+            self.assertNotIn('EOFException', end)
+        frames, end, _ = self.decode(init() + update(rect(0, 0, 1, 1, encoding=-223), rect(0, 0, 1, 1, [0])))
+        self.assertEqual([], frames)
+        self.assertIn('Invalid RFB desktop-size rectangle', end)
+
+    def test_the_game_may_switch_to_1280_by_720_while_it_runs(self):
+        init, update, rect = _decoder.init, _decoder.update, _decoder.rect
+        # The 2x2 desktop becomes 1280x720 (what the Thor's display did); the next update paints one pixel of it,
+        # at a place the old size did not have. The receiver goes on: one frame at the new size.
+        frames, end, _ = self.decode(init() + update(rect(0, 0, 1280, 720, encoding=-223)) + update(rect(1279, 719, 1, 1, [7])))
+        self.assertIn('EOFException', end)
+        self.assertEqual([(frame[1], frame[2]) for frame in frames], [(1280, 720)])
+        self.assertEqual(frames[0][3][-1], 0xff000007)
+        self.assertEqual(len(frames[0][3]), 1280 * 720)
+        source = (ROOT / 'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/InteractiveRfbClient.java').read_text()
+        self.assertIn('public static final int MAX_WIDTH = 1920;', source)
+        self.assertIn('public static final int MAX_HEIGHT = 1200;', source)
 
 
 if __name__ == '__main__':

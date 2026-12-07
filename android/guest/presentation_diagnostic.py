@@ -120,14 +120,20 @@ class PresentationDiagnostic(base.Diagnostic):
                 'Presentation socket path already exists')
         self.ctx.passed(machine=platform.machine(), guest_uid=os.geteuid(), postgres_started=False)
 
+    def screen_size(self):
+        """The X display's size at its start. A client session overrides this (base.client_screen)."""
+        return base.CLIENT_SCREENS[0]
+
     def start_wine(self):
         self.ctx.stage('presentation_display')
         number = next((n for n in range(100, 300) if not Path('/tmp/.X11-unix/X' + str(n)).exists()
                        and not Path('/tmp/.X' + str(n) + '-lock').exists()), None)
         require(number is not None, 'No free owned X display')
         self.wine_env['DISPLAY'] = ':' + str(number)
+        # The presentation probe draws 800x600; a client session may ask for another size (screen_size).
+        width, height = self.screen_size()
         self.xserver = self.ctx.start('private-presentation-x', [self.args.xserver, ':' + str(number),
-            '-geometry', '800x600', '-depth', '24', '-ac', '-nolisten', 'tcp', '-rfbport', '-1',
+            '-geometry', '%dx%d' % (width, height), '-depth', '24', '-ac', '-nolisten', 'tcp', '-rfbport', '-1',
             '-rfbunixpath', self.presentation_socket, '-rfbunixmode', '0600', '-SecurityTypes', 'None',
             '-localhost'], env=self.base_env)
         deadline = time.monotonic() + 30
@@ -140,7 +146,7 @@ class PresentationDiagnostic(base.Diagnostic):
         require(stat.S_ISSOCK(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600,
                 'Presentation endpoint must be a private mode-0600 Unix socket')
         self.presentation_socket_identity = (info.st_dev, info.st_ino)
-        self.ctx.passed(width=800, height=600, rfb_tcp=False, x_tcp=False,
+        self.ctx.passed(width=width, height=height, rfb_tcp=False, x_tcp=False,
                         socket_path=str(self.presentation_socket), socket_mode='0600')
         self.ctx.stage('wine_initialization')
         self.wine_started = True

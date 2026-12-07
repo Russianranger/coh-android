@@ -469,7 +469,19 @@ def client_login_lines(log, tail=b''):
 # launch (patch 0141), counted in the part of its log that is kept (the last 4 MB).
 CONTROLLER_LINES = {'interact_found': b'ARMPORT_INTERACT_V1 found=1', 'interact_nothing': b'ARMPORT_INTERACT_V1 found=0',
                     # 0.13.100: the stick's mouse look (patch 0143) switched on and off.
-                    'look_on': b'ARMPORT_STICK_LOOK_V1 on=1', 'look_off': b'ARMPORT_STICK_LOOK_V1 on=0'}
+                    'look_on': b'ARMPORT_STICK_LOOK_V1 on=1', 'look_off': b'ARMPORT_STICK_LOOK_V1 on=0',
+                    # 14.0.1 (patch 0144): binds loaded by the client at a hero's entry; looks it started there.
+                    'entry_on': b'ARMPORT_HUD_ENTRY_V1 on=1', 'entry_binds': b'ARMPORT_HUD_ENTRY_V1 hero=',
+                    'entry_looks': b'ARMPORT_STICK_LOOK_V1 entry=1'}
+
+
+def controller_entry_look(environ):
+    """ARMPORT_HUD_ENTRY's value for COH_CONSOLEPORT_LOOK: 0 (binds only), 60-360, or None (not asked)."""
+    value = environ.get('COH_CONSOLEPORT_LOOK')
+    if not isinstance(value, str) or re.fullmatch(r'0|[1-9][0-9]{1,2}', value) is None:
+        return None
+    number = int(value)
+    return number if number == 0 or 60 <= number <= 360 else None
 # 0.13.100: picture files written for the app's button HUD (patch 0142), and what each ended
 # stick look turned (whole degrees, as the client counted them).
 CONTROLLER_ICON_LINE = re.compile(rb'ARMPORT_HUD_ICON_V1 key=[a-z0-9_-]{1,40} width=\d{1,3} height=\d{1,3} written=([01]) ')
@@ -747,6 +759,12 @@ class ArmPortClient:
         # 0.13.99, client patch 0141: after a hero has been in the world, the game's character list
         # lets only that hero enter again in this launch (the session follows one hero).
         environment['ARMPORT_ONE_HERO'] = '1'
+        # 14.0.1: the game's screen size the app chose; the launcher passes it as -screen W H
+        # (android/native/client-launcher.c), and the X display was started at the same size.
+        width, height = base.client_screen()
+        environment[base.CLIENT_SCREEN_ENV] = '%dx%d' % (width, height)
+        self.ctx.report['client_screen'] = {'format': 1, 'width': width, 'height': height,
+                                            'asked': os.environ.get(base.CLIENT_SCREEN_ENV, '')[:16]}
         environment = self.controller_environment(environment)
         environment = self.armport_gpu_environment(environment, label)
         environment = self.armport_gameplay_fps(environment)
@@ -773,6 +791,12 @@ class ArmPortClient:
         """
         record = {'format': 1, 'binds_linked': False,
                   'hud_requested': os.environ.get('COH_CONSOLEPORT') == '1'}
+        # 14.0.1, client patch 0144: with the HUD state the client loads the binds itself when a
+        # hero enters the world and, when the app's scheme starts in mouse look, starts the stick
+        # look at the scheme's speed (COH_CONSOLEPORT_LOOK: 0, or 60 to 360 degrees a second).
+        # The app typed /bind_load seconds after it knew of the hero, and asked for the look later still.
+        entry = controller_entry_look(os.environ)
+        record['entry_look'] = entry
         socket_dir = getattr(getattr(self, 'args', None), 'socket_dir', None)
         try:                                # the controller layer never stops a launch
             if socket_dir is None:
@@ -793,6 +817,8 @@ class ArmPortClient:
                     icon.unlink(missing_ok=True)
             if record['hud_requested']:
                 environment['ARMPORT_HUD_FILE'] = base.windows_path(hud)
+                if entry is not None:
+                    environment['ARMPORT_HUD_ENTRY'] = str(entry)
         except Exception as error:
             record['error_type'] = type(error).__name__
         self.ctx.report['controller_consoleport'] = record

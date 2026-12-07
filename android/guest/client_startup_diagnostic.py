@@ -726,7 +726,15 @@ class XObserver:
         return records
 
     def capture(self, path):
-        image = self.lib.XGetImage(self.display, self.root, 0, 0, 800, 600, C.c_ulong(-1).value, 2)
+        # 14.0.1: the game may run at another size than 800x600, and may change it while it runs.
+        # The evidence stays the top-left 800x600 of the desktop, or all of a smaller one (asking
+        # X for more than the root holds is an error and no image).
+        width, height = 800, 600
+        attributes = XWindowAttributes()
+        if self.lib.XGetWindowAttributes(self.display, self.root, C.byref(attributes)):
+            if 0 < attributes.width < width: width = attributes.width
+            if 0 < attributes.height < height: height = attributes.height
+        image = self.lib.XGetImage(self.display, self.root, 0, 0, width, height, C.c_ulong(-1).value, 2)
         require(bool(image), 'Cannot capture owned X desktop')
         try:
             data, colors = ppm_from_ximage(image.contents)
@@ -736,7 +744,7 @@ class XObserver:
         with path.open('xb') as output:
             output.write(data)
         return {'path': path.name, 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest(),
-                'width': 800, 'height': 600, 'distinct_colors_capped': colors,
+                'width': width, 'height': height, 'distinct_colors_capped': colors,
                 'kind': 'owned_x_desktop', 'menu_visual_validated': False}
 
     def close(self):
@@ -1012,6 +1020,10 @@ def apply_client_gpu_environment(owner, environment, label):
 
 
 class ClientStartupDiagnostic(presentation.PresentationDiagnostic):
+    def screen_size(self):
+        """14.0.1: the game's screen size the app chose for this launch (800x600 unless it asked)."""
+        return base.client_screen()
+
     def __init__(self, args, context):
         super().__init__(args, context)
         self.observer = None
@@ -1231,7 +1243,8 @@ class ClientStartupDiagnostic(presentation.PresentationDiagnostic):
         self.ctx.stage('actual_client_startup')
         self.observer = XObserver(self.wine_env['DISPLAY'])
         self.capture('before-client')
-        self.ctx.event('client_display_ready', session_id=self.args.session_id, width=800, height=600,
+        width, height = self.screen_size()
+        self.ctx.event('client_display_ready', session_id=self.args.session_id, width=width, height=height,
                        socket_path=str(self.presentation_socket), startup_timeout_seconds=self.args.startup_timeout_seconds)
         # The launcher's -nogui diagnostic-UI profile preserves the actual game
         # window, renderer and data validation, while suppressing native dialogs

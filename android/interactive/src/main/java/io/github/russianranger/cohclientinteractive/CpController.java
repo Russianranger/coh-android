@@ -30,6 +30,12 @@ import java.util.concurrent.*;
  *    gives them to the HUD; tells CpInput what the game says of the stick's mouse look and
  *    when its chords can be taken (the hero's binds were loaded LOOK_AFTER_LOAD_MS ago: the app
  *    types /bind_load for about three seconds); passes the parked pointer to the game view.
+ *  - 14.0.1: the bind file is written as soon as the launch has made the shared folder, because
+ *    the game now loads it itself the moment a hero enters the world (client patch 0144; the
+ *    state's "binds" line names that hero). The app then types nothing and the look chords are
+ *    taken at once; /bind_load is still typed after Save, and for a game without that line.
+ *    The scheme's start mode and speed go to the next launch (Host.entryLook). CpHudEditor
+ *    arranges the HUD on the game (showEditor).
  */
 final class CpController {
     interface Host {
@@ -44,6 +50,8 @@ final class CpController {
         void lookParked(boolean parked);
         /** Mouse look: the parked pointer's offset for the right stick's turn, and the beat. */
         void lookAim(float x,float y,int beat);
+        /** 14.0.1: what the game does at a hero's entry in the next launch: 0 loads the binds, a speed also starts the mouse look. */
+        void entryLook(int speed);
     }
     /** STALE_MS: the client writes its state at least every five seconds; an older file is one a client left behind. */
     static final long LOAD_RETRY_MS=5000,POLL_MS=150,STALE_MS=15000;
@@ -51,6 +59,10 @@ final class CpController {
     static final long LOOK_AFTER_LOAD_MS=4500,PICTURE_RETRY_MS=2000,LOOK_FREE_MS=1700;
     static final int PICTURE_TRIES=5;
     private final Activity activity;
+    private final FrameLayout root;
+    private CpHudEditor editor;
+    /** The session whose shared folder holds this scheme's bind file; the session/hero whose "binds" line was read. */
+    private String bindsWrittenFor="",bindsSeenFor="";
     private final ControllerManager controller;
     private final File schemeFile,socketDir;
     private final Host host;
@@ -79,7 +91,7 @@ final class CpController {
     }};
 
     CpController(Activity activity,FrameLayout root,int hudIndex,ControllerManager controller,ControllerInput.Sink sink,File filesDir,Host host){
-        this.activity=activity;this.controller=controller;this.host=host;
+        this.activity=activity;this.root=root;this.controller=controller;this.host=host;
         schemeFile=new File(filesDir,CpScheme.FILE_NAME);socketDir=new File(filesDir,"s");
         input=new CpInput(sink,this::changed,SystemClock::uptimeMillis);
         input.setLook(new CpInput.Look(){
@@ -92,6 +104,7 @@ final class CpController {
         try{CpScheme saved=CpScheme.load(schemeFile);if(saved!=null)scheme=saved;}
         catch(IOException|RuntimeException failure){loadError="Saved ConsolePort bindings could not be loaded: "+failure.getMessage();}
         input.configure(scheme);
+        host.entryLook(scheme.look?scheme.lookSpeed:0);
     }
     String loadError(){return loadError;}
     boolean enabled(){return enabled;}
@@ -102,6 +115,7 @@ final class CpController {
         enabled=on;controller.consolePort(on?input:null);
         bindsDirty=true;nextLoadAttempt=0;
         if(!on){
+            if(editor!=null)editor.close();
             hud.setVisibility(View.GONE);stopPolling();input.setMenus(false);
             // The game ends a look it hears nothing from within 1.5 s; the pointer stays at the middle until then.
             if(input.lookParked())main.postDelayed(()->{if(!enabled)input.lookReset();},LOOK_FREE_MS);
@@ -111,14 +125,36 @@ final class CpController {
     }
     /** A finger came down on the game while the pointer was parked for mouse look. */
     void touched(){if(enabled)input.touched();}
+    /** Save from either editor: the file, the scheme in use, the bind file, and the next launch's entry look. */
+    private void saveScheme(CpScheme next)throws IOException{
+        next.save(schemeFile);input.configure(next);loadError="";
+        bindsDirty=true;nextLoadAttempt=0;bindsWrittenFor="";
+        if(writeBinds())bindsWrittenFor=seenSession;
+        host.entryLook(next.look?next.lookSpeed:0);
+    }
+    /** 14.0.1: arrange the HUD on the game (CpHudEditor). The buttons rest while it is open, like the dialog. */
+    void showEditor(){
+        if(dialogOpen||editor!=null)return;
+        if(!enabled){Toast.makeText(activity,"Tick \"ConsolePort-style controller\" first.",Toast.LENGTH_SHORT).show();return;}
+        dialogOpen=true;host.dialogOpened();
+        try{
+            editor=new CpHudEditor(activity,root,hud,new CpHudEditor.Host(){
+                @Override public void save(CpScheme next)throws IOException{saveScheme(next);}
+                @Override public void closed(){editor=null;dialogOpen=false;hud.setAlpha(input.scheme().opacity);host.dialogClosed();}
+                @Override public CpHudState state(){return game;}
+            });
+            editor.open(input.scheme());
+        }catch(RuntimeException failure){
+            editor=null;dialogOpen=false;hud.endEdit();host.dialogClosed();
+            Toast.makeText(activity,"Could not open the HUD arranger.",Toast.LENGTH_SHORT).show();
+        }
+    }
+    boolean editing(){return editor!=null;}
     void showDialog(){
         if(dialogOpen)return;
         dialogOpen=true;host.dialogOpened();
         try{
-            new CpBindingsDialog(activity,input.scheme(),next->{
-                next.save(schemeFile);input.configure(next);loadError="";
-                bindsDirty=true;nextLoadAttempt=0;writeBinds();
-            },()->{dialogOpen=false;host.dialogClosed();}).show();
+            new CpBindingsDialog(activity,input.scheme(),this::saveScheme,()->{dialogOpen=false;host.dialogClosed();}).show();
         }catch(RuntimeException failure){
             dialogOpen=false;host.dialogClosed();
             Toast.makeText(activity,"Could not open the ConsolePort bindings.",Toast.LENGTH_SHORT).show();
@@ -133,15 +169,19 @@ final class CpController {
      */
     void refresh(String session,boolean commandReady,boolean inFront,boolean world){
         if(!session.equals(seenSession)){   // another client: nothing is known yet
-            seenSession=session;game=CpHudState.EMPTY;shownBytes=null;heroId=0;
+            seenSession=session;game=CpHudState.EMPTY;shownBytes=null;heroId=0;bindsSeenFor="";
             hud.clearPictures();picturesLoading.clear();pictureFailures.clear();input.lookReset();
         }
+        // 14.0.1: the bind file is there before a hero is: the game loads it at the hero's entry (client patch 0144).
+        if(enabled&&!session.isEmpty()&&!session.equals(bindsWrittenFor)&&writeBinds())bindsWrittenFor=session;
+        boolean arranging=editor!=null;
         boolean live=enabled&&inFront&&!dialogOpen&&!session.isEmpty();
-        boolean show=live&&input.scheme().hud;
+        boolean show=arranging||live&&input.scheme().hud;
         if(show!=(hud.getVisibility()==View.VISIBLE))hud.setVisibility(show?View.VISIBLE:View.GONE);
-        if(hud.getAlpha()!=input.scheme().opacity)hud.setAlpha(input.scheme().opacity);
-        // The state is read whether or not the HUD is drawn: the buttons depend on it too.
-        if(live)startPolling();else stopPolling();
+        if(!arranging&&hud.getAlpha()!=input.scheme().opacity)hud.setAlpha(input.scheme().opacity);
+        // The state is read whether or not the HUD is drawn: the buttons depend on it too. The arranger
+        // keeps reading it (the hero's powers and their pictures) while its own menus are in front.
+        if(live||arranging&&enabled&&!session.isEmpty())startPolling();else stopPolling();
         boolean inGame=game.gameKnown?game.inGame:world;
         input.setMenus(enabled&&!inGame);
         // Mouse look: its chords are binds, so they wait for this hero's binds (and for /bind_load to be typed out).
@@ -193,6 +233,16 @@ final class CpController {
         if(next==game&&shownBytes!=null)return;
         shownBytes=data;game=next;hud.setState(next);input.setDialogOpen(next.dialog);
         if(next.gameKnown&&next.heroId>0)heroId=next.heroId;
+        // 14.0.1: the game says it loaded the bind file itself when this hero entered. When that file was
+        // this scheme's (written for this session, nothing saved since), there is nothing to type and
+        // nothing to wait for. Read once per hero: a Save afterwards types /bind_load as before.
+        String key=seenSession+"/"+heroId;
+        if(next.bindsHero>0&&next.bindsHero==heroId&&!key.equals(bindsSeenFor)){
+            bindsSeenFor=key;
+            if(bindsDirty&&seenSession.equals(bindsWrittenFor)){
+                loadedFor=key;bindsDirty=false;loadedAt=SystemClock.uptimeMillis()-LOOK_AFTER_LOAD_MS;
+            }
+        }
         loadPictures(next);
     }
     /** Reads, off the main thread, the pictures the state names and the HUD does not have yet. */

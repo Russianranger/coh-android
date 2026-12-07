@@ -95,6 +95,22 @@ def private_write(path, text):
         temporary.unlink(missing_ok=True)
 
 
+# 14.0.1 (owner, 2026-12-07: "Please enable the ability to change the resolution - I would like a
+# bigger screen"): the game's screen size for a client session, chosen in the app (COH_CLIENT_SCREEN,
+# "WIDTHxHEIGHT"). The X display starts at that size and the launcher passes it to the game. Only
+# these sizes are taken; anything else is 800x600, the size every earlier version used.
+CLIENT_SCREENS = ((800, 600), (1024, 768), (1280, 720), (1280, 960), (1600, 900), (1920, 1080))
+CLIENT_SCREEN_ENV = 'COH_CLIENT_SCREEN'
+
+
+def client_screen(environ=None):
+    """(width, height) the app asked for, or (800, 600)."""
+    value = (os.environ if environ is None else environ).get(CLIENT_SCREEN_ENV, '')
+    match = re.fullmatch(r'([1-9][0-9]{2,3})x([1-9][0-9]{2,3})', value if isinstance(value, str) else '')
+    size = (int(match[1]), int(match[2])) if match else CLIENT_SCREENS[0]
+    return size if size in CLIENT_SCREENS else CLIENT_SCREENS[0]
+
+
 def private_dir(path):
     require(not path.is_symlink(), "Refusing a symlink directory")
     path.mkdir(mode=0o700, parents=True, exist_ok=True)

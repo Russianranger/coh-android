@@ -210,6 +210,7 @@ class ClientInteractiveDiagnostic(startup.ClientStartupDiagnostic):
         # Apply its qualified Game opt-in here too, including an owned retry,
         # without enabling it for Wine initialization or either server.
         environment = dict(self.wine_env)
+        environment[base.CLIENT_SCREEN_ENV] = '%dx%d' % self.screen_size()      # 14.0.1: the launcher's -screen
         environment.pop('COH_CLIENT_DEPENDENCY_PRELOAD', None)
         for name in ('COH_CLIENT_SCENE_PROFILE', 'COH_CLIENT_DEFER_DISCARDED_FX_PRELOAD',
                      'COH_CLIENT_FRAME_TIMING'):
@@ -313,7 +314,8 @@ class ClientInteractiveDiagnostic(startup.ClientStartupDiagnostic):
         # one-minute allowance between that event and the launcher bound.
         # Remember the earlier clock so reopen cannot emit a later deadline.
         self.presentation_ready_monotonic = time.monotonic()
-        self.ctx.event('client_display_ready', session_id=self.args.session_id, width=800, height=600,
+        width, height = self.screen_size()
+        self.ctx.event('client_display_ready', session_id=self.args.session_id, width=width, height=height,
                        socket_path=str(self.presentation_socket), startup_timeout_seconds=self.args.startup_timeout_seconds)
         # The launcher's -nogui diagnostic-UI profile preserves the actual game
         # window, renderer and data validation, while suppressing native dialogs

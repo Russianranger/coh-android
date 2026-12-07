@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build COH Atlas Gameplay 0.13.100 with the ARM64 client option.
+"""Build COH Atlas Gameplay 14.0.1 with the ARM64 client option.
 
 User approval (2026-10-26, Claude lead session): build and sign this APK for the
 M5 Thor play test. It is an in-place update of the installed 0.13.36 app: same
@@ -16,7 +16,7 @@ Inputs are pinned:
 Changes against the donor:
 - classes.dex is recompiled from this repository's app sources (0.13.36
   sources plus the reviewed M4 ARM64-option diff);
-- version metadata becomes 0.13.100 / 115, and the binary manifest is checked
+- version metadata becomes 14.0.1 / 116, and the binary manifest is checked
   to differ only in its version fields;
 - stage_app_assets adds the ARM64 client, its guest helpers and the manifest
   entries and the explicitly listed guest helpers;
@@ -46,8 +46,8 @@ import server_pipeline
 ROOT = Path(__file__).resolve().parents[2]
 APP_ID = 'io.github.russianranger.cohclientinteractive'
 ANDROID = '{http://schemas.android.com/apk/res/android}'
-VERSION_NAME, VERSION_CODE = '0.13.100', 115
-APK_NAME = 'COH-Atlas-Gameplay-0.13.100.apk'
+VERSION_NAME, VERSION_CODE = '14.0.1', 116
+APK_NAME = 'COH-Atlas-Gameplay-14.0.1.apk'
 DONOR_NAME = 'COH-Atlas-Gameplay-0.13.36.apk'
 DONOR_RELEASE = 'coh-atlas-gameplay-v0.13.36'
 DONOR_ASSET_ID = 635975286
@@ -97,6 +97,8 @@ CHANGED_RUNTIME = frozenset({'diagnostic.py', 'character_server_data_cache.py', 
                              'runtime-manifest.json', 'client-manifest.json',
                              # 0.13.85: the client inventory bound is 128 (was 96).
                              'client_startup_diagnostic.py',
+                             # 14.0.1: the X display starts at the game screen size the app chose.
+                             'presentation_diagnostic.py',
                              'game_diagnostic.py', 'game_device_diagnostic.py', 'atlas_beacon_package.py',
                              'native_map_startup_contract.py', 'native_monorail_contract.py',
                              'server_cache_package.py', 'server_fx_catalog.py', 'server_animation_package.py'})
@@ -130,6 +132,7 @@ ADDED_JAVA_SOURCES = frozenset({
     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpBindFile.java',
     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpBindingsDialog.java',
     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpController.java',
+    'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpHudEditor.java',
     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpHudState.java',
     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpHudView.java',
     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpIcons.java',
@@ -138,6 +141,9 @@ ADDED_JAVA_SOURCES = frozenset({
     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpLook.java',
     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpScheme.java',
     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpSvgPath.java',
+    # 14.0.1: StorageSweep (one scan, tick, remove) and its Android file adapter.
+    'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/StorageSweep.java',
+    'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/StorageSweepFiles.java',
     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ControllerBridge.java',
     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ControllerDialog.java',
     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ControllerInput.java',

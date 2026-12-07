@@ -16,8 +16,12 @@ public final class InteractiveRfbClient implements Closeable {
         void onFrame(int[] argb, int width, int height, long sequence);
     }
 
-    public static final int MAX_WIDTH = 1024;
-    public static final int MAX_HEIGHT = 768;
+    // 14.0.1. Thor 0.13.100 (export 20261207-060612): the owner chose 1280x720 in the game's own
+    // options; the X display followed, and this client ended the session ("RFB framebuffer size
+    // exceeds bounds: 1280x720") because it took nothing above 1024x768. The game's screen may
+    // now be any size up to this one, at launch (the app's "Game screen size") or while it runs.
+    public static final int MAX_WIDTH = 1920;      // ClientInput.MAX_FRAME_WIDTH
+    public static final int MAX_HEIGHT = 1200;     // ClientInput.MAX_FRAME_HEIGHT
     // FramebufferUpdate's count is a U16. This client advertises no LastRect, so
     // TigerVNC counts its whole changed region into one update; fast camera turns
     // fragment that region. Thor 0.13.63 (export 20261109-154935, 176 rectangles per

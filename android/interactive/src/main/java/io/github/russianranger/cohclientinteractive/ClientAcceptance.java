@@ -598,7 +598,7 @@ final class ClientAcceptance {
                     || !yes(sample.get("non_uniform")) || !yes(sample.get("png_verified"))
                     || !integer(captured) || !integer(sequence) || ((Number) sequence).longValue() <= frameWatermark
                     || !(hash instanceof String) || !((String) hash).matches("[0-9a-f]{64}")
-                    || !number(sample.get("source_width"), 800) || !number(sample.get("source_height"), 600)) continue;
+                    || !frameSize(sample.get("source_width"), sample.get("source_height"))) continue;
             long time = ((Number) captured).longValue();
             // A static client menu may legitimately produce the same frame/hash repeatedly.
             // Each capture must use pixels received after the client-startup event watermark.
@@ -666,6 +666,12 @@ final class ClientAcceptance {
     }
     private static boolean positiveInteger(Object value) {
         return integer(value) && ((Number) value).longValue() > 0;
+    }
+    /** 14.0.1: a capture's source is the game's screen at any size the app shows (it was 800x600 only). */
+    private static boolean frameSize(Object width, Object height) {
+        return integer(width) && integer(height)
+                && ((Number) width).longValue() >= 320 && ((Number) height).longValue() >= 200
+                && ((Number) width).longValue() <= 1920 && ((Number) height).longValue() <= 1200;   // ClientInput.frameSize
     }
     private static boolean number(Object value, long expected) {
         return integer(value) && ((Number) value).longValue() == expected;

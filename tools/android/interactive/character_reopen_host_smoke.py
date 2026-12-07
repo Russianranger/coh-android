@@ -103,6 +103,14 @@ CONTROLLER_ICON_KEY = re.compile(r'[a-z0-9_-]{1,40}')
 LOOK_CHORDS = {'on': (0xffe3, 0xffc8, 'CTRL+F11 "stick_look 180"'), 'off': (0xffe3, 0xffc9, 'CTRL+F12 "stick_look 0"')}
 LOOK_SPEED = 180
 LOOK_TURN_SECONDS, LOOK_REPORT_SECONDS, LOOK_SILENT_SECONDS = 4, 20, 90
+# 14.0.1 (client patch 0144, the guest's COH_CONSOLEPORT_LOOK): the game itself loads the bind file
+# when the hero enters the world and starts the stick look there. The script no longer types
+# "/bind_load": its five chords answer only if the game loaded the file. Right after the hero is
+# connected, before anything needs the cursor, one action looks at the state file: with the look
+# on it does what the app does (the beat at the middle, a turn to the right, the look-off chord,
+# which is a bind and so shows the binds too); with the look already over (the game gives a look
+# it started four seconds of counted frames to hear from the app) it records that.
+ENTRY_STATE_SECONDS, ENTRY_BEAT_SECONDS, ENTRY_TURN_SECONDS = 30, 2, 2
 # 0.13.99, COH_RELOG_PROBE=1: the hero goes to the game's character list ("/quittocharacterselect",
 # the Quit menu's "Quit to character select") and comes back. The guest must count one more login
 # and the save check must pass with it. With two heroes (the heroes probe sets OTHER_HERO_SLOT)
@@ -136,8 +144,8 @@ def controller_probe_binds():
 
 
 def controller_probe_actions():
-    actions = [('key', 0xff0d, 'open_bind_load_chat'), ('command', '/bind_load', 'type_bind_load'),
-               ('key', 0xff0d, 'submit_bind_load'), ('pause', 3, 'wait_binds_loaded')]
+    # 14.0.1: nothing is typed. The game loaded the bind file when the hero entered the world.
+    actions = [('pause', 1, 'settle_before_chords')]
     for label, _, modifier, key in CONTROLLER_CHORDS:
         actions += [('chord', (modifier, key), 'chord_' + label), ('pause', 1, 'settle_chord_' + label)]
     return actions + [('pause', 4, 'wait_controller_pictures'), ('hud_state', None, 'read_controller_state'),
@@ -210,8 +218,10 @@ def reopen_actions(stock_travel=False):
         ('ocr_move', (character.CHARACTER, CHARACTER_REGION), 'preposition_existing_character'),
         ('ocr_click', None, 'select_existing_character')]
     actions += character.click_steps('play_existing_character', 757, 579)
-    actions += [('connected', None, 'wait_reopened_atlas_connection'),
-                ('move', (600, 100), 'clear_cursor_before_atlas_help')]
+    actions += [('connected', None, 'wait_reopened_atlas_connection')]
+    if probe_requested(CONTROLLER_PROBE_ENV):
+        actions += [('look_entry', None, 'entry_look_taken_over_or_over')]
+    actions += [('move', (600, 100), 'clear_cursor_before_atlas_help')]
     for index in range(1, 4):
         actions += [('optional_ocr_move', None, 'check_atlas_help_'+str(index)),
                     ('optional_ocr_click', None, 'dismiss_atlas_help_'+str(index))]
@@ -329,6 +339,29 @@ class ReopenInteraction(character.CharacterInteraction):
                 if picture is not None and len(picture['data']) <= 24 * 1024:
                     picture['base64'] = base64.b64encode(picture.pop('data')).decode('ascii')
                     self.result['controller_probe']['picture'] = picture
+            return True
+        if kind == 'look_entry':
+            # 14.0.1: what the game did by itself when the hero entered (see ENTRY_STATE_SECONDS).
+            probe = self.result['controller_probe']
+            started, state = time.monotonic(), None
+            while time.monotonic() - started < ENTRY_STATE_SECONDS:
+                state = self.look_state()
+                if state is not None and state['game'] is not None and state['game'][0] == 1:
+                    break
+                time.sleep(.2)
+            entry = {'action': name, 'frame_sequence': sequence, 'waited_seconds': round(time.monotonic() - started, 3),
+                     'state': None if state is None else {key: state.get(key) for key in ('game', 'look', 'binds', 'side', 'ui', 'seq')},
+                     'taken_over': False}
+            probe['entry'] = entry
+            if state is not None and state.get('look') == '1':
+                reach = (host.HEIGHT * 2 // 5) & ~1
+                self.look_hold(connection, 'entry_look_beat_at_the_middle', None, 0, at_least=ENTRY_BEAT_SECONDS)
+                self.look_hold(connection, 'entry_look_turn_right', None, 0, offset=reach, at_least=ENTRY_TURN_SECONDS)
+                self.look_beat_event(connection)
+                entry['look_while_held'] = self.look_reported()
+                self.look_chord(connection, 'off')              # a bind: it ends the look only if the game loaded the file
+                self.look_hold(connection, 'entry_look_reported_off', '0', LOOK_REPORT_SECONDS)
+                entry.update(taken_over=entry['look_while_held'] == '1', look_after_off=self.look_reported())
             return True
         if kind == 'look_probe':
             # One action on its own clock (see the comment at LOOK_CHORDS). The reach is two fifths of the
@@ -554,6 +587,9 @@ def read_controller_state(path):
     keys = sorted({row[3] for row in icons} | {row[1] for row in named})
     pictures = [read_controller_picture(path.parent, key) for key in keys]
     return {'look': next((row[1] for row in fields if row[0] == 'look' and len(row) == 2), None),
+            # 14.0.1 (patch 0144): the hero whose binds the game loaded itself, and the hero's side.
+            'binds': next((int(row[1]) for row in fields if row[0] == 'binds' and len(row) == 2 and row[1].isdigit()), None),
+            'side': next((row[1] for row in fields if row[0] == 'side' and len(row) == 2), None),
             'icons': len(icons), 'powers': sum(row[0] == 'power' for row in named), 'insps': sum(row[0] == 'insp' for row in named),
             'pictures': {'keys': len(keys), 'valid': sum(item is not None for item in pictures),
                          'sizes': sorted({'%dx%d' % (item['width'], item['height']) for item in pictures if item is not None}),

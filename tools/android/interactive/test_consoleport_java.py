@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[3]
 JAVA = ROOT / 'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive'
 MOCKUP = ROOT / 'integrations/consoleport/reference/consoleport_hud_mockup.dc.html'
 PACKAGE = 'io.github.russianranger.cohclientinteractive'
-CP_SOURCES = ('CpAction', 'CpBindFile', 'CpBindingsDialog', 'CpController', 'CpHudState', 'CpHudView', 'CpIcons',
+CP_SOURCES = ('CpAction', 'CpBindFile', 'CpBindingsDialog', 'CpController', 'CpHudEditor', 'CpHudState', 'CpHudView', 'CpIcons',
               'CpIconStore', 'CpInput', 'CpLook', 'CpScheme', 'CpSvgPath')
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(ROOT / 'tools/android/interactive'))
@@ -50,6 +50,9 @@ public class Activity extends android.content.Context {}''',
     'android/app/AlertDialog.java': r'''package android.app;
 import android.content.Context;import android.content.DialogInterface;import android.view.View;import android.widget.Button;
 public class AlertDialog implements DialogInterface {
+    /** The last list a dialog was built with, so a test can choose from it as a finger would. */
+    public static CharSequence[] lastItems;public static DialogInterface.OnClickListener lastListener;
+    public static void choose(int which){DialogInterface.OnClickListener listener=lastListener;lastListener=null;listener.onClick(new AlertDialog(),which);}
     public static final int BUTTON_POSITIVE=-1,BUTTON_NEGATIVE=-2,BUTTON_NEUTRAL=-3;
     public void show(){} public void dismiss(){}
     public Button getButton(int which){return null;}
@@ -58,6 +61,8 @@ public class AlertDialog implements DialogInterface {
         public Builder(Context context){}
         public Builder setTitle(CharSequence title){return this;}
         public Builder setView(View view){return this;}
+        public Builder setItems(CharSequence[] items,DialogInterface.OnClickListener listener){lastItems=items;lastListener=listener;return this;}
+        public Builder setMessage(CharSequence message){return this;}
         public Builder setPositiveButton(CharSequence text,DialogInterface.OnClickListener listener){return this;}
         public Builder setNegativeButton(CharSequence text,DialogInterface.OnClickListener listener){return this;}
         public Builder setNeutralButton(CharSequence text,DialogInterface.OnClickListener listener){return this;}
@@ -99,6 +104,7 @@ public class Canvas {
     public void drawCircle(float cx,float cy,float radius,Paint paint){} public void drawPath(Path path,Paint paint){}
     public void drawText(String text,float x,float y,Paint paint){} public void drawArc(RectF oval,float startAngle,float sweepAngle,boolean useCenter,Paint paint){}
     public void drawRoundRect(RectF rect,float rx,float ry,Paint paint){}
+    public void drawRect(float left,float top,float right,float bottom,Paint paint){}
 }''',
     'android/graphics/Color.java': r'''package android.graphics;
 public class Color {
@@ -134,7 +140,8 @@ public class PathEffect {}''',
     'android/graphics/RadialGradient.java': r'''package android.graphics;
 public class RadialGradient extends Shader {public RadialGradient(float centerX,float centerY,float radius,int[] colors,float[] stops,Shader.TileMode tileMode){}}''',
     'android/graphics/RectF.java': r'''package android.graphics;
-public class RectF {public float left,top,right,bottom;public void set(float l,float t,float r,float b){left=l;top=t;right=r;bottom=b;}}''',
+public class RectF {public float left,top,right,bottom;public void set(float l,float t,float r,float b){left=l;top=t;right=r;bottom=b;}
+    public void inset(float dx,float dy){left+=dx;top+=dy;right-=dx;bottom-=dy;}}''',
     'android/graphics/Shader.java': r'''package android.graphics;
 public class Shader {public enum TileMode {CLAMP,REPEAT,MIRROR}}''',
     'android/graphics/Typeface.java': r'''package android.graphics;
@@ -174,27 +181,40 @@ public abstract class InputEvent {public boolean isFromSource(int source){return
 public class KeyEvent extends InputEvent {public static final int ACTION_DOWN=0,ACTION_UP=1;public int getKeyCode(){return 0;} public int getAction(){return 0;} public int getRepeatCount(){return 0;}}''',
     'android/view/MotionEvent.java': r'''package android.view;
 public class MotionEvent extends InputEvent {
+    /** A touch for the HUD's arrange mode: the stand-in carries what the view reads. */
+    public static final int ACTION_DOWN=0,ACTION_UP=1,ACTION_CANCEL=3;
+    public int masked;public float x,y;
+    public MotionEvent(){} public MotionEvent(int action,float x,float y){masked=action;this.x=x;this.y=y;}
+    public int getActionMasked(){return masked;} public float getX(){return x;} public float getY(){return y;}
     public static final int ACTION_MOVE=2,AXIS_X=0,AXIS_Y=1,AXIS_Z=11,AXIS_RX=12,AXIS_RY=13,AXIS_RZ=14,AXIS_HAT_X=15,AXIS_HAT_Y=16,AXIS_LTRIGGER=17,AXIS_RTRIGGER=18,AXIS_GAS=22,AXIS_BRAKE=23;
     public int getAction(){return 0;} public float getAxisValue(int axis){return 0;} public int getSource(){return 0;}
 }''',
+    'android/view/Gravity.java': r'''package android.view;
+public final class Gravity {public static final int TOP=48,CENTER_VERTICAL=16,CENTER_HORIZONTAL=1;}''',
+    'android/view/ViewConfiguration.java': r'''package android.view;
+public class ViewConfiguration {public static ViewConfiguration get(android.content.Context context){return new ViewConfiguration();} public int getScaledTouchSlop(){return 8;}}''',
     'android/view/View.java': r'''package android.view;
 import android.content.Context;import android.graphics.Canvas;
 public class View {
     public static final int VISIBLE=0,INVISIBLE=4,GONE=8,IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS=4;
     public interface OnClickListener {void onClick(View v);}
-    private int visibility;private float alpha=1;
-    public View(Context context){}
-    public void setWillNotDraw(boolean b){} public void setClickable(boolean b){} public void setFocusable(boolean b){} public void setImportantForAccessibility(int mode){}
+    private int visibility;private float alpha=1;private boolean clickable;private OnClickListener click;private final Context context;
+    public View(Context context){this.context=context;}
+    public Context getContext(){return context;} public boolean onTouchEvent(MotionEvent event){return false;} public boolean isClickable(){return clickable;}
+    public void setBackgroundColor(int color){} public boolean performClick(){if(click!=null)click.onClick(this);return click!=null;}
+    public void setWillNotDraw(boolean b){} public void setClickable(boolean b){clickable=b;} public void setFocusable(boolean b){} public void setImportantForAccessibility(int mode){}
     public void invalidate(){} public void postInvalidateOnAnimation(){} public final int getWidth(){return 1280;} public final int getHeight(){return 720;}
     protected void onDraw(Canvas canvas){} protected void onSizeChanged(int w,int h,int oldw,int oldh){}
     public void setVisibility(int v){visibility=v;} public int getVisibility(){return visibility;} public void setAlpha(float a){alpha=a;} public float getAlpha(){return alpha;}
-    public void setOnClickListener(OnClickListener l){} public void setPadding(int l,int t,int r,int b){}
+    public void setOnClickListener(OnClickListener l){click=l;} public void setPadding(int l,int t,int r,int b){}
 }''',
     'android/view/ViewGroup.java': r'''package android.view;
 public abstract class ViewGroup extends View {
     public ViewGroup(android.content.Context c){super(c);}
-    public static class LayoutParams {public LayoutParams(int w,int h){}}
-    public void addView(View child){} public void addView(View child,int index,LayoutParams params){} public void removeAllViews(){}
+    public static class LayoutParams {public static final int MATCH_PARENT=-1,WRAP_CONTENT=-2;public LayoutParams(int w,int h){}}
+    public final java.util.List<View> children=new java.util.ArrayList<>();
+    public void addView(View child){children.add(child);} public void addView(View child,int index,LayoutParams params){children.add(child);} public void addView(View child,LayoutParams params){children.add(child);}
+    public void removeView(View child){children.remove(child);} public void removeAllViews(){children.clear();}
 }''',
     'android/widget/AdapterView.java': r'''package android.widget;
 public abstract class AdapterView<T> extends android.view.ViewGroup {
@@ -217,9 +237,11 @@ public abstract class CompoundButton extends Button {
     'android/widget/EditText.java': r'''package android.widget;
 public class EditText extends TextView {public EditText(android.content.Context c){super(c);} public android.text.Editable getText(){return null;}}''',
     'android/widget/FrameLayout.java': r'''package android.widget;
-public class FrameLayout extends android.view.ViewGroup {public FrameLayout(android.content.Context c){super(c);} public static class LayoutParams extends android.view.ViewGroup.LayoutParams {public LayoutParams(int w,int h){super(w,h);}}}''',
+public class FrameLayout extends android.view.ViewGroup {public FrameLayout(android.content.Context c){super(c);} public static class LayoutParams extends android.view.ViewGroup.LayoutParams {public LayoutParams(int w,int h){super(w,h);} public LayoutParams(int w,int h,int gravity){super(w,h);}}}''',
+    'android/widget/HorizontalScrollView.java': r'''package android.widget;
+public class HorizontalScrollView extends FrameLayout {public HorizontalScrollView(android.content.Context c){super(c);}}''',
     'android/widget/LinearLayout.java': r'''package android.widget;
-public class LinearLayout extends android.view.ViewGroup {public static final int HORIZONTAL=0,VERTICAL=1;public LinearLayout(android.content.Context c){super(c);} public void setOrientation(int o){}}''',
+public class LinearLayout extends android.view.ViewGroup {public static final int HORIZONTAL=0,VERTICAL=1;public LinearLayout(android.content.Context c){super(c);} public void setOrientation(int o){} public void setGravity(int g){}}''',
     'android/widget/ScrollView.java': r'''package android.widget;
 public class ScrollView extends FrameLayout {public ScrollView(android.content.Context c){super(c);}}''',
     'android/widget/Spinner.java': r'''package android.widget;
@@ -229,7 +251,8 @@ public interface SpinnerAdapter {}''',
     'android/widget/TextView.java': r'''package android.widget;
 public class TextView extends android.view.View {
     public TextView(android.content.Context c){super(c);}
-    public final void setText(CharSequence t){} public void setAllCaps(boolean b){} public void setSingleLine(boolean b){} public void setHint(CharSequence h){}
+    private CharSequence shown="";
+    public final void setText(CharSequence t){shown=t;} public CharSequence getText(){return shown;} public void setAllCaps(boolean b){} public void setSingleLine(boolean b){} public void setHint(CharSequence h){}
     public void setInputType(int t){} public void setFilters(android.text.InputFilter[] f){} public void setTextSize(float s){} public void setTextColor(int c){}
 }''',
     'android/widget/Toast.java': r'''package android.widget;
@@ -308,12 +331,32 @@ public final class CpDesktopTest {
         need(d.hud&&d.swap&&d.petals&&d.hold&&d.pointerWake&&d.scale==1f&&d.opacity==.9f,"default settings");
         // 0.13.100: mouse look. R3 switches the right stick's mode; the nearest enemy moved to LT + R3.
         need(d.look&&d.lookSpeed==180&&d.action("R3",0).equals("native:LookToggle")&&d.action("R3",1).equals("target_enemy_near")&&d.hasLookToggle(),"mouse look defaults");
-        need(d.toJson().contains("\"opacity\": 0.9, \"look\": true, \"lookSpeed\": 180}"),"mouse look settings are saved: "+d.toJson().substring(0,220));
+        need(d.toJson().contains("\"opacity\": 0.9, \"look\": true, \"lookSpeed\": 180, \"x\": 0.0, \"y\": 0.0, \"theme\": \"auto\"}"),"mouse look settings are saved: "+d.toJson().substring(0,220));
+        // 14.0.1: the HUD's place and colours. A 0.13.100 file has neither and keeps the defaults; the round trip keeps what was set.
+        String placedText=", \"x\": 0.0, \"y\": 0.0, \"theme\": \"auto\"";
+        CpScheme from100=CpScheme.parse(d.toJson().replace(placedText,""));
+        need(from100.x==0f&&from100.y==0f&&from100.theme.equals("auto")&&from100.action("R3",0).equals("native:LookToggle")&&from100.lookSpeed==180,"a 0.13.100 scheme loads");
+        CpScheme.Draft moved=new CpScheme.Draft(d);moved.place(-.25f,-.4f);moved.theme="villain";moved.opacity=.5f;
+        CpScheme movedBack=CpScheme.parse(moved.build().toJson());
+        need(movedBack.x==-.25f&&movedBack.y==-.4f&&movedBack.theme.equals("villain")&&movedBack.opacity==.5f,"place and colours round trip");
+        moved.place(9f,3f);need(moved.x==CpScheme.MAX_SHIFT_X&&moved.y==0f,"a drag past the edge stops at it: "+moved.x+" "+moved.y);
+        moved.place(-9f,-9f);need(moved.x==-CpScheme.MAX_SHIFT_X&&moved.y==-CpScheme.MAX_SHIFT_Y,"and at the other");
+        moved.place(Float.NaN,0f);need(moved.x==-CpScheme.MAX_SHIFT_X,"not a number: nothing moves");
+        for(String bad:new String[]{"\"x\": 0.75","\"y\": 0.1","\"y\": -0.9","\"theme\": \"gold\"","\"theme\": 3"}){
+            final String text=d.toJson().replace(bad.startsWith("\"x")?"\"x\": 0.0":bad.startsWith("\"y")?"\"y\": 0.0":"\"theme\": \"auto\"",bad);
+            refused(()->CpScheme.parse(text),"a scheme with "+bad);
+        }
+        refused(()->CpScheme.parse(d.toJson().replace(", \"theme\": \"auto\"","")),"x and y without the colours");
+        // The arranger's drag: two blocks exchange what they do in one set; the other sets stay.
+        CpScheme.Draft swapped=new CpScheme.Draft(d);swapped.swap("A",1,"Y",1);
+        need(swapped.buttons.get("A").get(1).equals("slot:4")&&swapped.buttons.get("Y").get(1).equals("slot:1")&&swapped.buttons.get("A").get(0).equals("jump")&&swapped.buttons.get("A").get(2).equals("altslot:1"),"swap in LT");
+        swapped.swap("A",1,"L3",2);need(swapped.buttons.get("A").get(1)==null&&swapped.buttons.get("L3").get(2).equals("slot:4"),"an empty block exchanges too");
+        swapped.swap("A",7,"Y",1);swapped.swap("Nope",1,"Y",1);swapped.build();
         CpScheme.Draft slow=new CpScheme.Draft(d);slow.look=false;slow.lookSpeed=90;
         CpScheme slowBack=CpScheme.parse(slow.build().toJson());
         need(!slowBack.look&&slowBack.lookSpeed==90,"mouse look settings round trip");
         // A scheme saved by 0.13.99 has neither of the two settings and no switch: it loads with the defaults and gets the switch.
-        String before=d.toJson().replace(", \"look\": true, \"lookSpeed\": 180","")
+        String before=d.toJson().replace(", \"look\": true, \"lookSpeed\": 180"+placedText,"")
             .replace("\"R3\": [\"native:LookToggle\", \"target_enemy_near\", null, null]","\"R3\": [\"target_enemy_near\", null, null, null]");
         need(!before.contains("look")&&before.contains("\"R3\": [\"target_enemy_near\", null, null, null]"),"a 0.13.99 file: "+before.substring(0,200));
         CpScheme upgraded=CpScheme.parse(before);
@@ -575,6 +618,18 @@ public final class CpDesktopTest {
         need(CpHudState.parse(text.replace("slot 0 3 640 1","slot 0 3 2000 1").getBytes(StandardCharsets.UTF_8)).name(0,3)==null,"out of range ignored");
         need(CpHudState.parse(new byte[0])==null&&CpHudState.parse(new byte[CpHudState.MAX_BYTES+1])==null,"sizes");
         need(CpHudState.parse("COHHUD 1\r\nseq 2\r\nui 0\r\nend\r\n".getBytes(StandardCharsets.UTF_8)).seq==2,"CRLF");
+        // 14.0.1 (client patch 0144): the hero whose binds the game loaded itself, the hero's side, and the hero's powers in the file's order.
+        need(s.bindsHero==0&&!s.sideKnown&&s.powers().isEmpty(),"a client before patch 0144 says none of it");
+        CpHudState entered=CpHudState.parse("COHHUD 1\nseq 3\ngame 1 12\nui 0\nlook 1\nbinds 12\nside 1\npower fly_fly Fly\npower sprint_sprint Sprint\npower fly_fly fly\ninsp heal_1 Respite\nend\n".getBytes(StandardCharsets.UTF_8));
+        need(entered.bindsHero==12&&entered.heroId==12&&entered.sideKnown&&entered.side==1&&entered.look,"binds and side");
+        need(entered.powers().size()==2&&entered.powers().get(0)[0].equals("Fly")&&entered.powers().get(0)[1].equals("fly_fly")&&entered.powers().get(1)[0].equals("Sprint"),"powers once each, in order");
+        CpHudState list=CpHudState.parse("COHHUD 1\nseq 4\ngame 0 12\nui 0\nbinds 12\nside 1\nend\n".getBytes(StandardCharsets.UTF_8));
+        need(list.bindsHero==12&&!list.sideKnown,"at the character list the side is not this hero's");
+        for(String odd:new String[]{"side 3","side x","side 1 2","binds -4"}){
+            CpHudState other=CpHudState.parse(("COHHUD 1\nseq 5\ngame 1 12\nui 0\n"+odd+"\nend\n").getBytes(StandardCharsets.UTF_8));
+            need(other!=null&&!other.sideKnown&&other.bindsHero==0,"ignored: "+odd);
+        }
+        need(CpHudState.parse("COHHUD 1\nseq 5\nbinds x\nend\n".getBytes(StandardCharsets.UTF_8))==null,"a binds line that is not a number refuses the file");
         // The game line (0.13.99): in the world or in a full-screen menu, and which hero.
         need(!s.gameKnown&&!s.inGame&&s.heroId==0,"no game line: unknown");
         CpHudState g=CpHudState.parse(text.replace("ui 1\n","game 1 12\nui 1\n").getBytes(StandardCharsets.UTF_8));
@@ -692,6 +747,141 @@ public final class CpDesktopTest {
             LOOK_OFF_DOWN=Arrays.asList("ControlLeft+","F12+"),LOOK_OFF_UP=Arrays.asList("F12-","ControlLeft-");
     /** One tick later the tap is up again. */
     static void tapUp(CpInput in,Clock clock,Record sink,List<String> up,String why){clock.t+=CpInput.TAP_MS;in.tick();need(sink.take().equals(up),why);}
+
+    /** 14.0.1 (client patch 0144): the game starts the look itself when the hero enters; this class takes it over. */
+    static void entryLook(){
+        Record sink=new Record();Clock clock=new Clock();CpInput in=input(sink,clock);Aim aim=new Aim();in.setLook(aim);
+        // The state says the look is on and the hero's binds were loaded by the game: ready and reported in one refresh.
+        in.setLookReady(true);in.setLookReport(true,true);in.tick();
+        need(sink.take().isEmpty(),"no chord: the look is already on");
+        need(aim.take().equals(Collections.singletonList("park"))&&in.lookParked()&&aim.aims==1,"the pointer parks and the beat starts");
+        in.look(1f,0f,.18f);clock.t+=16;in.tick();need(aim.x>.9f&&sink.take().isEmpty(),"the stick turns at once");
+        int beats=aim.aims;clock.t+=CpInput.LOOK_BEAT_MS+CpInput.LOOK_BEAT_VARY_MS;in.tick();need(aim.aims==beats+1,"the beat goes on");
+        // R3: the off chord, as for a look this class asked for.
+        in.look(0f,0f,.18f);in.value("R3",1f);in.value("R3",0f);in.tick();
+        need(sink.take().equals(LOOK_OFF_DOWN)&&!in.lookMode(),"the switch ends it");
+        tapUp(in,clock,sink,LOOK_OFF_UP,"a tap");
+        // A look the game started while this class does not want one (a dialog is up): the off chord, and no beat.
+        Record sink2=new Record();Clock clock2=new Clock();CpInput in2=input(sink2,clock2);Aim aim2=new Aim();in2.setLook(aim2);
+        in2.setDialogOpen(true);in2.setLookReady(true);in2.setLookReport(true,true);in2.tick();
+        need(sink2.take().equals(LOOK_OFF_DOWN),"unwanted: the off chord");
+        need(aim2.take().equals(Collections.singletonList("park"))&&aim2.aims==0,"the pointer is held at the middle while the game still reports the look, without a beat");
+        tapUp(in2,clock2,sink2,LOOK_OFF_UP,"a tap");
+        int silent=aim2.aims;clock2.t+=CpInput.LOOK_BEAT_MS*4;in2.tick();clock2.t+=CpInput.LOOK_BEAT_MS*4;in2.tick();
+        need(aim2.aims==silent,"no beat for a look that is not wanted: the game ends it by itself even if the chord was not taken");
+        in2.setLookReport(true,false);clock2.t+=CpInput.LOOK_SETTLE_MS+1;in2.tick();
+        need(aim2.take().equals(Collections.singletonList("free"))&&!in2.lookParked(),"reported off: the cursor is free for the dialog");
+        // The mode is the free cursor from the start (the scheme's setting): a look the game reports is ended the same way.
+        CpScheme.Draft free=new CpScheme.Draft(CpScheme.defaults());free.look=false;
+        Record sink3=new Record();Clock clock3=new Clock();CpInput in3=new CpInput(sink3,()->{},clock3);in3.configure(free.build());in3.activate(true);
+        in3.setLookReady(true);in3.setLookReport(true,true);in3.tick();
+        need(sink3.take().equals(LOOK_OFF_DOWN),"free cursor mode: off");
+        System.out.println("entrylook ok");
+    }
+
+    /** 14.0.1: the arrange mode of the HUD (touch), its colours and its place, and the arranger's bar and menus. */
+    static void arrange()throws IOException{
+        Clock clock=new Clock();Record sink=new Record();
+        android.app.Activity activity=new android.app.Activity();
+        CpHudView view=new CpHudView(activity);
+        CpInput in=new CpInput(sink,view::invalidate,clock);in.configure(CpScheme.defaults());view.bind(in);
+        need(!view.editing()&&!view.onTouchEvent(new android.view.MotionEvent(android.view.MotionEvent.ACTION_DOWN,640,600)),"the HUD takes no touch outside the arrange mode");
+        view.setState(CpHudState.parse("COHHUD 1\nseq 2\ngame 1 3\nui 0\nside 1\nslot 0 1 1000 0 Fire Blast\npower fly_fly Fly\npower sprint_sprint Sprint\nend\n".getBytes(StandardCharsets.UTF_8)));
+        final List<String> taps=new ArrayList<>();final int[] changes={0};
+        CpScheme.Draft draft=new CpScheme.Draft(CpScheme.defaults());
+        view.beginEdit(draft,new CpHudView.EditListener(){
+            public void blockTapped(String button,int set){taps.add(button+"/"+set);}
+            public void draftChanged(){changes[0]++;}
+        });
+        need(view.editing()&&view.isClickable(),"arranging: the view takes touch");
+        view.onDraw(new android.graphics.Canvas());          // blocks are where they were drawn (1280x720: design units are pixels)
+        int down=android.view.MotionEvent.ACTION_DOWN,move=android.view.MotionEvent.ACTION_MOVE,up=android.view.MotionEvent.ACTION_UP;
+        // A tap on A's block asks for its menu, in the set shown.
+        need(view.onTouchEvent(new android.view.MotionEvent(down,938,640))&&view.onTouchEvent(new android.view.MotionEvent(up,939,641)),"touch taken");
+        need(taps.equals(Collections.singletonList("A/0"))&&changes[0]==0,"tap: "+taps);
+        view.setEditSet(1);view.onDraw(new android.graphics.Canvas());
+        view.onTouchEvent(new android.view.MotionEvent(down,560,684));view.onTouchEvent(new android.view.MotionEvent(up,560,684));
+        need(taps.get(1).equals("L3/1"),"a small block, with LT shown: "+taps);
+        // A drag from A onto Y exchanges the two in the set shown (LT: tray slots 1 and 4).
+        view.onTouchEvent(new android.view.MotionEvent(down,938,640));view.onTouchEvent(new android.view.MotionEvent(move,938,600));view.onDraw(new android.graphics.Canvas());
+        view.onTouchEvent(new android.view.MotionEvent(move,938,556));view.onTouchEvent(new android.view.MotionEvent(up,938,556));
+        need(draft.buttons.get("A").get(1).equals("slot:4")&&draft.buttons.get("Y").get(1).equals("slot:1")&&draft.buttons.get("A").get(0).equals("jump")&&changes[0]==1&&taps.size()==2,"drag exchanges, and is no tap");
+        // A block dropped on nothing stays what it was.
+        view.onDraw(new android.graphics.Canvas());
+        view.onTouchEvent(new android.view.MotionEvent(down,938,640));view.onTouchEvent(new android.view.MotionEvent(move,640,300));view.onTouchEvent(new android.view.MotionEvent(up,640,300));
+        need(draft.buttons.get("A").get(1).equals("slot:4")&&changes[0]==1,"dropped beside every block");
+        // One of the hero's powers, from the row at the top, dropped on X: X uses that power by name in the set shown.
+        // Two powers, centred at the view's middle 58 apart, at y 176.
+        view.onTouchEvent(new android.view.MotionEvent(down,640+29,176));view.onTouchEvent(new android.view.MotionEvent(move,760,400));view.onDraw(new android.graphics.Canvas());
+        view.onTouchEvent(new android.view.MotionEvent(move,872,600));view.onTouchEvent(new android.view.MotionEvent(up,872,600));
+        need("power:Sprint".equals(draft.buttons.get("X").get(1))&&changes[0]==2,"a power dropped on X: "+draft.buttons.get("X"));
+        // A drag that starts on no block moves the whole HUD by the same part of the view.
+        view.onTouchEvent(new android.view.MotionEvent(down,640,360));view.onTouchEvent(new android.view.MotionEvent(move,512,288));view.onTouchEvent(new android.view.MotionEvent(up,512,288));
+        need(Math.abs(draft.x+.1f)<1e-4&&Math.abs(draft.y+.1f)<1e-4&&changes[0]==3,"moved: "+draft.x+" "+draft.y);
+        // The blocks follow: A is now 128 to the left and 72 up, and a tap there finds it.
+        view.onDraw(new android.graphics.Canvas());
+        view.onTouchEvent(new android.view.MotionEvent(down,938-128,640-72));view.onTouchEvent(new android.view.MotionEvent(up,938-128,640-72));
+        need(taps.get(2).equals("A/1"),"the moved block: "+taps);
+        // A cancelled move goes back.
+        view.onTouchEvent(new android.view.MotionEvent(down,100,300));view.onTouchEvent(new android.view.MotionEvent(move,400,300));
+        view.onTouchEvent(new android.view.MotionEvent(android.view.MotionEvent.ACTION_CANCEL,400,300));
+        need(Math.abs(draft.x+.1f)<1e-4,"cancelled move");
+        view.endEdit();
+        need(!view.editing()&&!view.isClickable()&&!view.onTouchEvent(new android.view.MotionEvent(down,938,640)),"done: no touch again");
+        // Outside the arrange mode the HUD is drawn at the scheme's place, in the side's colour, and never off the view.
+        CpScheme.Draft corner=new CpScheme.Draft(CpScheme.defaults());corner.place(.5f,-.85f);in.configure(corner.build());in.activate(true);
+        view.onDraw(new android.graphics.Canvas());
+
+        // The arranger: its bar is added over the game, a tap's menu assigns a tray slot, Save writes the scheme.
+        android.widget.FrameLayout root=new android.widget.FrameLayout(activity);
+        final CpScheme[] saved={null};final boolean[] closed={false};
+        final CpHudState game=CpHudState.parse("COHHUD 1\nseq 2\ngame 1 3\nui 0\npower fly_fly Fly\npower bad|name Bad\nend\n".getBytes(StandardCharsets.UTF_8));
+        CpHudEditor editor=new CpHudEditor(activity,root,view,new CpHudEditor.Host(){
+            public void save(CpScheme next){saved[0]=next;}
+            public void closed(){closed[0]=true;}
+            public CpHudState state(){return game;}
+        });
+        editor.open(CpScheme.defaults());
+        need(editor.isOpen()&&view.editing()&&root.children.size()==1,"the bar is on the game");
+        android.widget.LinearLayout bar=(android.widget.LinearLayout)((android.view.ViewGroup)root.children.get(0)).children.get(0);
+        List<String> labels=new ArrayList<>();for(android.view.View child:bar.children)labels.add(((android.widget.TextView)child).getText().toString());
+        need(labels.get(0).equals("Showing: no trigger (tap to change)")&&labels.contains("Size −")&&labels.contains("Fainter")&&labels.contains("Colours: follow the game")
+                &&labels.contains("HUD to the middle")&&labels.contains("Cancel")&&labels.get(labels.size()-1).equals("Save"),"bar: "+labels);
+        need(labels.contains("Spare keys: 68 of 70"),"the spare keys are counted: "+labels);
+        // The set button steps through the four sets; the colours through the three.
+        bar.children.get(0).performClick();need(view.editSet()==1&&((android.widget.TextView)bar.children.get(0)).getText().toString().equals("Showing: hold LT (tap to change)"),"LT shown");
+        bar.children.get(labels.indexOf("Colours: follow the game")).performClick();
+        need(((android.widget.TextView)bar.children.get(labels.indexOf("Colours: follow the game"))).getText().toString().equals("Colours: hero blue"),"colours step");
+        float alpha=view.getAlpha();bar.children.get(labels.indexOf("Fainter")).performClick();need(Math.abs(view.getAlpha()-(alpha-.1f))<1e-4,"fainter at once: "+view.getAlpha());
+        // Tap LT + A: the menu, then "A tray slot", then the third tray's slot 7.
+        editor.blockTapped("A",1);
+        need(android.app.AlertDialog.lastItems.length==7&&android.app.AlertDialog.lastItems[0].equals("A tray slot…")&&android.app.AlertDialog.lastItems[6].equals("Nothing"),"menu");
+        android.app.AlertDialog.choose(0);
+        need(android.app.AlertDialog.lastItems.length==30&&android.app.AlertDialog.lastItems[0].equals("First tray · slot 1")&&android.app.AlertDialog.lastItems[26].equals("Third tray · slot 7"),"thirty slots");
+        android.app.AlertDialog.choose(26);
+        // LT + B: one of this hero's powers (a name the game could not take as a bind is not offered).
+        editor.blockTapped("B",1);android.app.AlertDialog.choose(1);
+        need(android.app.AlertDialog.lastItems.length==1&&android.app.AlertDialog.lastItems[0].equals("Fly"),"this hero's powers");
+        android.app.AlertDialog.choose(0);
+        // LT + X: nothing. RT + Y: another action (no ring and no tray slot among them).
+        editor.blockTapped("X",1);android.app.AlertDialog.choose(6);
+        editor.blockTapped("Y",2);android.app.AlertDialog.choose(2);
+        List<String> others=new ArrayList<>();for(CharSequence item:android.app.AlertDialog.lastItems)others.add(item.toString());
+        need(others.contains("Movement · Jump")&&others.contains("Controller and mouse · Right stick: mouse look / free cursor")&&others.indexOf("Windows · Map window")>0,"other actions: "+others.subList(0,4));
+        for(String other:others)need(!other.contains("tray")&&!other.endsWith(" ring"),"not here: "+other);
+        android.app.AlertDialog.choose(others.indexOf("Windows · Map window"));
+        need(saved[0]==null&&!closed[0],"nothing is saved before Save");
+        bar.children.get(bar.children.size()-1).performClick();
+        need(saved[0]!=null&&closed[0]&&!editor.isOpen()&&!view.editing()&&root.children.isEmpty(),"Save writes and closes");
+        need(saved[0].action("A",1).equals("alt2slot:7")&&saved[0].action("B",1).equals("power:Fly")&&saved[0].action("X",1)==null&&saved[0].action("Y",2).equals("window:map")
+                &&saved[0].theme.equals("hero")&&Math.abs(saved[0].opacity-.8f)<1e-4&&saved[0].action("A",0).equals("jump"),"what was arranged is what is saved");
+        // Cancel keeps nothing.
+        saved[0]=null;closed[0]=false;editor.open(CpScheme.defaults());editor.blockTapped("A",0);android.app.AlertDialog.choose(6);
+        android.widget.LinearLayout bar2=(android.widget.LinearLayout)((android.view.ViewGroup)root.children.get(0)).children.get(0);
+        bar2.children.get(bar2.children.size()-2).performClick();
+        need(saved[0]==null&&closed[0]&&root.children.isEmpty(),"Cancel");
+        System.out.println("arrange ok");
+    }
 
     /** 0.13.100: mouse look on the right stick: the chords, the parked pointer, the stick, the switch. */
     static void look(){
@@ -908,6 +1098,8 @@ public final class CpDesktopTest {
         if(only.isEmpty()||only.equals("look"))look();
         if(only.isEmpty()||only.equals("lookgeometry"))lookGeometry();
         if(only.isEmpty()||only.equals("pictures"))pictures();
+        if(only.isEmpty()||only.equals("entrylook"))entryLook();
+        if(only.isEmpty()||only.equals("arrange"))arrange();
         if(only.equals("bindtext"))System.out.print(CpBindFile.generate(CpScheme.defaults()).text());
     }
 }'''
@@ -962,6 +1154,9 @@ class ConsolePortJava(unittest.TestCase):
     def test_mouse_look_chords_parked_pointer_stick_and_switch(self): self.run_case('look')
     def test_the_parked_pointer_is_what_the_game_reads_the_stick_from(self): self.run_case('lookgeometry')
     def test_picture_files_of_the_game(self): self.run_case('pictures')
+    # 14.0.1 (owner, 2026-12-07).
+    def test_a_look_the_game_started_at_entry_is_taken_over_or_ended(self): self.run_case('entrylook')
+    def test_arranging_the_hud_by_touch_and_the_arrangers_menus(self): self.run_case('arrange')
 
     def test_the_default_bind_file_is_the_one_ci_loads_into_the_game(self):
         # CI's controller probe (armport/app/interactive_host.py) plays the app's part with this file:
@@ -1101,13 +1296,28 @@ class ConsolePortWiring(unittest.TestCase):
                 self.assertTrue(link.is_symlink())
                 self.assertEqual(os.readlink(link), str(root / 'socket' / 'consoleport-keybinds.txt'))
                 self.assertEqual(client.ctx.report['controller_consoleport'],
-                                 {'format': 1, 'binds_linked': True, 'hud_requested': False})
+                                 {'format': 1, 'binds_linked': True, 'hud_requested': False, 'entry_look': None})
                 # A file an earlier client left is removed whether or not this launch writes one.
                 self.assertFalse((root / 'socket' / armport.CONTROLLER_HUD_FILE).exists())
                 (root / 'socket' / armport.CONTROLLER_HUD_FILE).write_text('stale')
                 os.environ['COH_CONSOLEPORT'] = '1'
                 environment = client.controller_environment({})
                 self.assertEqual(environment['ARMPORT_HUD_FILE'], 'Z:' + str(root / 'socket/consoleport-hud.txt').replace('/', '\\'))
+                # 14.0.1 (client patch 0144): what the game does itself when a hero enters the world. Not asked: nothing.
+                self.assertNotIn('ARMPORT_HUD_ENTRY', environment)
+                for asked, given in (('180', '180'), ('0', '0'), ('60', '60'), ('360', '360')):
+                    os.environ['COH_CONSOLEPORT_LOOK'] = asked
+                    environment = client.controller_environment({})
+                    self.assertEqual(environment['ARMPORT_HUD_ENTRY'], given)
+                    self.assertEqual(client.ctx.report['controller_consoleport']['entry_look'], int(given))
+                for refused in ('59', '361', '-1', '1e2', '180 ', '', 'on', '0180', '00'):
+                    os.environ['COH_CONSOLEPORT_LOOK'] = refused
+                    self.assertNotIn('ARMPORT_HUD_ENTRY', client.controller_environment({}), refused)
+                # Without the state file the game has nothing to say about it: no entry either.
+                os.environ['COH_CONSOLEPORT_LOOK'], os.environ['COH_CONSOLEPORT'] = '180', '0'
+                self.assertNotIn('ARMPORT_HUD_ENTRY', client.controller_environment({}))
+                os.environ['COH_CONSOLEPORT'] = '1'
+                os.environ.pop('COH_CONSOLEPORT_LOOK')
                 self.assertFalse((root / 'socket' / armport.CONTROLLER_HUD_FILE).exists())
                 self.assertTrue(link.is_symlink())
                 client.args = SimpleNamespace()
@@ -1116,6 +1326,7 @@ class ConsolePortWiring(unittest.TestCase):
                 self.assertNotIn('ARMPORT_HUD_FILE', environment)
             finally:
                 os.environ.pop('COH_CONSOLEPORT', None)
+                os.environ.pop('COH_CONSOLEPORT_LOOK', None)
                 if old is not None:
                     os.environ['COH_CONSOLEPORT'] = old
         source = (ROOT / 'armport/app/armport_interactive.py').read_text()
@@ -1158,7 +1369,7 @@ class ConsolePortWiring(unittest.TestCase):
 # The activity members the two extracted methods use, with ClientActivity's own signatures.
 HOST_ACTIVITY = r'''
 package io.github.russianranger.cohclientinteractive;
-final class ClientRuntime {static void setConsolePortEnabled(Object context,boolean enabled){}}
+final class ClientRuntime {static void setConsolePortEnabled(Object context,boolean enabled){} static void setConsolePortEntryLook(Object context,int speed){}}
 final class ClientService {
     boolean canSendGameCommand(ClientCommands.Command command){return true;}
     boolean requestGameCommand(ClientCommands.Command command,String name){return true;}

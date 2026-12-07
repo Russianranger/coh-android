@@ -16,6 +16,9 @@ import java.util.*;
  *                              database id, 0 without a hero
  *   ui 0                       1 while a dialog, contact, store, trade or reward window is up
  *   look 0                     1 while the stick's mouse look is on (client patch 0143)
+ *   binds 12                   the hero whose entry into the world loaded the bind file in the
+ *                              game itself (client patch 0144; 0: none yet)
+ *   side 0                     0 hero, 1 villain, 2 in Praetoria (client patch 0144)
  *   tray 0 1                   kind (0 powexec_slot, 1 altslot, 2 alt2slot) and the tray shown (1-10)
  *   slot 0 3 640 1 Fire Blast  kind, slot 1-10, ready 0-1000, flags, display name (rest of the line)
  *   icon 0 3 fireblast_blast   the slot's picture (client patch 0142): CpIconStore reads the file
@@ -42,15 +45,23 @@ public final class CpHudState {
     public final int heroId;
     /** The file carried a look line (a client with patch 0143); the stick's mouse look is on. */
     public final boolean lookKnown,look;
+    /** 14.0.1: the hero the game loaded the binds for by itself (0: none, or a client before patch 0144). */
+    public final int bindsHero;
+    /** 14.0.1: the file carried a side line; 0 hero, 1 villain, 2 in Praetoria. */
+    public final boolean sideKnown;
+    public final int side;
+    /** The hero's click and toggle powers the file lists, as {display name, picture key}, in the file's order. */
+    private final List<String[]> powerList=new ArrayList<>();
     /** [kind][slot 1-10]: display name or null, ready 0-1000, flags, picture key or null. */
     private final String[][] names=new String[3][11],icons=new String[3][11];
     private final int[][] ready=new int[3][11],flags=new int[3][11];
     private final int[] trays=new int[3];
     /** Display name in lower case → picture key: the hero's powers and the inspirations carried. */
     private final Map<String,String> powerIcons=new HashMap<>(),inspIcons=new HashMap<>();
-    private CpHudState(){seq=-1;dialog=false;gameKnown=false;inGame=false;heroId=0;lookKnown=false;look=false;}
-    private CpHudState(int seq,boolean dialog,boolean gameKnown,boolean inGame,int heroId,boolean lookKnown,boolean look){
+    private CpHudState(){seq=-1;dialog=false;gameKnown=false;inGame=false;heroId=0;lookKnown=false;look=false;bindsHero=0;sideKnown=false;side=0;}
+    private CpHudState(int seq,boolean dialog,boolean gameKnown,boolean inGame,int heroId,boolean lookKnown,boolean look,int bindsHero,boolean sideKnown,int side){
         this.seq=seq;this.dialog=dialog;this.gameKnown=gameKnown;this.inGame=inGame;this.heroId=heroId;this.lookKnown=lookKnown;this.look=look;
+        this.bindsHero=bindsHero;this.sideKnown=sideKnown;this.side=side;
     }
 
     /** null when the text is not a whole HUD file. */
@@ -58,7 +69,7 @@ public final class CpHudState {
         if(data==null||data.length==0||data.length>MAX_BYTES)return null;
         String[] lines=new String(data,StandardCharsets.UTF_8).split("\r?\n");
         if(lines.length<3||!lines[0].equals("COHHUD 1")||!lines[lines.length-1].equals("end"))return null;
-        int seq=-1,heroId=0;boolean dialog=false,gameKnown=false,inGame=false,lookKnown=false,look=false;
+        int seq=-1,heroId=0,bindsHero=0,side=0;boolean dialog=false,gameKnown=false,inGame=false,lookKnown=false,look=false,sideKnown=false;
         List<String[]> slots=new ArrayList<>(),icons=new ArrayList<>(),named=new ArrayList<>();int[] trays=new int[3];
         for(int i=1;i<lines.length-1;i++){
             String[] f=lines[i].split(" ",6);
@@ -73,6 +84,8 @@ public final class CpHudState {
                     case "tray":if(f.length==3){int k=Integer.parseInt(f[1]),t=Integer.parseInt(f[2]);if(k>=0&&k<3&&t>=1&&t<=10)trays[k]=t;}break;
                     case "slot":if(f.length==6)slots.add(f);break;
                     case "look":if(f.length==2&&(f[1].equals("0")||f[1].equals("1"))){lookKnown=true;look=f[1].equals("1");}break;
+                    case "binds":if(f.length==2){int id=Integer.parseInt(f[1]);if(id>=0)bindsHero=id;}break;
+                    case "side":if(f.length==2&&f[1].matches("[012]")){sideKnown=true;side=Integer.parseInt(f[1]);}break;
                     case "icon":if(f.length==4)icons.add(f);break;
                     case "power":case "insp":{String[] n=lines[i].split(" ",3);if(n.length==3)named.add(n);}break;
                     default:break;
@@ -80,7 +93,8 @@ public final class CpHudState {
             }catch(NumberFormatException ignored){return null;}
         }
         if(seq<0)return null;
-        CpHudState state=new CpHudState(seq,dialog&&(inGame||!gameKnown),gameKnown,inGame,heroId,lookKnown,look&&(inGame||!gameKnown));
+        CpHudState state=new CpHudState(seq,dialog&&(inGame||!gameKnown),gameKnown,inGame,heroId,lookKnown,look&&(inGame||!gameKnown),
+                bindsHero,sideKnown&&inGame,side);
         System.arraycopy(trays,0,state.trays,0,3);
         for(String[] f:slots){
             try{
@@ -100,7 +114,8 @@ public final class CpHudState {
         for(String[] n:named){
             String name=n[2].trim();
             if(!CpIconStore.validKey(n[1])||name.isEmpty()||name.length()>64)continue;
-            (n[0].equals("power")?state.powerIcons:state.inspIcons).put(name.toLowerCase(Locale.ROOT),n[1]);
+            if(n[0].equals("power")&&state.powerIcons.put(name.toLowerCase(Locale.ROOT),n[1])==null&&state.powerList.size()<256)state.powerList.add(new String[]{name,n[1]});
+            else if(n[0].equals("insp"))state.inspIcons.put(name.toLowerCase(Locale.ROOT),n[1]);
         }
         return state;
     }
@@ -119,6 +134,8 @@ public final class CpHudState {
         if(action.inspirationName()!=null)return inspIcons.get(action.inspirationName().toLowerCase(Locale.ROOT));
         return null;
     }
+    /** 14.0.1: the hero's click and toggle powers, {display name, picture key} each (the editor offers them). */
+    public List<String[]> powers(){return Collections.unmodifiableList(powerList);}
     /** Every picture key the file names. */
     public Set<String> iconKeys(){
         Set<String> keys=new LinkedHashSet<>();
