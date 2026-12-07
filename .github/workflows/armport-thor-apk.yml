@@ -344,7 +344,7 @@ jobs:
             server programs, old reports, downloads), ticked as suggested; "Remove ticked" removes
             them all in one go without another scan. The scan no longer stops at a folder it
             cannot read, which blocked every clean-up in 0.13.100.
-          - Game screen size: Setup tab, "Game screen size for next launch": 800 x 600 (as before),
+          - Game screen size: Options tab, "Game screen size for next launch": 800 x 600 (as before),
             1024 x 768, 1280 x 720, 1280 x 960, 1600 x 900, 1920 x 1080. The app also accepts a
             size chosen in the game's own options (in 0.13.100, 1280 x 720 ended the session). A
             larger screen costs frame rate.
