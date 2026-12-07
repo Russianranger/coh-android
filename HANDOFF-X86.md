@@ -623,6 +623,100 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 14.0.1 (116): arrange the controller HUD, side colours, look at entry, one-scan storage, game screen size
+
+Owner, 2026-12-07 00:27 CST, 0.13.100 on the Thor (exports 20261204-032709 setup, -032742
+play, 20261207-060612 play; storage report 20261204-033439; a screenshot of the game's
+options at 1280 x 720 under "Session finished"): what each controller block holds, by drag
+and drop or a menu ("power slot 1 ... on action bar 1/2/3"), "preferably both similar to how
+console port does it"; "a lag between when the character entered the world and when I could
+effectively use mouse look. Preferably this would be initiated prior to world entry"; storage
+"blocked", "requires a full scan every time", "only removes part of it"; "I tried to switch
+the screen to 1280x720 - this caused the session to crash"; the add-on "repositioned",
+villains red, heroes blue, "maybe ... an opacity", "ultimately this will replace the power
+bars"; "release this as a main release as version 14.0.1". The version name is the owner's;
+the version code goes on (116). Tag `coh-atlas-gameplay-v14.0.1`, `--latest`, not a
+pre-release.
+
+**Exports.** Dec 7 (Prima, Atlas Park): app error "Local display connection failed: RFB
+framebuffer size exceeds bounds: 1280x720" (`InteractiveRfbClient` took at most 1024x768);
+client connected 06:02:19, hero observed 06:03:26 (`native_ready_to_observation_ms` 67479:
+`character_zoning.native_ready_record` used `legacy_ready`, the entity log, for map 1);
+binds typed at +370.8 s, look 4.5 s later; Play to world 363 s (the early zone was 71, the
+last saved hero's; Prima's is 1). Dec 4 (Ralakar): passed, 188 s, `look_on`/`look_off` 7,
+`icons_written` 41. Storage report: `complete` false, `cleanup_allowed` false, "errno=13
+... at m2/runtime-6e58e908458ad4fd/rootfs/opt/coh-navigation" (a PRoot mount point folder
+without permissions), 59.1 GB allocated in 1,117,467 entries, `client_state` 38.5 GB, old
+runtimes 11.3 GB counted before the stop, 59 candidates. Guest `state_inventory`: 51
+`local-login-server-*`, 45 `-zones`, 9 `-atlas-park`, 20 `character-map-payload-*`, 7 + 4
+`character-server-data-*`, 2 `shared-server-data-*`. Also: Primalist `Upheaval` (Hunter,
+Primal, Prowler forms) are PowerRedirectors without valid powers (server log; game data);
+`ServerDataCache` makes no new copy at 16 generations (11 there).
+
+**Screen size.** `COH_CLIENT_SCREEN=WxH`, one of 800x600, 1024x768, 1280x720, 1280x960,
+1600x900, 1920x1080 (the same list in `diagnostic.CLIENT_SCREENS`, the launcher's
+`client_screens` and `ClientInput.SCREENS`; anything else is 800x600). The guest starts
+Xvnc with that `-geometry`; `armport-launcher.exe` passes `-screen W H`. App: preference
+`client-screen` (Options, "Game screen size for next launch", only while idle);
+`InteractiveRfbClient` and `ClientInput` take frames up to 1920x1200, so a size chosen in
+the game's own options is followed. The evidence capture is the top-left 800x600 (all of a
+smaller desktop); the app's PixelCopy samples stay 800x600.
+
+**Look at entry** (client patch 0144). `ARMPORT_HUD_ENTRY=N` (from `COH_CONSOLEPORT_LOOK`,
+the app's saved look setting: "0" binds only, 60 to 360 a speed): in `armportHudStatePoll`,
+for each new hero id in the world, `bindListLoad(NULL, 1)` and `inpArmportStickLookEntry(N)`
+(cursor to the window's middle, look on, 4,000 ms of counted time before the silence watch
+of 0143 applies; the first pointer change ends the grace). Lines `ARMPORT_HUD_ENTRY_V1 on=1
+look=`, `ARMPORT_HUD_ENTRY_V1 hero= binds=1 look=`, `ARMPORT_STICK_LOOK_V1 entry=1 speed=
+grace_ms=`; state lines `binds ID` and `side 0|1|2`. App: `CpController` writes the bind
+file when the session starts and takes `binds ID` for the typed `/bind_load` (which stays as
+the fallback and for changed binds); `CpInput.lookTick` adopts a look the game reports.
+Guest: `owned_console_ready(1, ...)` before `legacy_ready` for Atlas Park.
+
+**Arranging, colours, place** (`CpHudEditor`, `CpHudView` arrange mode, `CpScheme` `x`, `y`,
+`theme`). Setup, "Arrange the controller HUD (on the game)": tap a block for a menu (tray
+slot, a power of this hero from the `power` lines, another action, a ring, a power or an
+inspiration by name, nothing); drag block onto block to swap; drag a power from the row
+onto a block (`power:NAME`); drag elsewhere to move the HUD (`x` up to 0.5, `y` up to 0.85
+of the view); size, opacity, colours in the bar. Colours follow `side` (hero 0xff3399ff,
+villain 0xffd23c3c, Praetorian 0xff9a9aa6) unless `theme` says hero or villain.
+
+**Storage** (`StorageSweep`, `StorageSweepFiles`, `ClientService.STORAGE_SWEEP`,
+`STORAGE_SWEEP_REMOVE`, `ClientActivity.showStorage`). One scan, tolerant of unreadable
+folders (`Fs.open` = chmod 0700 and retry); items `runtime:<name>`, `sessions`,
+`server-data`, `server-programs`, `reports`, `downloads` (not ticked); removal of the ticked
+items from the plan without a rescan, each path checked by `allowed(item, path, current
+runtime)`, going on past failures and listing them. Kept: newest 2 sessions, newest 3
+reports, generations the last 3 sessions used, the newest payload. `StorageAudit` stays for
+its other callers.
+
+**CI at `d210da4cd`** (pack run 46808367434, 1.2.0, unchanged; `8659c16c0` is the same code
+with one wrong word in the release notes, its build 47773062687 cancelled while queued):
+
+| Run | What | Result |
+| --- | --- | --- |
+| 47773192265 | build | success (0144 compiles, ARM64) |
+| 47788392571 | trusted (APK source) | zone 367.0 s / 23.6 s |
+| 47794609592 | mission on the spare, `controller` | success. `CONTROLLER_ENTRY_V1`: 0.002 s after the connection the state had `look 1`, `binds 1`, `side 0`; taken over, `look_while_held` 1, `look_after_off` 0; client `entry_on` 1, `entry_binds` 1, `entry_looks` 1. `looks`: command 18 frames yaw 108 pitch 0 (the entry look, 2 s at full push), command 14 frames yaw 198 (4 s), silent 8 frames yaw 0. No `/bind_load` typed; five chords `interact_nothing` 5. Pictures 5 written. `MISSION_FINISHED_V1` arrival 9.692 s after map 915's server left. `RELOG_PROBE_V1` logins 2, `LoginCount` 1 to 3. `ready_records` from the console 2 and 33, entity log 0 |
+| 47800620135 | APK, published (full release, latest) | 94,085,720 bytes, sha256 `407aabde05065cd24754c78bd2278978219b5c3ba938c3826d67ae7bd6ed5e43`, signer unchanged, downloaded and hashed; 54 guest files equal the commit; 18 of 106 entries differ from 0.13.100; descriptor in the APK `13660e1a…332d` |
+
+Not shown: anything of the Android side (arranger, storage screen, colours, the size list:
+desktop-Java tests with stand-ins for Android's views and for the file system); the game
+started at another size than 800x600 or switched while it runs (no CI path: the host script
+reads fixed places; tests: the receiver accepts 1280x720 mid-stream, the three size lists
+are equal, the launcher's parser compiled with gcc); `owned_console_ready(1)` in the Thor's
+case, a hero on Atlas Park while another zone is the early one (CI's Atlas hero already went
+through the console route; `test_stock_travel` only); `side` 1 and 2; the x86 client at another size (`assets/runtime/client-launcher.exe` in the
+APK is the donor's and still passes `-screen 800 600`; only `armport-launcher.exe` in
+`armport-client.zip` has `-screen %d %d`, checked in the published APK); the i686 reference
+build of 0139 to 0144; two heroes, base and account probes. Open: Play to world 363 s for a
+hero who was not saved last (the early zone is the last saved hero's); the look is not
+restarted by the game when the same hero returns from the character list (the app does it);
+the game's own trays are still drawn; the 16-generation limit of `ServerDataCache`; sweep
+items do not cover `gpu-probe-prefix-*`, `armport-native-*`, `armport-client-*`,
+`gpu-profile-*` (the plan's `kept` and `largest_kept_session_area` show their size in the
+next export). Sheet: `THOR-TEST-14.0.1.md`.
+
 ## 0.13.100 (115): the game's pictures on the controller HUD; mouse look
 
 Owner, 2026-12-03 13:46 CST, 0.13.99 on the Thor (exports 20261203-194010 setup, -194024

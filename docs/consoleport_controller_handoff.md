@@ -119,6 +119,39 @@ while in mouselook mode, so implement something similar here".
 
 ---
 
+### 14.0.1 (2026-12-07): arranging on the game, side colours, binds and look at entry
+
+Owner, after 0.13.100 on the Thor: "I want to be able to adjust what is in each block - whether
+that is drag and drop or a menu ... preferably both similar to how console port does it"; "a lag
+between when the character entered the world and when I could effectively use mouse look.
+Preferably this would be initiated prior to world entry"; "repositioned ... villains ... red ...
+heroes ... blue ... maybe ... an opacity ... ultimately this will replace the power bars".
+
+- **Arrange mode** (`CpHudEditor`, `CpHudView.beginEdit`): Setup, "Arrange the controller HUD (on
+  the game)". The HUD view takes the touches: a tap on a block calls `EditListener.blockTapped`
+  (menus: tray slot, a power of this hero, another action, a ring, a power or an inspiration by
+  name, nothing); a drag from block to block is `Draft.swap`; a drag from the palette (the hero's
+  `power` lines, paged) is `Draft.place(..., "power:NAME")`; any other drag moves the HUD. The bar
+  has the shown trigger set, size, opacity, colours, "HUD to the middle", the spare key count,
+  Cancel and Save. The controller is not live for the game while it is open (`dialogOpen`), the
+  state is still read.
+- **Scheme**: `x`, `y` (shift of the HUD as a fraction of the view, at most 0.5 and 0.85) and
+  `theme` (`auto`, `hero`, `villain`); a scheme of 0.13.99 or 0.13.100 loads with the middle and
+  `auto`.
+- **Colours**: state line `side 0|1|2` (client patch 0144: hero, villain, Praetoria);
+  `CpHudView.themeColor`.
+- **Entry** (client patch 0144, `ARMPORT_HUD_ENTRY`): the client loads `keybinds.txt` and starts
+  the stick look for each hero that enters; state line `binds ID`. `CpController` writes the bind
+  file at session start, takes `binds ID == hero id` as the load, and `CpInput` adopts the look.
+  The typed `/bind_load` remains for binds changed while a hero is in the world and for a client
+  without the patch.
+- **Not done**: hiding the game's own trays; rings' slices in arrange mode (still in the bindings
+  dialog); a look restarted by the game when the same hero comes back from the character list
+  (the app starts that one, as in 0.13.100).
+- **CI** (run 47794609592): the script types no `/bind_load`; `CONTROLLER_ENTRY_V1` shows the
+  look on and the binds loaded at the hero's connection, the look taken over, turned 108 degrees
+  in 2 s and ended by its chord. The Android classes did not run.
+
 ## 1. Status at a glance
 
 | Part | Where (staged) | Installed to | State |
