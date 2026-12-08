@@ -78,33 +78,23 @@ class ClientInteractiveDiagnostic(startup.ClientStartupDiagnostic):
                                   r'xrandr|settings|esize_desktop|map_window|WindowPos|create_gl|drawable|monitor|virtual', re.I)
 
     def screen_probe_tick(self, ready_at):
-        """Probe branch x86/probe-1402: the X windows of a launch at another size, with COH_SCREEN_PROBE_MODE
-        holding words: "follow" resizes the game's X window and its same-sized children to the root; "trace"
-        keeps Wine's own lines about windows and modes. Records only; never the reason a session fails."""
+        """CI's launch at another screen size (COH_SCREEN_PROBE_MODE, never set by the app): the X windows as
+        the guest sees them two and eight seconds after the client is ready and, with the word "trace",
+        Wine's own lines about windows and modes. Records only; never the reason a session fails.
+
+        14.0.2: this is how the cause of the picture in a corner was found (run 48003530049): the game's
+        X window and its child were 800x600 in a 1280x720 root, and Wine's lines showed a resize to
+        800x600 after each of the game's steps to 1280x720, which was the launcher's own window guard."""
         mode = os.environ.get('COH_SCREEN_PROBE_MODE', '')
         if not mode or ready_at is None:
             return
         state = self.__dict__.setdefault('_screen_probe_state', {'step': 0})
-        record = self.ctx.report.setdefault('client_screen_probe', {'mode': mode, 'trees': [], 'actions': []})
+        record = self.ctx.report.setdefault('client_screen_probe', {'mode': mode, 'trees': []})
         waited = time.monotonic() - ready_at
         try:
             if state['step'] == 0 and waited >= 2:
                 state['step'] = 1
-                tree = self.observer.tree()
-                record['trees'].append(tree)
-                if 'follow' in mode and tree:
-                    game = next((kid for kid in tree.get('children', []) if 'PID:' in kid.get('name', '') and kid['mapped'] == 2), None)
-                    if game is not None and (game['w'], game['h']) != (tree['w'], tree['h']):
-                        old = (game['w'], game['h'])
-                        self.observer.move_resize(game['id'], 0, 0, tree['w'], tree['h'])
-                        record['actions'].append({'window': game['id'], 'from': list(old), 'to': [tree['w'], tree['h']]})
-                        pending = list(game.get('children', []))
-                        while pending:
-                            kid = pending.pop()
-                            if (kid['w'], kid['h']) == old:
-                                self.observer.move_resize(kid['id'], kid['x'], kid['y'], tree['w'], tree['h'])
-                                record['actions'].append({'child': kid['id'], 'from': list(old), 'to': [tree['w'], tree['h']]})
-                            pending.extend(kid.get('children', []))
+                record['trees'].append(self.observer.tree())
             elif state['step'] == 1 and waited >= 8:
                 state['step'] = 2
                 record['trees'].append(self.observer.tree())

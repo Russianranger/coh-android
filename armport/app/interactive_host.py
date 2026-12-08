@@ -1431,10 +1431,12 @@ def require_controller_probe(report, observer):
     # The script's steps after the request run only on an 800x600 frame: the display kept its size.
     require(shown.get('frame') == [800, 600] and gone.get('frame') == [800, 600],
             'The display did not keep its size after the screen size request: ' + json.dumps(asked)[:400])
-    # The dialog's button is read from the picture (printed above as a frame). Run 47984060425 did not
-    # find it; whether it was not shown or not read is open, so this is reported and not required.
-    print('SCREEN_DIALOG_V1 ' + json.dumps({'shown': shown.get('found'), 'gone_after_click': gone.get('found') is False},
-                                           separators=(',', ':')), flush=True)
+    # The dialog's button is read from the picture (printed above as a frame): reported, not required. In
+    # runs 47984060425 and 47996182255 a new hero's "Welcome!" dialog was in front of it; the script
+    # answers that one first now ("welcome").
+    welcome = asked.get('welcome') if isinstance(asked.get('welcome'), dict) else {}
+    print('SCREEN_DIALOG_V1 ' + json.dumps({'welcome_answered': welcome.get('found'), 'shown': shown.get('found'),
+                                           'gone_after_click': gone.get('found') is False}, separators=(',', ':')), flush=True)
 
 
 # 14.0.2: the launch at another screen size than 800x600. Every scripted step reads an 800x600
@@ -1569,37 +1571,21 @@ def set_stopped_launch_aside(state, session):
             source.rename(aside / name)
 
 
-SCREEN_LAUNCH_VARIANTS = (          # probe branch x86/probe-1402: what makes the picture fill the display?
-    ('created', ['COH_SCREEN_PROBE_MODE=tree']),
-    ('follow', ['COH_SCREEN_PROBE_MODE=tree,follow']),
-    ('unmanaged', ['COH_SCREEN_PROBE_MODE=tree,unmanaged']),
-    ('trace', ['COH_SCREEN_PROBE_MODE=tree,trace']))
-
-
 def screen_launches(command, first, previous, args):
-    """The launches at SCREEN_LAUNCH, one for each variant; every result is recorded."""
-    result, last, fills = {}, None, {}
-    for label, options in SCREEN_LAUNCH_VARIANTS:
-        key = 'screen_launch' if label == 'created' else 'screen_launch_' + label
-        try:
-            result[key] = screen_launch_probe(command, first, previous if last is None else last, args,
-                                              created=last is None, label=label, options=options)
-        except Exception as error:
-            result[key] = {'error': {'type': type(error).__name__, 'message': str(error)[:300]}}
-        last = result[key].get('session_id', last)
-        fills[label] = result[key].get('fills')
-    print('SCREEN_LAUNCH_COMPARED_V1 ' + json.dumps(fills, separators=(',', ':')), flush=True)
-    return result, last
+    """The launch at SCREEN_LAUNCH with the X window tree recorded (the caller requires "fills")."""
+    result = {}
+    try:
+        result['screen_launch'] = screen_launch_probe(command, first, previous, args)
+    except Exception as error:
+        result['screen_launch'] = {'error': {'type': type(error).__name__, 'message': str(error)[:400]}}
+    return result, result['screen_launch'].get('session_id')
 
 
-def screen_launch_probe(command, first, previous, args, created=True, label='created', options=()):
-    """One launch at SCREEN_LAUNCH, measured at the login screen, then stopped. created=False: with the game's
-    old window creation (800x600, enlarged afterwards), for comparison. Returns the record ("fills", "error")."""
+def screen_launch_probe(command, first, previous, args, label='created', options=('COH_SCREEN_PROBE_MODE=tree',)):
+    """One launch at SCREEN_LAUNCH, measured at the login screen, then stopped. Returns the record ("fills",
+    "error"). The session before it (previous) completed: its reports are archived as before a reopen."""
     session = secrets.token_hex(16)
-    if created:
-        reopen.archive_completed_reports(args.work / 'state', previous)
-    else:
-        set_stopped_launch_aside(args.work / 'state', previous)
+    reopen.archive_completed_reports(args.work / 'state', previous)
     reopen.reset_session_requests(args.work / 'state')
     probe = reopen.reopen_command(command, first, session)
     probe.insert(probe.index('/usr/bin/python3'), 'COH_ARMPORT_GRAPHICS_PROFILE=effects_off')
@@ -2584,8 +2570,8 @@ def main():
             # saved the hero: nothing in the long reopen session can keep them from running.
             screens, stopped = screen_launches(command, first, first, args)
             result.update(screens)
-            set_stopped_launch_aside(args.work / 'state', stopped)
-            raise ValueError('Probe branch x86/probe-1402: the launches are done; the reopen session is not run')
+            if stopped is not None:
+                set_stopped_launch_aside(args.work / 'state', stopped)
         before = reopen.persistent_profile_identity(args.work)
         if screens is None:
             reopen.archive_completed_reports(args.work / 'state', first)

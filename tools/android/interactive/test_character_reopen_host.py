@@ -399,6 +399,7 @@ class CharacterReopenHostTests(unittest.TestCase):
                  'pointer_back_after_look',
                  # 14.0.2 (patch 0145): another screen size is asked for, as the game's options window does;
                  # the game keeps its size and answers with a dialog, which is read and closed by its button.
+                 'check_welcome_dialog', 'dismiss_welcome_dialog', 'settle_after_welcome_dialog',
                  'open_screen_size_chat', 'type_screen_size', 'submit_screen_size', 'settle_after_screen_size',
                  'check_screen_size_dialog', 'dismiss_screen_size_dialog', 'settle_after_screen_size_dialog',
                  'verify_screen_size_dialog_gone', 'pointer_back_after_screen_size'])
@@ -442,7 +443,8 @@ class CharacterReopenHostTests(unittest.TestCase):
                     mock.patch.object(character, 'read_rendered_account', return_value=(True, 'whole-account-ocr')), \
                     mock.patch.object(character, 'read_button', side_effect=lambda _f, _e, label, step, *_args:
                         (((200, 72, 95), 'actual-thorhero-ocr') if label == 'THORHERO' else
-                         ((401, 331, 95), 'screen-dialog-ok') if step == 'check_screen_size_dialog' else (None, 'no-help-dialog'))):
+                         ((401, 331, 95), 'screen-dialog-ok') if step == 'check_screen_size_dialog' else
+                         ((399, 357, 95), 'welcome-none') if (step, label) == ('check_welcome_dialog', 'None') else (None, 'no-help-dialog'))):
                 target = names.index('open_quit_chat')
                 for _ in range(400):
                     if script.action == names.index('chord_ctrl_f3'):
@@ -486,6 +488,9 @@ class CharacterReopenHostTests(unittest.TestCase):
             self.assertIn(b'/screen 1280 720', typed)
             clicks = [struct.unpack('!BBHH', item)[2:] for item in connection.sent if item[0] == 5 and item[1] == 1]
             self.assertIn((401, 331), clicks)
+            # The new hero's "Welcome!" dialog was answered first, by its middle button, before the size was asked for.
+            self.assertEqual((screen['welcome']['found'], screen['welcome']['position']), (True, [399, 357]))
+            self.assertLess(clicks.index((399, 357)), clicks.index((401, 331)))
             # 14.0.1: at the hero's entry this state said the look was over: recorded, nothing pressed, no wait.
             entry = script.result['controller_probe']['entry']
             self.assertEqual((entry['action'], entry['taken_over'], entry['waited_seconds']), ('entry_look_taken_over_or_over', False, 0.0))

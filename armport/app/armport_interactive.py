@@ -789,11 +789,7 @@ class ArmPortClient:
         # on the mapped window left it at its old size in a larger desktop (Thor, 2026-12-07).
         environment['ARMPORT_SCREEN_FIXED'] = '%dx%d' % (width, height)
         environment['ARMPORT_SCREEN_SIZES'] = ','.join('%dx%d' % size for size in base.CLIENT_SCREENS)
-        # The game creates its window at that size from the start (the picture did not follow a window
-        # enlarged afterwards: Thor, 2026-12-07, a launch at 1280x720). COH_SCREEN_CREATE=0, CI only:
-        # the old creation at 800x600, for the comparison launch of interactive_host.
-        if os.environ.get('COH_SCREEN_CREATE', '') == '0':
-            environment['ARMPORT_SCREEN_CREATE'] = '0'
+        # With it the game also creates its window at that size (ARMPORT_SCREEN_V1 created=WxH).
         self.ctx.report['client_screen'] = {'format': 1, 'width': width, 'height': height,
                                             'asked': os.environ.get(base.CLIENT_SCREEN_ENV, '')[:16]}
         environment = self.controller_environment(environment)
@@ -808,21 +804,9 @@ class ArmPortClient:
                 if key in self.wine_env:
                     environment[key] = self.wine_env[key]
         command = ['/usr/bin/env', '-C', str(self.armport_work), *self.launcher_command()]
-        probe_mode = os.environ.get('COH_SCREEN_PROBE_MODE', '')
-        if probe_mode:
-            # Probe branch x86/probe-1402: Wine's own lines about windows and modes; windows not left to a
-            # window manager (there is none on this display).
-            if 'trace' in probe_mode:
-                environment['WINEDEBUG'] = 'err+all,fixme-all,+x11drv,+xrandr,+x11settings'
-            key = r'HKCU\Software\Wine\X11 Driver'
-            if 'unmanaged' in probe_mode:
-                done = self.ctx.run('probe-unmanaged', [self.args.wine, 'reg', 'add', key, '/v', 'Managed', '/d', 'N', '/f'],
-                                    timeout=60, env=self.wine_env, check=False)
-            else:
-                done = self.ctx.run('probe-managed', [self.args.wine, 'reg', 'delete', key, '/v', 'Managed', '/f'],
-                                    timeout=60, env=self.wine_env, check=False)
-            self.ctx.report.setdefault('client_screen_probe', {'mode': probe_mode, 'trees': [], 'actions': []})['registry'] = \
-                str(done.get('output'))[-160:]
+        if 'trace' in os.environ.get('COH_SCREEN_PROBE_MODE', ''):
+            # CI's screen size launch only: Wine's own lines about windows and display modes.
+            environment['WINEDEBUG'] = 'err+all,fixme-all,+x11drv,+xrandr,+x11settings'
         child = self.ctx.start(label, command, env=environment)
         self.client = LoggedClient(child, self.armport_work / 'armport_stdio.txt')
 

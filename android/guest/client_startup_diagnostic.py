@@ -743,7 +743,7 @@ class XObserver:
         return result
 
     def tree(self, depth=3):
-        """Probe branch: the root and its windows of some size with their children (bounded)."""
+        """The root and its windows of some size with their children (bounded); for CI's screen size launch."""
         def node(window, level):
             record = self.attributes(window)
             if record is None:
@@ -760,11 +760,6 @@ class XObserver:
         result = node(self.root, 0)
         self.lib.XSync(self.display, False)
         return result
-
-    def move_resize(self, window, x, y, width, height):
-        self.lib.XMoveResizeWindow.argtypes = [C.c_void_p, C.c_ulong, C.c_int, C.c_int, C.c_uint, C.c_uint]
-        self.lib.XMoveResizeWindow(self.display, window, x, y, width, height)
-        self.lib.XSync(self.display, False)
 
     def capture(self, path):
         # 14.0.1: the game may run at another size than 800x600, and may change it while it runs.

@@ -288,7 +288,7 @@ class HostCheck(unittest.TestCase):
             self.assertEqual((fixed['guest']['game']['last'], fixed['script']['shown']['found'], fixed['script']['gone']['found']),
                              ('1280x720', True, False))
             # 14.0.2: the size must have stayed, the request must be in the guest's report, and the dialog must have been there and gone.
-            self.assertEqual(json.loads(lines[5][len('SCREEN_DIALOG_V1 '):]), {'shown': True, 'gone_after_click': True})
+            self.assertEqual(json.loads(lines[5][len('SCREEN_DIALOG_V1 '):]), {'welcome_answered': None, 'shown': True, 'gone_after_click': True})
             for change in ({'kept.game.fixed': 0}, {'kept.game.asks': 0}, {'kept.game.asks': 2}, {'kept.game.last': None}, {'kept.game.last': '800x600'},
                            {'kept.game.offered': False}, {'kept.game': None}, {'kept.width': 1280}, {'kept.height': 720},
                            {'kept.game.created': None}, {'kept.game.created': '1280x720'},
