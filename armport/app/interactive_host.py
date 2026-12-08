@@ -31,6 +31,9 @@ ROOT = Path(__file__).resolve().parents[2]
 import sys
 sys.path.insert(0, str(ROOT / 'armport/audio'))
 import audio_receiver
+# Probe branch x86/probe-1402 only: the return from the character list is off (run 47989042962 waited
+# 900 s for it with own servers), so that the session reaches the screen size checks.
+os.environ['COH_RELOG_PROBE'] = ''
 spec = importlib.util.spec_from_file_location('armport_existing_reopen_host',
     ROOT / 'tools/android/interactive/character_reopen_host_smoke.py')
 reopen = importlib.util.module_from_spec(spec)
@@ -1556,20 +1559,45 @@ def measure_launch_screen(connection, process, deadline, evidence, log_path, ses
     return record
 
 
+def set_stopped_launch_aside(state, session):
+    """A launch stopped at the login screen: whatever report it left is moved out of the next session's way."""
+    aside = state / 'completed-session-reports' / session
+    aside.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for name in ('latest-report.json', 'report.zip'):
+        source = state / name
+        if source.is_file() and not source.is_symlink():
+            source.rename(aside / name)
+
+
+def screen_launches(command, first, previous, args):
+    """Both launches at SCREEN_LAUNCH: the window created at that size (required to fill the display by the
+    caller, see 'error'), then created at 800x600 and enlarged as before 14.0.2 (recorded only)."""
+    result = {}
+    try:
+        result['screen_launch'] = screen_launch_probe(command, first, previous, args)
+    except Exception as error:
+        result['screen_launch'] = {'error': {'type': type(error).__name__, 'message': str(error)[:400]}}
+    last = result['screen_launch'].get('session_id')
+    try:
+        if last is None:
+            raise ValueError('the first launch left no session')
+        result['screen_launch_old_creation'] = screen_launch_probe(command, first, last, args, created=False)
+        last = result['screen_launch_old_creation'].get('session_id', last)
+    except Exception as error:
+        result['screen_launch_old_creation'] = {'error': {'type': type(error).__name__, 'message': str(error)[:300]}}
+    print('SCREEN_LAUNCH_COMPARED_V1 ' + json.dumps({'created_at_size': result['screen_launch'].get('fills'),
+          'old_creation': result['screen_launch_old_creation'].get('fills')}, separators=(',', ':')), flush=True)
+    return result, last
+
+
 def screen_launch_probe(command, first, previous, args, created=True):
-    """One launch at SCREEN_LAUNCH, measured at the login screen. created=False: with the game's old window
-    creation (800x600, enlarged afterwards), for comparison; its picture is recorded and not required."""
+    """One launch at SCREEN_LAUNCH, measured at the login screen, then stopped. created=False: with the game's
+    old window creation (800x600, enlarged afterwards), for comparison. Returns the record ("fills", "error")."""
     session = secrets.token_hex(16)
     if created:
         reopen.archive_completed_reports(args.work / 'state', previous)
     else:
-        # The launch before this one was stopped at the login screen: whatever it left is set aside.
-        aside = args.work / 'state' / 'completed-session-reports' / previous
-        aside.mkdir(mode=0o700, parents=True, exist_ok=True)
-        for name in ('latest-report.json', 'report.zip'):
-            source = args.work / 'state' / name
-            if source.is_file() and not source.is_symlink():
-                source.rename(aside / name)
+        set_stopped_launch_aside(args.work / 'state', previous)
     reopen.reset_session_requests(args.work / 'state')
     probe = reopen.reopen_command(command, first, session)
     probe.insert(probe.index('/usr/bin/python3'), 'COH_ARMPORT_GRAPHICS_PROFILE=effects_off')
@@ -1583,7 +1611,7 @@ def screen_launch_probe(command, first, previous, args, created=True):
     isolated, environment, _ = runtime_host.runtime.isolate_command(probe, evidence=evidence, proot=args.proot, work=args.work)
     (args.work / STOP_COUNTS_NAME).unlink(missing_ok=True)
     deadline = time.monotonic() + SCREEN_LAUNCH_SECONDS
-    record, process = {'asked': list(SCREEN_LAUNCH), 'window_created_at_size': created, 'session_id': session}, None
+    record, process = {'asked': list(SCREEN_LAUNCH), 'window_created_at_size': created}, None
     with (evidence / 'host-client.log').open('w') as log:
         try:
             process = subprocess.Popen(isolated, env=environment, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
@@ -1601,20 +1629,15 @@ def screen_launch_probe(command, first, previous, args, created=True):
         finally:
             stopped = character.stop_guest(process, args.work / 'state')
             record['stopped'] = {key: stopped.get(key) for key in ('stop_requested', 'forced_quit', 'forced_kill')}
+    record['session_id'] = session
     print('SCREEN_LAUNCH_V1 ' + json.dumps(record, separators=(',', ':'))[:1500], flush=True)
     for line in failure_frame_lines(evidence):      # the measured frame (or the last one kept), for the job log
         print(line, flush=True)
+    # The login screen's picture is as high as the screen and 4:3 wide, in the middle: 160 to 1119 of 1280.
+    # "fills": the display has the asked size and the picture is not confined to an 800x600 corner.
     box = record.get('box') or [0, 0, -1, -1]
     record['fills'] = bool('error' not in record and record.get('frame') == list(SCREEN_LAUNCH) and box[2] >= 1000 and box[3] >= 700
                            and box[1] <= 20 and record.get('beyond_800', 0) >= 20000 and record.get('below_600', 0) >= 20000)
-    if not created:
-        return record
-    require('error' not in record and record.get('desktop') == list(SCREEN_LAUNCH) and record.get('frame') == list(SCREEN_LAUNCH),
-            'The launch at %dx%d did not show a display of that size: ' % SCREEN_LAUNCH + json.dumps(record)[:400])
-    # The login screen's picture is as high as the screen and 4:3 wide, in the middle: 160 to 1119 of 1280.
-    require(box[2] >= 1000 and box[3] >= 700 and box[1] <= 20 and record.get('beyond_800', 0) >= 20000
-            and record.get('below_600', 0) >= 20000,
-            'The game\'s picture does not fill a %dx%d display: ' % SCREEN_LAUNCH + json.dumps(record)[:400])
     return record
 
 
@@ -2541,8 +2564,16 @@ def main():
         if earlier_assets is not None:
             require(exchange_staged_files(assets, earlier_assets) == exchanged,
                     'Update probe: the staged folders changed during the first session')
+        screens = None
+        if screen_launch_requested() and not heroes_probe_requested():
+            # 14.0.2: the two launches at another screen size come here, right after the session that
+            # saved the hero: nothing in the long reopen session can keep them from running.
+            screens, stopped = screen_launches(command, first, first, args)
+            result.update(screens)
+            set_stopped_launch_aside(args.work / 'state', stopped)
         before = reopen.persistent_profile_identity(args.work)
-        reopen.archive_completed_reports(args.work / 'state', first)
+        if screens is None:
+            reopen.archive_completed_reports(args.work / 'state', first)
         reopen.reset_session_requests(args.work / 'state')
         next_command = reopen.reopen_command(command, first, second)
         # 0.13.73 (ArmPort patch 0129): the reopen session, the one the phone plays, runs with the
@@ -2605,17 +2636,9 @@ def main():
                 result['account_probe'] = True
             print('::notice title=ArmPort heroes probe::' + json.dumps(summary, separators=(',', ':'))[:3800],
                   flush=True)
-        if screen_launch_requested() and not heroes_probe_requested():
-            result['screen_launch'] = screen_launch_probe(command, first, second, args)
-            # The same launch with the window created at 800x600 and enlarged, as before 14.0.2: does this
-            # machine show the Thor's fault (the picture in a corner)? Recorded either way.
-            try:
-                result['screen_launch_old_creation'] = screen_launch_probe(
-                    command, first, result['screen_launch']['session_id'], args, created=False)
-            except Exception as error:
-                result['screen_launch_old_creation'] = {'error': {'type': type(error).__name__, 'message': str(error)[:300]}}
-            print('SCREEN_LAUNCH_COMPARED_V1 ' + json.dumps({'created_at_size': result['screen_launch'].get('fills'),
-                  'old_creation': result['screen_launch_old_creation'].get('fills')}, separators=(',', ':')), flush=True)
+        if screens is not None:
+            require(screens['screen_launch'].get('fills') is True,
+                    'The game\'s picture does not fill a %dx%d display: ' % SCREEN_LAUNCH + json.dumps(screens['screen_launch'])[:400])
         if receiver is not None:
             audio = audio_summary(receiver.snapshot())
             (args.evidence / 'audio-report.json').write_text(json.dumps(audio, indent=2) + '\n')

@@ -532,12 +532,15 @@ class LaunchAtAnotherSizeInCi(unittest.TestCase):
         source = (ROOT / 'armport/app/interactive_host.py').read_text()
         self.assertEqual(host.SCREEN_LAUNCH, (1280, 720))
         self.assertIn("probe.insert(probe.index('/usr/bin/python3'), 'COH_CLIENT_SCREEN=%dx%d' % SCREEN_LAUNCH)", source)
-        self.assertIn("result['screen_launch'] = screen_launch_probe(command, first, second, args)", source)
-        # The comparison launch (the window created at 800x600 and enlarged) is recorded and never required.
-        self.assertIn("command, first, result['screen_launch']['session_id'], args, created=False)", source)
+        # Both launches come right after the creation session; the comparison launch (the window created at
+        # 800x600 and enlarged) is recorded and never required; the first must fill the display.
+        self.assertIn("screens, stopped = screen_launches(command, first, first, args)", source)
+        self.assertIn("result['screen_launch_old_creation'] = screen_launch_probe(command, first, last, args, created=False)", source)
         self.assertIn("probe.insert(probe.index('/usr/bin/python3'), 'COH_SCREEN_CREATE=0')", source)
-        self.assertIn("    if not created:\n        return record\n    require('error' not in record", source)
-        self.assertIn("require(box[2] >= 1000 and box[3] >= 700 and box[1] <= 20 and record.get('beyond_800', 0) >= 20000", source)
+        self.assertIn("require(screens['screen_launch'].get('fills') is True,", source)
+        self.assertLess(source.index("screens, stopped = screen_launches(command, first, first, args)"),
+                        source.index("reopened = run_session(next_command, args.work, args.evidence / 'reopen'"))
+        self.assertIn("box[2] >= 1000 and box[3] >= 700", source)
         with unittest.mock.patch.dict(host.os.environ, {'COH_CONTROLLER_PROBE': '1'}, clear=False):
             host.os.environ.pop(host.SCREEN_LAUNCH_ENV, None)
             self.assertTrue(host.screen_launch_requested())
