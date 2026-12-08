@@ -61,7 +61,7 @@ public final class CpInput {
             "A","B","X","Y","L1","R1","L2","R2","L3","R3","Start","Select","DpadUp","DpadDown","DpadLeft","DpadRight")));
     /** Same analog-as-button hysteresis as ControllerInput (triggers and hat). */
     static final float PRESS=ControllerInput.PRESS,RELEASE=ControllerInput.RELEASE;
-    static final long FLASH_MS=160,TAP_MS=80,RING_TAP_MS=350,POINTER_AWAKE_MS=4000,HINT_MS=1600;
+    static final long FLASH_MS=160,TAP_MS=80,RING_TAP_MS=350,POINTER_AWAKE_MS=4000,HINT_MS=1600,CHAT_ENTER_MS=700;
     static final float RING_POINT=.5f;
     /** Mouse look: waits before the look chord is pressed again, tries, the pointer's stay after "off", the beat's period (it varies by LOOK_BEAT_VARY_MS so no steady frame time of the game falls in step with it), the stick's curve. */
     static final long LOOK_RETRY_MS=800,LOOK_SLOW_RETRY_MS=5000,LOOK_BLIND_RETRY_MS=1500,LOOK_SETTLE_MS=350,LOOK_BEAT_MS=120,LOOK_BEAT_VARY_MS=32;
@@ -84,6 +84,9 @@ public final class CpInput {
     private CpScheme scheme=CpScheme.defaults();
     private CpBindFile.Result binds=CpBindFile.generate(scheme);
     private boolean active,dialogOpen,awakeShown,menus;
+    // 14.0.3: the game has loaded this scheme's bind file (true also for a game that does not say); its chat line is open.
+    private boolean bindsReady=true,chatOpen;
+    private long chatEnterAt;
     private final Set<String> held=new HashSet<>();
     private Ring ring;
     // The one chord down: its atoms, the button keeping it down (null once released) and its earliest release.
@@ -178,7 +181,29 @@ public final class CpInput {
     }
     public boolean lookMode(){return lookMode;}
     public boolean lookParked(){return lookParked;}
-    private boolean lookWanted(){return active&&lookMode&&lookReady&&!menus&&!dialogOpen;}
+    private boolean lookWanted(){return active&&lookMode&&lookReady&&!menus&&!dialogOpen&&!chatOpen;}
+    /**
+     * 14.0.3 (owner, 2026-12-08: after Save in the arranger "the controls mess up ... its like thw
+     * controls shift"): a scheme's chords are made anew from its layout, so they mean something
+     * only to a game that has loaded the same bind file. Until the game says it has (client patch
+     * 0146), a command sends nothing and says why.
+     */
+    public void setBindsReady(boolean ready){bindsReady=ready;}
+    public boolean bindsReady(){return bindsReady;}
+    /**
+     * 14.0.3 (same report: "the chat box continuously gets typed into"): while the game's chat line
+     * has the keyboard no bind runs and a chord with a letter is typed into it. Commands then send
+     * nothing and say so, the look is not asked for, and B closes the line (Escape empties it; Enter
+     * on the empty line leaves it, sent only if the game still reports the line open).
+     */
+    public void setChatOpen(boolean open){if(open!=chatOpen){chatOpen=open;if(!open)chatEnterAt=0;changed();}}
+    public boolean chatOpen(){return chatOpen;}
+    /** True when the command may go out; else the hint says why not. */
+    private boolean commandsOpen(long now){
+        if(chatOpen){showHint("The chat line is open: B closes it",now);return false;}
+        if(!bindsReady){showHint("The game is loading this layout",now);return false;}
+        return true;
+    }
     private void park(boolean parked){
         lookParked=parked;lookBeatAt=0;aimedX=0;aimedY=0;
         if(look!=null)look.parked(parked);
@@ -238,6 +263,8 @@ public final class CpInput {
         long now=clock.now();
         if(chord!=null&&chordButton==null&&now>=chordUntil)releaseChord();
         for(Iterator<Tap> it=nativeTaps.iterator();it.hasNext();){Tap tap=it.next();if(now>=tap.at){it.remove();sink.button(tap.action,false);}}
+        // B on an open chat line: Escape emptied it; if the game still reports it open after CHAT_ENTER_MS, Enter leaves it.
+        if(chatEnterAt!=0&&now>=chatEnterAt){chatEnterAt=0;if(chatOpen){releaseChord();sink.button("Enter",true);nativeTaps.add(new Tap("Enter",now+TAP_MS));}}
         boolean awake=pointerAwake(now);
         if(awake!=awakeShown){awakeShown=awake;changed();}
         if(hintUntil!=0&&now>=hintUntil){hintUntil=0;hint="";changed();}
@@ -248,7 +275,7 @@ public final class CpInput {
         for(String action:new ArrayList<>(heldNatives.values()))sink.button(action,false);
         heldNatives.clear();
         for(Tap tap:nativeTaps)sink.button(tap.action,false);
-        nativeTaps.clear();held.clear();ring=null;hint="";hintUntil=0;
+        nativeTaps.clear();held.clear();ring=null;hint="";hintUntil=0;chatEnterAt=0;
         // A parked pointer goes back to the middle: nothing turns while this class is not listening.
         stickX=0;stickY=0;
         if(lookParked&&look!=null&&(aimedX!=0||aimedY!=0)){aimedX=0;aimedY=0;look.aim(0,0,lookBeat);}
@@ -261,12 +288,17 @@ public final class CpInput {
         if(menus){menuButton(b);return;}
         if(ring!=null){ringButton(b,now);return;}
         int set=set();
+        if(chatOpen&&set==0&&b.equals("B")){
+            releaseChord();
+            sink.button("Escape",true);nativeTaps.add(new Tap("Escape",now+TAP_MS));chatEnterAt=now+CHAT_ENTER_MS;
+            return;
+        }
         if(set==0&&pointerAwake(now)&&(b.equals("A")||b.equals("B"))){holdNative(b,b.equals("A")?"MouseLeft":"Escape");return;}
         String id=scheme.action(b,set);
         CpAction action=CpAction.find(id);
         if(action==null){showHint("Nothing on "+(set==0?"":CpScheme.setLabel(set)+" + ")+buttonLabel(b)+" yet",now);return;}
         switch(action.kind){
-            case RING:ring=new Ring(action.target,b,now,!scheme.hold);return;
+            case RING:if(commandsOpen(now))ring=new Ring(action.target,b,now,!scheme.hold);return;
             case NATIVE:nativeAction(b,action.target,now);return;
             default:command(action,b,now);
         }
@@ -293,6 +325,7 @@ public final class CpInput {
         }
     }
     private void command(CpAction action,String button,long now){
+        if(!commandsOpen(now))return;
         String keys=binds.chordFor(action.id);
         if(keys==null){showHint("No spare key left for "+action.label+" (see ConsolePort bindings)",now);return;}
         // "+" commands (jump) stay down with the button; any other command only needs the press,
@@ -349,6 +382,7 @@ public final class CpInput {
         CpAction action=CpAction.find(id);
         if(action==null){showHint("That slice is empty",now);return;}
         if(action.kind==CpAction.Kind.NATIVE){nativeAction(null,action.target,now);return;}
+        if(!commandsOpen(now))return;
         String keys=binds.chordFor(action.id);
         if(keys==null){showHint("No spare key left for "+action.label,now);return;}
         pressChord(keys,null,now);                                  // a tap: tick releases it after TAP_MS

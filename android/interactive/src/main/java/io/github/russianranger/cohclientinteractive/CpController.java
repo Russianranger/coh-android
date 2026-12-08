@@ -36,6 +36,10 @@ import java.util.concurrent.*;
  *    taken at once; /bind_load is still typed after Save, and for a game without that line.
  *    The scheme's start mode and speed go to the next launch (Host.entryLook). CpHudEditor
  *    arranges the HUD on the game (showEditor).
+ *  - 14.0.3: the game follows the bind file and names the one it has loaded (client patch 0146). With such
+ *    a game nothing is typed, at entry or after Save: the commands wait (CpInput.setBindsReady) until the
+ *    game names this scheme's file, and they rest while its chat line is open (setChatOpen). /bind_load
+ *    is typed only for a game that does not say, or one that has not followed after CpFollow.GIVE_UP_MS.
  */
 final class CpController {
     interface Host {
@@ -73,6 +77,8 @@ final class CpController {
     private boolean enabled,polling,dialogOpen,bindsDirty=true;
     private String loadedFor="",loadError="",seenSession="";
     private long nextLoadAttempt,loadedAt;
+    /** 14.0.3: whether the game has this scheme's bind file (client patch 0146). */
+    private final CpFollow follow=new CpFollow();
     /** Pictures being read, and the tries and next try of those that could not be read. */
     private final java.util.Set<String> picturesLoading=new java.util.HashSet<>();
     private final java.util.Map<String,long[]> pictureFailures=new java.util.HashMap<>();
@@ -169,7 +175,7 @@ final class CpController {
      */
     void refresh(String session,boolean commandReady,boolean inFront,boolean world){
         if(!session.equals(seenSession)){   // another client: nothing is known yet
-            seenSession=session;game=CpHudState.EMPTY;shownBytes=null;heroId=0;bindsSeenFor="";
+            seenSession=session;game=CpHudState.EMPTY;shownBytes=null;heroId=0;bindsSeenFor="";follow.reset();
             hud.clearPictures();picturesLoading.clear();pictureFailures.clear();input.lookReset();
         }
         // 14.0.1: the bind file is there before a hero is: the game loads it at the hero's entry (client patch 0144).
@@ -184,11 +190,24 @@ final class CpController {
         if(live||arranging&&enabled&&!session.isEmpty())startPolling();else stopPolling();
         boolean inGame=game.gameKnown?game.inGame:world;
         input.setMenus(enabled&&!inGame);
-        // Mouse look: its chords are binds, so they wait for this hero's binds (and for /bind_load to be typed out).
         long uptime=SystemClock.uptimeMillis();
-        input.setLookReady(enabled&&inGame&&!session.isEmpty()&&!bindsDirty&&(session+"/"+heroId).equals(loadedFor)&&uptime-loadedAt>=LOOK_AFTER_LOAD_MS);
+        // 14.0.3 (client patch 0146): the game reads the bind file again by itself when it changes and says which
+        // file it has. Its word decides: the chords go out once it names this scheme's file, and nothing is typed.
+        // (Until 14.0.2 a Save changed the chords at once and typed /bind_load; when that did not arrive whole the
+        // game kept the old binds for the new chords and the chat line stayed open.)
+        String hero=session+"/"+heroId;
+        follow.step(enabled&&inGame&&!session.isEmpty()&&game.bindsFileKnown&&game.bindsHero>0&&game.bindsHero==heroId,hero,game.bindsFile,input.binds().hash(),live,uptime);
+        boolean follows=follow.follows,matched=follow.matched;
+        // The file is written at Save and when the launch made the folder; again if the game still names another.
+        if(follow.rewrite&&writeBinds())bindsWrittenFor=session;
+        if(follow.gaveUpNow){bindsDirty=true;nextLoadAttempt=0;}
+        if(matched){loadedFor=hero;bindsDirty=false;}
+        input.setBindsReady(!follows||matched);
+        input.setChatOpen(enabled&&inGame&&game.chat);
+        // Mouse look: its chords are binds, so they wait for this hero's binds (without the game's word: for /bind_load to be typed out).
+        input.setLookReady(follows?matched:enabled&&inGame&&!session.isEmpty()&&!bindsDirty&&hero.equals(loadedFor)&&uptime-loadedAt>=LOOK_AFTER_LOAD_MS);
         input.setLookReport(game.lookKnown,game.look);
-        if(!enabled||session.isEmpty()||!commandReady||!inGame)return;
+        if(!enabled||session.isEmpty()||!commandReady||!inGame||follows)return;
         // Once for each hero that enters the world in this session (the game keeps binds with the hero).
         // The last hero named counts: while a zone loads the client writes no state for longer than
         // STALE_MS, and that pause must not read as another hero and type /bind_load again.

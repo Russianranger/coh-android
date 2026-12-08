@@ -1,7 +1,7 @@
 name: ArmPort Thor APK (M5 candidate)
 
 # User-authorized M5 development: build and sign COH Atlas
-# Gameplay 14.0.2, the 0.13.36 app plus the ARM64 client option, for the M5
+# Gameplay 14.0.3, the 0.13.36 app plus the ARM64 client option, for the M5
 # Thor play test. Uploads a workflow artifact; publish_release=true (only for a
 # user-approved candidate) also publishes it as a GitHub pre-release.
 on:
@@ -238,7 +238,7 @@ jobs:
               'target', 'status', 'source_commit', 'ndk_version', 'compiler', 'files', 'patches',
               'ioctl_command_filter_patch', 'corresponding_sources')}))
           EOF
-      - name: Build and sign COH Atlas Gameplay 14.0.2
+      - name: Build and sign COH Atlas Gameplay 14.0.3
         env: {COH_INTERACTIVE_KEYSTORE_PASSWORD: android}
         run: |
           mkdir -p out/thor
@@ -265,7 +265,7 @@ jobs:
             --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
             --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --keystore "$RUNNER_TEMP/coh-retained-signing/coh-client-interactive.jks" \
-            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-14.0.2.apk "${server_args[@]}"
+            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-14.0.3.apk "${server_args[@]}"
       - name: Remove retained signing material
         if: always()
         run: rm -rf "$RUNNER_TEMP/coh-retained-signing"
@@ -293,7 +293,7 @@ jobs:
           EOF
       - uses: actions/upload-artifact@v4
         with:
-          name: coh-atlas-gameplay-14.0.2-apk
+          name: coh-atlas-gameplay-14.0.3-apk
           path: out/thor/
           retention-days: 30
           if-no-files-found: error
@@ -308,25 +308,47 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: coh-atlas-gameplay-14.0.2-apk
+          name: coh-atlas-gameplay-14.0.3-apk
           path: apk
-      - name: Publish the 14.0.2 release
+      - name: Publish the 14.0.3 release
         env: {GH_TOKEN: '${{ github.token }}'}
         run: |
           set -euo pipefail
           cd apk
-          test -f COH-Atlas-Gameplay-14.0.2.apk
-          sha256sum COH-Atlas-Gameplay-14.0.2.apk > COH-Atlas-Gameplay-14.0.2.apk.sha256
+          test -f COH-Atlas-Gameplay-14.0.3.apk
+          sha256sum COH-Atlas-Gameplay-14.0.3.apk > COH-Atlas-Gameplay-14.0.3.apk.sha256
           # The pack this APK pins (its build report's record names the pack's release).
           pack=$(python3 -c "import json, sys; r = json.load(open('thor-apk-build-report.json')).get('navigation_map_pack'); print('https://github.com/' + sys.argv[1] + '/releases/tag/' + r['release_tag'] if r else 'its release (see the test sheet)')" "$GITHUB_REPOSITORY")
           cat > notes.md <<EOF
-          COH Atlas Gameplay 14.0.2 for the AYN Thor: single-player City of Heroes, client and servers on the device.
+          COH Atlas Gameplay 14.0.3 for the AYN Thor: single-player City of Heroes, client and servers on the device.
 
           Source ${GITHUB_SHA} on ${GITHUB_REF_NAME}; APK run ${GITHUB_RUN_ID}; qualified app runtime ${M4_RUN_ID}.
           In-place update over the installed app; it keeps app data, the saved hero and imported assets.
-          A fix for 14.0.1 (Android version code 117 after 116), published as a full release like it.
+          A fix for 14.0.2 (Android version code 118 after 117), published as a full release like it.
 
-          New in 14.0.2 (owner, 2026-12-07, after 14.0.1 on the Thor: "The storage fix worked great
+          New in 14.0.3 (owner, 2026-12-08, after 14.0.2 on the Thor: "The resolution is working, no
+          issues there. When attempting to edit the consoleport ui, the movement worka, but after
+          saving it the controls mess up, the mouse doesnt engage mouse look, the chat box
+          continuously gets typed into, its like thw controls shift"):
+          - What happened: each layout gives its commands their keys in the layout's order, so a
+            changed layout moves commands to other keys. On Save the app used the new keys at once
+            and typed /bind_load into the game's chat line for the game to follow; nothing told
+            it whether the game had. The session's report shows that line typed once after Save
+            and the game never taking the mouse look key again. It does not show which key went
+            wrong. When the game keeps the old layout, every button runs another command, and an
+            open chat line takes the keys' letters: what you saw.
+          - The game now follows the layout by itself: it reads the bind file again when it
+            changes and says which one it has loaded. The app types nothing, at entry or after
+            Save. The buttons wait until the game names the saved layout (a moment; a button
+            pressed in between says "The game is loading this layout").
+          - While the game's chat line is open the controller's commands rest and say so, and B
+            closes the line. Before, their keys were typed into it.
+          - CI replaces the layout the way Save does, types nothing, and requires the game to load
+            it and to run a moved command on its new key and not on the old one.
+          - Not shown in CI: the arranger and the Save button themselves (no Android code runs
+            there); the app's waiting and the B button on the device.
+
+          From 14.0.2 (owner, 2026-12-07, after 14.0.1 on the Thor: "The storage fix worked great
           ... The resolution however, did not. The screen is off center"; and after trying the
           app's own setting: "i tried that and it didnt work"):
           - What happened in 14.0.1: at 1280 x 720 the display had that size, but the game's picture
@@ -624,7 +646,7 @@ jobs:
           Unchanged: any character name the game accepts, one hero per saved game; every zone can
           start; at most two zone servers (three with the optional one); supergroup bases are not served; the full-window view, gear button
           and controller.
-          Test sheet: THOR-TEST-14.0.2.md.
+          Test sheet: THOR-TEST-14.0.3.md.
           EOF
           if [ "$SERVER_OPTION" = true ]; then
             echo "Servers: the CI-built MapServer with trusted prepared data by default (device-run in 0.13.69); unticking Fast server runs the 0.13.36 MapServer." >> notes.md
@@ -633,7 +655,7 @@ jobs:
           else
             echo "Servers: shipping MapServer, so the prepared server caches still load. The Fast server option has no effect in this build." >> notes.md
           fi
-          gh release create "coh-atlas-gameplay-v14.0.2" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --latest --title "COH Atlas Gameplay 14.0.2" --notes-file notes.md \
-            COH-Atlas-Gameplay-14.0.2.apk COH-Atlas-Gameplay-14.0.2.apk.sha256
-          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v14.0.2"
+          gh release create "coh-atlas-gameplay-v14.0.3" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --latest --title "COH Atlas Gameplay 14.0.3" --notes-file notes.md \
+            COH-Atlas-Gameplay-14.0.3.apk COH-Atlas-Gameplay-14.0.3.apk.sha256
+          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v14.0.3"

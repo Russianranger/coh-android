@@ -19,6 +19,10 @@ import java.util.*;
  *   binds 12                   the hero whose entry into the world loaded the bind file in the
  *                              game itself (client patch 0144; 0: none yet)
  *   side 0                     0 hero, 1 villain, 2 in Praetoria (client patch 0144)
+ *   bindsfile 81c5a2f0         the bind file the game loaded last, as CpBindFile.hash of its bytes
+ *                              (client patch 0146; 00000000: none yet). The game reads the file
+ *                              again by itself when it changes
+ *   chat 0                     1 while the game's chat line has the keyboard (client patch 0146)
  *   tray 0 1                   kind (0 powexec_slot, 1 altslot, 2 alt2slot) and the tray shown (1-10)
  *   slot 0 3 640 1 Fire Blast  kind, slot 1-10, ready 0-1000, flags, display name (rest of the line)
  *   icon 0 3 fireblast_blast   the slot's picture (client patch 0142): CpIconStore reads the file
@@ -50,6 +54,11 @@ public final class CpHudState {
     /** 14.0.1: the file carried a side line; 0 hero, 1 villain, 2 in Praetoria. */
     public final boolean sideKnown;
     public final int side;
+    /** 14.0.3: the file carried a bindsfile line (a client with patch 0146); the hash of the bind file it loaded last (0: none). */
+    public final boolean bindsFileKnown;
+    public final int bindsFile;
+    /** 14.0.3: the game's chat line has the keyboard (binds do not run; keys are typed into it). */
+    public final boolean chat;
     /** The hero's click and toggle powers the file lists, as {display name, picture key}, in the file's order. */
     private final List<String[]> powerList=new ArrayList<>();
     /** [kind][slot 1-10]: display name or null, ready 0-1000, flags, picture key or null. */
@@ -58,8 +67,10 @@ public final class CpHudState {
     private final int[] trays=new int[3];
     /** Display name in lower case → picture key: the hero's powers and the inspirations carried. */
     private final Map<String,String> powerIcons=new HashMap<>(),inspIcons=new HashMap<>();
-    private CpHudState(){seq=-1;dialog=false;gameKnown=false;inGame=false;heroId=0;lookKnown=false;look=false;bindsHero=0;sideKnown=false;side=0;}
-    private CpHudState(int seq,boolean dialog,boolean gameKnown,boolean inGame,int heroId,boolean lookKnown,boolean look,int bindsHero,boolean sideKnown,int side){
+    private CpHudState(){seq=-1;dialog=false;gameKnown=false;inGame=false;heroId=0;lookKnown=false;look=false;bindsHero=0;sideKnown=false;side=0;bindsFileKnown=false;bindsFile=0;chat=false;}
+    private CpHudState(int seq,boolean dialog,boolean gameKnown,boolean inGame,int heroId,boolean lookKnown,boolean look,int bindsHero,boolean sideKnown,int side,
+            boolean bindsFileKnown,int bindsFile,boolean chat){
+        this.bindsFileKnown=bindsFileKnown;this.bindsFile=bindsFile;this.chat=chat;
         this.seq=seq;this.dialog=dialog;this.gameKnown=gameKnown;this.inGame=inGame;this.heroId=heroId;this.lookKnown=lookKnown;this.look=look;
         this.bindsHero=bindsHero;this.sideKnown=sideKnown;this.side=side;
     }
@@ -69,7 +80,7 @@ public final class CpHudState {
         if(data==null||data.length==0||data.length>MAX_BYTES)return null;
         String[] lines=new String(data,StandardCharsets.UTF_8).split("\r?\n");
         if(lines.length<3||!lines[0].equals("COHHUD 1")||!lines[lines.length-1].equals("end"))return null;
-        int seq=-1,heroId=0,bindsHero=0,side=0;boolean dialog=false,gameKnown=false,inGame=false,lookKnown=false,look=false,sideKnown=false;
+        int seq=-1,heroId=0,bindsHero=0,side=0,bindsFile=0;boolean dialog=false,gameKnown=false,inGame=false,lookKnown=false,look=false,sideKnown=false,bindsFileKnown=false,chat=false;
         List<String[]> slots=new ArrayList<>(),icons=new ArrayList<>(),named=new ArrayList<>();int[] trays=new int[3];
         for(int i=1;i<lines.length-1;i++){
             String[] f=lines[i].split(" ",6);
@@ -86,6 +97,8 @@ public final class CpHudState {
                     case "look":if(f.length==2&&(f[1].equals("0")||f[1].equals("1"))){lookKnown=true;look=f[1].equals("1");}break;
                     case "binds":if(f.length==2){int id=Integer.parseInt(f[1]);if(id>=0)bindsHero=id;}break;
                     case "side":if(f.length==2&&f[1].matches("[012]")){sideKnown=true;side=Integer.parseInt(f[1]);}break;
+                    case "bindsfile":if(f.length==2&&f[1].matches("[0-9a-f]{8}")){bindsFileKnown=true;bindsFile=(int)Long.parseLong(f[1],16);}break;
+                    case "chat":if(f.length==2)chat=f[1].equals("1");break;
                     case "icon":if(f.length==4)icons.add(f);break;
                     case "power":case "insp":{String[] n=lines[i].split(" ",3);if(n.length==3)named.add(n);}break;
                     default:break;
@@ -94,7 +107,7 @@ public final class CpHudState {
         }
         if(seq<0)return null;
         CpHudState state=new CpHudState(seq,dialog&&(inGame||!gameKnown),gameKnown,inGame,heroId,lookKnown,look&&(inGame||!gameKnown),
-                bindsHero,sideKnown&&inGame,side);
+                bindsHero,sideKnown&&inGame,side,bindsFileKnown,bindsFile,chat&&inGame);
         System.arraycopy(trays,0,state.trays,0,3);
         for(String[] f:slots){
             try{

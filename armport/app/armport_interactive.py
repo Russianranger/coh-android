@@ -517,9 +517,15 @@ def client_screen_record(captured):
     return record
 
 
+# 14.0.3 (patch 0146): each bind file the client loaded: at a hero's entry (reloads as before) and when the file changed.
+CONTROLLER_BINDS_LINE = re.compile(rb'ARMPORT_HUD_BINDS_V1 hero=(\d{1,10}) hash=([0-9a-f]{8}) reloads=(\d{1,6})')
+
+
 def controller_client_record(captured):
-    """What the client printed for the controller layer (patches 0139, 0142 and 0143)."""
+    """What the client printed for the controller layer (patches 0139, 0142, 0143 and 0146)."""
     record = client_line_counts(captured, CONTROLLER_LINES)
+    record['binds_files'] = [{'hero': int(match.group(1)), 'sum': match.group(2).decode(), 'reloads': int(match.group(3))}
+                             for match in CONTROLLER_BINDS_LINE.finditer(captured)][-8:]
     written = [match.group(1) for match in CONTROLLER_ICON_LINE.finditer(captured)]
     record['icons_written'], record['icons_refused'] = written.count(b'1'), written.count(b'0')
     record['looks'] = [{'why': match.group(1).decode(), 'frames': int(match.group(2)), 'yaw_degrees': int(match.group(3)),

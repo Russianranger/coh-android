@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[3]
 JAVA = ROOT / 'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive'
 MOCKUP = ROOT / 'integrations/consoleport/reference/consoleport_hud_mockup.dc.html'
 PACKAGE = 'io.github.russianranger.cohclientinteractive'
-CP_SOURCES = ('CpAction', 'CpBindFile', 'CpBindingsDialog', 'CpController', 'CpHudEditor', 'CpHudState', 'CpHudView', 'CpIcons',
+CP_SOURCES = ('CpAction', 'CpBindFile', 'CpBindingsDialog', 'CpController', 'CpFollow', 'CpHudEditor', 'CpHudState', 'CpHudView', 'CpIcons',
               'CpIconStore', 'CpInput', 'CpLook', 'CpScheme', 'CpSvgPath')
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(ROOT / 'tools/android/interactive'))
@@ -779,6 +779,86 @@ public final class CpDesktopTest {
         System.out.println("entrylook ok");
     }
 
+    /**
+     * 14.0.3 (owner, 2026-12-08, after Save in the arranger: "the controls mess up, the mouse doesnt engage mouse
+     * look, the chat box continuously gets typed into, its like thw controls shift"): the chords of a changed
+     * layout wait for the game's word that it has that layout's bind file, and rest while its chat line is open.
+     */
+    static void follow(){
+        // The sum the game makes of the file (client patch 0146): FNV-1a, never 0.
+        need(CpBindFile.hash("a".getBytes(StandardCharsets.US_ASCII))==0xe40c292c&&CpBindFile.hash("foobar".getBytes(StandardCharsets.US_ASCII))==0xbf9cf968,"FNV-1a");
+        need(CpBindFile.hash(new byte[0])==0x811c9dc5&&CpBindFile.hash(new byte[]{(byte)0xff})!=0,"empty and high bytes");
+        CpScheme first=CpScheme.defaults();
+        CpScheme.Draft d=new CpScheme.Draft(first);d.swap("A",0,"B",0);CpScheme swapped=d.build();
+        CpBindFile.Result a=CpBindFile.generate(first),b=CpBindFile.generate(swapped);
+        need(a.hash()==CpBindFile.hash(a.bytes())&&a.hash()!=b.hash(),"another layout is another file");
+        // What went wrong: exchanging two blocks moves their commands to each other's chords.
+        need(a.chordFor("jump").equals(b.chordFor("unselect"))&&a.chordFor("unselect").equals(b.chordFor("jump")),"the chords follow the layout's order");
+        // The state's two lines.
+        String text="COHHUD 1\nseq 3\ngame 1 12\nui 0\nlook 0\nbinds 12\nside 0\nbindsfile "+String.format("%08x",a.hash())+"\nchat 1\nend\n";
+        CpHudState s=CpHudState.parse(text.getBytes(StandardCharsets.UTF_8));
+        need(s.bindsFileKnown&&s.bindsFile==a.hash()&&s.chat&&s.bindsHero==12,"bindsfile and chat");
+        CpHudState none=CpHudState.parse(text.replace("bindsfile "+String.format("%08x",a.hash()),"bindsfile 00000000").replace("chat 1","chat 0").getBytes(StandardCharsets.UTF_8));
+        need(none.bindsFileKnown&&none.bindsFile==0&&!none.chat,"no file yet");
+        CpHudState old=CpHudState.parse("COHHUD 1\nseq 3\ngame 1 12\nui 0\nbinds 12\nend\n".getBytes(StandardCharsets.UTF_8));
+        need(!old.bindsFileKnown&&!old.chat,"a client before patch 0146 says neither");
+        need(!CpHudState.parse(text.replace("bindsfile "+String.format("%08x",a.hash()),"bindsfile 12AB").getBytes(StandardCharsets.UTF_8)).bindsFileKnown,"eight lower-case hex digits");
+        need(!CpHudState.parse(text.replace("game 1 12","game 0 12").getBytes(StandardCharsets.UTF_8)).chat,"no chat line outside the world");
+        need(!CpHudState.EMPTY.bindsFileKnown&&!CpHudState.EMPTY.chat,"nothing known without a file");
+
+        // CpFollow: the game's word decides once it names a loaded file for this hero.
+        CpFollow f=new CpFollow();
+        f.step(false,"s/12",0,a.hash(),true,1000);need(!f.follows&&!f.matched&&!f.rewrite&&!f.gaveUpNow,"a game that does not say: the old way");
+        f.step(true,"s/12",a.hash(),a.hash(),true,1100);need(f.follows&&f.matched,"the game has this scheme's file");
+        // Save: the scheme's file is another one until the game has read it.
+        f.step(true,"s/12",a.hash(),b.hash(),true,2000);need(f.follows&&!f.matched&&!f.rewrite&&!f.gaveUpNow,"saved: wait");
+        f.step(true,"s/12",a.hash(),b.hash(),true,2400);need(f.follows&&!f.matched,"still waiting");
+        f.step(true,"s/12",b.hash(),b.hash(),true,2600);need(f.follows&&f.matched,"the game read the new file");
+        // A game that does not follow: the file is written again, then the wait ends for this hero only, once.
+        f.step(true,"s/12",b.hash(),a.hash(),true,10000);
+        f.step(true,"s/12",b.hash(),a.hash(),true,10000+CpFollow.REWRITE_MS-1);need(!f.rewrite,"not yet");
+        f.step(true,"s/12",b.hash(),a.hash(),true,10000+CpFollow.REWRITE_MS);need(f.rewrite&&f.follows,"written again");
+        f.step(true,"s/12",b.hash(),a.hash(),true,10000+CpFollow.REWRITE_MS+16);need(!f.rewrite,"once per period");
+        f.step(true,"s/12",b.hash(),a.hash(),true,10000+CpFollow.GIVE_UP_MS);need(f.gaveUpNow&&!f.follows&&!f.matched&&!f.rewrite,"given up");
+        f.step(true,"s/12",b.hash(),a.hash(),true,10000+CpFollow.GIVE_UP_MS+16);need(!f.gaveUpNow&&!f.follows,"stays given up, said once");
+        f.step(true,"s/13",b.hash(),a.hash(),true,30000);need(f.follows&&!f.matched,"another hero: the game's word again");
+        // The menu is open (the state is not read): the wait does not count.
+        CpFollow g=new CpFollow();
+        g.step(true,"s/12",1,2,true,1000);g.step(true,"s/12",1,2,false,1000+CpFollow.GIVE_UP_MS*2);need(g.follows&&!g.gaveUpNow,"no count while the state is not read");
+        g.step(true,"s/12",1,2,true,1000+CpFollow.GIVE_UP_MS*2+16);g.step(true,"s/12",1,2,true,1000+CpFollow.GIVE_UP_MS*2+32);need(g.follows&&!g.gaveUpNow,"counted from when it is read again");
+        g.step(true,"s/12",1,2,true,1000+CpFollow.GIVE_UP_MS*3+16);need(g.gaveUpNow,"then given up");
+        g.reset();g.step(true,"s/12",1,2,true,1);need(g.follows,"another session: nothing given up");
+
+        // CpInput: a command sends nothing until the game has the file; natives and the look-off chord are not held back.
+        Record sink=new Record();Clock clock=new Clock();CpInput in=input(sink,clock);
+        need(in.bindsReady(),"ready unless told otherwise (a game that does not say)");
+        in.setBindsReady(false);
+        press(in,"A");need(sink.take().isEmpty()&&in.hint().equals("The game is loading this layout"),"jump waits: "+in.hint());release(in,"A");
+        press(in,"DpadUp");need(in.ring()==null&&sink.take().isEmpty(),"a ring waits too");release(in,"DpadUp");
+        press(in,"Start");need(sink.take().equals(Collections.singletonList("ClientMenu+")),"the menu never waits");release(in,"Start");
+        in.setBindsReady(true);
+        press(in,"A");need(sink.take().equals(Arrays.asList("ControlLeft+","F1+")),"ready: jump");release(in,"A");clock.t+=CpInput.TAP_MS;in.tick();
+        need(sink.take().equals(Arrays.asList("F1-","ControlLeft-")),"jump up");
+        // The chat line is open: no chord (its letters would be typed), no look; B empties and leaves the line.
+        Aim aim=new Aim();in.setLook(aim);
+        in.setChatOpen(true);in.setLookReady(true);in.tick();
+        need(sink.take().isEmpty()&&aim.take().isEmpty()&&!in.lookParked(),"no look while the chat line is open");
+        press(in,"X");need(sink.take().isEmpty()&&in.hint().equals("The chat line is open: B closes it"),"interact rests: "+in.hint());release(in,"X");
+        in.value("L2",1f);press(in,"A");need(sink.take().isEmpty(),"a tray slot rests");release(in,"A");
+        press(in,"B");need(sink.take().isEmpty(),"LT + B is not the closing B");release(in,"B");in.value("L2",0f);
+        press(in,"B");List<String> closing=sink.take();need(closing.equals(Collections.singletonList("Escape+")),"B: Escape empties the line: "+closing);release(in,"B");
+        clock.t+=CpInput.TAP_MS;in.tick();need(sink.take().equals(Collections.singletonList("Escape-")),"Escape up");
+        clock.t+=CpInput.CHAT_ENTER_MS-CpInput.TAP_MS-1;in.tick();need(sink.take().isEmpty(),"not before CHAT_ENTER_MS");
+        clock.t+=1;in.tick();need(sink.take().equals(Collections.singletonList("Enter+")),"still open: Enter leaves the empty line");
+        clock.t+=CpInput.TAP_MS;in.tick();need(sink.take().equals(Collections.singletonList("Enter-")),"Enter up");
+        // The game closed the line on Escape already: no Enter (it would open the line again).
+        press(in,"B");release(in,"B");sink.take();in.setChatOpen(false);in.setLookReady(false);
+        clock.t+=CpInput.CHAT_ENTER_MS;in.tick();need(sink.take().equals(Collections.singletonList("Escape-")),"closed meanwhile: no Enter");
+        press(in,"X");String[] interact=in.binds().chordFor("interact").split("\\+");
+        need(sink.take().equals(Arrays.asList(interact[0]+"+",interact[1]+"+")),"the line is closed: commands again");
+        System.out.println("follow ok");
+    }
+
     /** 14.0.1: the arrange mode of the HUD (touch), its colours and its place, and the arranger's bar and menus. */
     static void arrange()throws IOException{
         Clock clock=new Clock();Record sink=new Record();
@@ -1100,6 +1180,8 @@ public final class CpDesktopTest {
         if(only.isEmpty()||only.equals("pictures"))pictures();
         if(only.isEmpty()||only.equals("entrylook"))entryLook();
         if(only.isEmpty()||only.equals("arrange"))arrange();
+        if(only.isEmpty()||only.equals("follow"))follow();
+        if(only.equals("bindhash"))System.out.print(String.format("%08x",CpBindFile.generate(CpScheme.defaults()).hash()));
         if(only.equals("bindtext"))System.out.print(CpBindFile.generate(CpScheme.defaults()).text());
     }
 }'''
@@ -1157,6 +1239,18 @@ class ConsolePortJava(unittest.TestCase):
     # 14.0.1 (owner, 2026-12-07).
     def test_a_look_the_game_started_at_entry_is_taken_over_or_ended(self): self.run_case('entrylook')
     def test_arranging_the_hud_by_touch_and_the_arrangers_menus(self): self.run_case('arrange')
+    def test_commands_wait_for_the_games_word_on_the_bind_file_and_rest_while_the_chat_line_is_open(self): self.run_case('follow')
+
+    def test_the_sum_of_the_bind_file_is_the_one_the_game_makes(self):
+        """FNV-1a over the file's bytes, made here a third time; the C side is compiled in test_binds_follow_the_file."""
+        def java_out(case):
+            result = subprocess.run(['java', '-cp', str(self.classes), PACKAGE + '.CpDesktopTest', case], capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+        data, value = java_out('bindtext').encode('ascii'), 0x811c9dc5
+        for byte in data:
+            value = ((value ^ byte) * 16777619) & 0xffffffff
+        self.assertEqual(java_out('bindhash'), '%08x' % (value or 1))
 
     def test_the_default_bind_file_is_the_one_ci_loads_into_the_game(self):
         # CI's controller probe (armport/app/interactive_host.py) plays the app's part with this file:

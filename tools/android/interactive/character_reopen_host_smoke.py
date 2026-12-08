@@ -111,6 +111,15 @@ LOOK_TURN_SECONDS, LOOK_REPORT_SECONDS, LOOK_SILENT_SECONDS = 4, 20, 90
 # which is a bind and so shows the binds too); with the look already over (the game gives a look
 # it started four seconds of counted frames to hear from the app) it records that.
 ENTRY_STATE_SECONDS, ENTRY_BEAT_SECONDS, ENTRY_TURN_SECONDS = 30, 2, 2
+# 14.0.3 (client patch 0146; owner, 2026-12-08, after Save in the app's HUD arranger: "the controls mess
+# up ... the chat box continuously gets typed into, its like thw controls shift"): the game follows the
+# bind file by itself. After the five chords the script does what the app's Save does: it replaces the
+# bind file in one rename with another layout's (CTRL+F3 does nothing now, CTRL+F5 has its command) and
+# types nothing. The state file must name the new file's sum within BINDS_FOLLOW_SECONDS; then CTRL+F5
+# must answer and CTRL+F3 must not. The chat line: the state read with the hero in the world says
+# "chat 0", and the one read while the screen size request's line is open says "chat 1".
+BINDS_FOLLOW_SECONDS = 30
+FOLLOW_CHORDS = (('moved_ctrl_f5', 'CTRL+F5', 0xffe3, 0xffc2), ('old_ctrl_f3', 'CTRL+F3', 0xffe3, 0xffc0))
 # 0.13.99, COH_RELOG_PROBE=1: the hero goes to the game's character list ("/quittocharacterselect",
 # the Quit menu's "Quit to character select") and comes back. The guest must count one more login
 # and the save check must pass with it. With two heroes (the heroes probe sets OTHER_HERO_SLOT)
@@ -143,11 +152,34 @@ def controller_probe_binds():
     return ''.join(line + '\n' for line in lines)
 
 
+def binds_sum(data):
+    """FNV-1a over the bind file's bytes, never 0, as eight hex digits: CpBindFile.hash and the client's armportHudBindsHash."""
+    value = 0x811c9dc5
+    for byte in data:
+        value = ((value ^ byte) * 16777619) & 0xffffffff
+    return '%08x' % (value or 1)
+
+
+def controller_follow_binds():
+    """The probe's bind file after a Save that moved a command: CTRL+F3 does nothing, CTRL+F5 answers."""
+    lines = controller_probe_binds().splitlines()
+    keys = [line.split(' ', 1)[0] for line in lines]
+    old, new = FOLLOW_CHORDS[1][1], FOLLOW_CHORDS[0][1]
+    require(lines[keys.index(old)] == '%s "%s"' % (old, CONTROLLER_COMMAND) and not lines[keys.index(new)].endswith('"%s"' % CONTROLLER_COMMAND),
+            'The controller probe binds do not leave the moved chord free')
+    lines[keys.index(old)], lines[keys.index(new)] = '%s "nop"' % old, '%s "%s"' % (new, CONTROLLER_COMMAND)
+    return ''.join(line + '\n' for line in lines)
+
+
 def controller_probe_actions():
     # 14.0.1: nothing is typed. The game loaded the bind file when the hero entered the world.
     actions = [('pause', 1, 'settle_before_chords')]
     for label, _, modifier, key in CONTROLLER_CHORDS:
         actions += [('chord', (modifier, key), 'chord_' + label), ('pause', 1, 'settle_chord_' + label)]
+    # 14.0.3: another layout's bind file, followed by the game without a typed line; the chat line in the state.
+    actions += [('binds_follow', None, 'second_bind_file_followed')]
+    for label, _, modifier, key in FOLLOW_CHORDS:
+        actions += [('follow_chord', (modifier, key), 'chord_' + label), ('pause', 1, 'settle_chord_' + label)]
     return actions + [('pause', 4, 'wait_controller_pictures'), ('hud_state', None, 'read_controller_state'),
                       ('look_probe', None, 'stick_look_on_turn_off_and_silence'),
                       ('move', (600, 100), 'pointer_back_after_look')] + screen_ask_actions()
@@ -164,7 +196,10 @@ def screen_ask_actions():
     # at a time (run 47996182255: the screen size dialog was not there while it was). It is answered first.
     return [('screen_dialog', 'welcome', 'check_welcome_dialog'), ('optional_ocr_click', None, 'dismiss_welcome_dialog'),
             ('pause', 2, 'settle_after_welcome_dialog'),
-            ('key', 0xff0d, 'open_screen_size_chat'), ('command', SCREEN_ASK, 'type_screen_size'),
+            ('key', 0xff0d, 'open_screen_size_chat'),
+            # 14.0.3 (patch 0146): the state says that the chat line is open.
+            ('pause', 2, 'settle_chat_line_open'), ('hud_state', 'chat_open', 'read_state_with_chat_line_open'),
+            ('command', SCREEN_ASK, 'type_screen_size'),
             ('key', 0xff0d, 'submit_screen_size'), ('pause', 3, 'settle_after_screen_size'),
             ('screen_dialog', 'shown', 'check_screen_size_dialog'), ('optional_ocr_click', None, 'dismiss_screen_size_dialog'),
             ('pause', 2, 'settle_after_screen_size_dialog'), ('screen_dialog', 'gone', 'verify_screen_size_dialog_gone'),
@@ -298,6 +333,7 @@ class ReopenInteraction(character.CharacterInteraction):
             (folder / CONTROLLER_BINDS_NAME).write_text(controller_probe_binds())
             self.result['controller_probe'] = {'binds_sha256': hashlib.sha256(controller_probe_binds().encode()).hexdigest(),
                                                'chords': [], 'state': None, 'looks': [], 'picture': None, 'waits': [],
+                                               'binds_sum': binds_sum(controller_probe_binds().encode()), 'follow': None, 'follow_chords': [],
                                                'screen': {'asked': SCREEN_ASK}}
         self.look_beat = 0
         if probe_requested(RELOG_PROBE_ENV):
@@ -357,6 +393,33 @@ class ReopenInteraction(character.CharacterInteraction):
                 time.sleep(character.KEY_SETTLE_SECONDS)
             self.result['controller_probe']['chords'].append({'action': name, 'modifier': modifier, 'key': key,
                                                                'frame_sequence': sequence})
+            return True
+        if kind == 'follow_chord':
+            modifier, key = value
+            for code, down in ((modifier, 1), (key, 1), (key, 0), (modifier, 0)):
+                connection.sendall(character.struct.pack('!BBHI', 4, down, 0, code))
+                time.sleep(character.KEY_SETTLE_SECONDS)
+            self.result['controller_probe']['follow_chords'].append({'action': name, 'modifier': modifier, 'key': key,
+                                                                      'frame_sequence': sequence})
+            return True
+        if kind == 'binds_follow':
+            # As the app's Save: a temporary file beside it, then one rename. Nothing is typed.
+            folder = self.finish_path.parent.parent / 'socket'
+            text = controller_follow_binds().encode()
+            before = self.look_state()
+            temporary = folder / (CONTROLLER_BINDS_NAME + '.tmp')
+            temporary.write_bytes(text)
+            os.replace(temporary, folder / CONTROLLER_BINDS_NAME)
+            started, reported = time.monotonic(), None
+            while time.monotonic() - started < BINDS_FOLLOW_SECONDS:
+                state = self.look_state()
+                reported = None if state is None else state['bindsfile']
+                if reported == binds_sum(text):
+                    break
+                time.sleep(.2)
+            self.result['controller_probe']['follow'] = {'action': name, 'written': binds_sum(text),
+                'before': None if before is None else before['bindsfile'], 'reported': reported,
+                'seconds': round(time.monotonic() - started, 3)}
             return True
         if kind == 'hud_state':
             folder = self.finish_path.parent.parent / 'socket'
@@ -619,6 +682,9 @@ def read_controller_state(path):
             # 14.0.1 (patch 0144): the hero whose binds the game loaded itself, and the hero's side.
             'binds': next((int(row[1]) for row in fields if row[0] == 'binds' and len(row) == 2 and row[1].isdigit()), None),
             'side': next((row[1] for row in fields if row[0] == 'side' and len(row) == 2), None),
+            # 14.0.3 (patch 0146): the sum of the bind file the game loaded last, and whether its chat line is open.
+            'bindsfile': next((row[1] for row in fields if row[0] == 'bindsfile' and len(row) == 2), None),
+            'chat': next((row[1] for row in fields if row[0] == 'chat' and len(row) == 2), None),
             'icons': len(icons), 'powers': sum(row[0] == 'power' for row in named), 'insps': sum(row[0] == 'insp' for row in named),
             'pictures': {'keys': len(keys), 'valid': sum(item is not None for item in pictures),
                          'sizes': sorted({'%dx%d' % (item['width'], item['height']) for item in pictures if item is not None}),

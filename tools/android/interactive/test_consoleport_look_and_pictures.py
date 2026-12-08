@@ -217,12 +217,13 @@ class GuestRecord(unittest.TestCase):
         record = armport.controller_client_record(captured)
         self.assertEqual(record, {'interact_found': 0, 'interact_nothing': 1, 'look_on': 2, 'look_off': 2,
                                   'entry_on': 0, 'entry_binds': 0, 'entry_looks': 0,          # 14.0.1, patch 0144
+                                  'binds_files': [],                                          # 14.0.3, patch 0146
                                   'icons_written': 2, 'icons_refused': 1,
                                   'looks': [{'why': 'command', 'frames': 64, 'yaw_degrees': 212, 'pitch_degrees': 0},
                                             {'why': 'silent', 'frames': 20, 'yaw_degrees': -31, 'pitch_degrees': 4}]})
         self.assertEqual(armport.controller_client_record(b''), {'interact_found': 0, 'interact_nothing': 0, 'look_on': 0,
                                                                   'look_off': 0, 'entry_on': 0, 'entry_binds': 0, 'entry_looks': 0,
-                                                                  'icons_written': 0, 'icons_refused': 0, 'looks': []})
+                                                                  'binds_files': [], 'icons_written': 0, 'icons_refused': 0, 'looks': []})
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / 'work').mkdir()
@@ -246,17 +247,21 @@ class HostCheck(unittest.TestCase):
 
     def probe(self, **changes):
         state = {'game': [1, 1], 'slots': 5, 'age_seconds': 0.4, 'trays': ['0:1', '1:1', '2:1'], 'look': '0', 'icons': 5, 'powers': 6, 'insps': 0,
-                 'binds': 1, 'side': '0',
+                 'binds': 1, 'side': '0', 'bindsfile': 'bbbb0002', 'chat': '0',          # 14.0.3, patch 0146
                  'pictures': {'keys': 9, 'valid': 9, 'sizes': ['32x32'], 'first': 'archery_snapshot'}}
         # 14.0.1 (patch 0144): the look the game started at the hero's entry comes first; here the script took it over.
         entry = {'state': {'game': [1, 1], 'look': '1', 'binds': 1, 'side': '0'}, 'taken_over': True, 'look_while_held': '1', 'look_after_off': '0'}
         script = {'chords': [{}] * 5, 'state': state, 'look_on': {'look': '1'}, 'look_off': {'look': '0'}, 'look_silent': {'look': '0'},
                   'looks': [], 'entry': entry, 'picture': {'key': 'archery_snapshot', 'width': 32, 'height': 32, 'base64': 'Q09ISUNPTjE='},
+                  # 14.0.3 (patch 0146): the bind file was replaced and nothing typed; the game named the new one, and its open chat line.
+                  'binds_sum': 'aaaa0001', 'follow': {'before': 'aaaa0001', 'written': 'bbbb0002', 'reported': 'bbbb0002', 'seconds': 0.6},
+                  'follow_chords': [{}] * 2, 'chat_open': {'chat': '1'},
                   # 14.0.2 (patch 0145): asked for 1280x720 while it ran, the game kept 800x600 and said so in a dialog.
                   'screen': {'asked': '/screen 1280 720', 'shown': {'found': True, 'frame': [800, 600], 'position': [400, 330]},
                              'gone': {'found': False, 'frame': [800, 600], 'position': None}}}
         kept = {'format': 1, 'width': 800, 'height': 600, 'asked': '', 'game': {'fixed': 1, 'asks': 1, 'last': '1280x720', 'offered': True, 'created': '800x600'}}
-        client = {'interact_found': 0, 'interact_nothing': 5, 'look_on': 3, 'look_off': 3, 'icons_written': 9, 'icons_refused': 0,
+        client = {'interact_found': 0, 'interact_nothing': 6, 'look_on': 3, 'look_off': 3, 'icons_written': 9, 'icons_refused': 0,
+                  'binds_files': [{'hero': 1, 'sum': 'aaaa0001', 'reloads': 0}, {'hero': 1, 'sum': 'bbbb0002', 'reloads': 1}],
                   'entry_on': 1, 'entry_binds': 1, 'entry_looks': 1,
                   'looks': [{'why': 'command', 'frames': 22, 'yaw_degrees': 90, 'pitch_degrees': 0},
                             {'why': 'command', 'frames': 40, 'yaw_degrees': 150, 'pitch_degrees': 0},
@@ -284,11 +289,15 @@ class HostCheck(unittest.TestCase):
             self.assertEqual((entered['guest_entry_look'], entered['client'], entered['script']['taken_over']),
                              (180, {'entry_on': 1, 'entry_binds': 1, 'entry_looks': 1}, True))
             self.assertEqual(lines[3], 'CONTROLLER_PICTURE_V1 key=archery_snapshot width=32 height=32 part=1/1 Q09ISUNPTjE=')
-            fixed = json.loads(lines[4][len('SCREEN_FIXED_V1 '):])
+            # 14.0.3 (patch 0146): the replaced bind file, followed without a typed line.
+            followed = json.loads(lines[4][len('CONTROLLER_FOLLOW_V1 '):])
+            self.assertEqual((followed['first'], followed['follow']['reported'], followed['answers'], followed['chat']),
+                             ('aaaa0001', 'bbbb0002', 6, {'open': '1', 'after': '0'}))
+            fixed = json.loads(lines[5][len('SCREEN_FIXED_V1 '):])
             self.assertEqual((fixed['guest']['game']['last'], fixed['script']['shown']['found'], fixed['script']['gone']['found']),
                              ('1280x720', True, False))
             # 14.0.2: the size must have stayed, the request must be in the guest's report, and the dialog must have been there and gone.
-            self.assertEqual(json.loads(lines[5][len('SCREEN_DIALOG_V1 '):]), {'welcome_answered': None, 'shown': True, 'gone_after_click': True})
+            self.assertEqual(json.loads(lines[6][len('SCREEN_DIALOG_V1 '):]), {'welcome_answered': None, 'shown': True, 'gone_after_click': True})
             for change in ({'kept.game.fixed': 0}, {'kept.game.asks': 0}, {'kept.game.asks': 2}, {'kept.game.last': None}, {'kept.game.last': '800x600'},
                            {'kept.game.offered': False}, {'kept.game': None}, {'kept.width': 1280}, {'kept.height': 720},
                            {'kept.game.created': None}, {'kept.game.created': '1280x720'},
@@ -392,8 +401,9 @@ class AppWiring(unittest.TestCase):
         controller = java('CpController')
         self.assertIn('@Override public void parked(boolean parked){host.lookParked(parked);}', controller)
         self.assertIn('@Override public void aim(float x,float y,int beat){host.lookAim(x,y,beat);}', controller)
-        # The look chords are binds: they wait for this hero's binds and for /bind_load to be typed out.
-        self.assertIn('input.setLookReady(enabled&&inGame&&!session.isEmpty()&&!bindsDirty&&(session+"/"+heroId).equals(loadedFor)&&uptime-loadedAt>=LOOK_AFTER_LOAD_MS);', controller)
+        # The look chords are binds: they wait for this hero's binds: for the game's word that it has this scheme's
+        # file (14.0.3, client patch 0146) or, with a game that does not say, for /bind_load to be typed out.
+        self.assertIn('input.setLookReady(follows?matched:enabled&&inGame&&!session.isEmpty()&&!bindsDirty&&hero.equals(loadedFor)&&uptime-loadedAt>=LOOK_AFTER_LOAD_MS);', controller)
         self.assertIn('if(host.loadBinds()){loadedFor=key;bindsDirty=false;loadedAt=now;}', controller)
         self.assertIn('input.setLookReport(game.lookKnown,game.look);', controller)
         # Another session: its pictures are read anew and nothing is known of its look.

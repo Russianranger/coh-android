@@ -65,6 +65,8 @@ public final class CpBindFile {
         }
         public String text(){StringBuilder b=new StringBuilder();for(String line:lines)b.append(line).append('\n');return b.toString();}
         public byte[] bytes(){return text().getBytes(StandardCharsets.US_ASCII);}
+        /** 14.0.3: what the game reports once it has loaded this file (client patch 0146, CpHudState.bindsFile). */
+        public int hash(){return CpBindFile.hash(bytes());}
         /** The chord for an action id, or null when it is not a command or has no chord. */
         public String chordFor(String actionId){CpAction a=CpAction.find(actionId);return a==null||a.kind!=CpAction.Kind.COMMAND?null:chords.get(a.target);}
     }
@@ -91,6 +93,12 @@ public final class CpBindFile {
         }
         lines.addAll(FIXED);
         return new Result(chords,lines,unassigned);
+    }
+    /** FNV-1a over the file's bytes, never 0 (the game's word for "no file"): the same sum the client makes (uiTray.c, patch 0146). */
+    static int hash(byte[] data){
+        int h=0x811c9dc5;
+        for(byte b:data){h^=b&0xff;h*=16777619;}
+        return h==0?1:h;
     }
     /** Nothing that could end the quoted command or chain another one ($$). */
     static boolean safeCommand(String command){

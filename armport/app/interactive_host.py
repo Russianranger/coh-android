@@ -1373,8 +1373,28 @@ def require_controller_probe(report, observer):
             picture.get('key'), picture.get('width'), picture.get('height'), number + 1, len(parts), part), flush=True)
     require(record.get('binds_linked') is True and record.get('hud_requested') is True,
             'The guest did not link the bind file or name the state file')
-    require(len(script.get('chords', [])) == len(reopen.CONTROLLER_CHORDS) and answers == len(reopen.CONTROLLER_CHORDS),
-            'The game answered %d of %d controller chords' % (answers, len(reopen.CONTROLLER_CHORDS)))
+    # 14.0.3 (patch 0146): the bind file replaced as the app's Save replaces it, and nothing typed. The game
+    # named the first file at the hero's entry and the second one afterwards, loaded each once, and ran the
+    # moved chord's command where the second file has it: one answer more, and none for the chord that lost it.
+    follow = script.get('follow') if isinstance(script.get('follow'), dict) else {}
+    files = client.get('binds_files') if isinstance(client.get('binds_files'), list) else []
+    chat = script.get('chat_open') if isinstance(script.get('chat_open'), dict) else {}
+    print('CONTROLLER_FOLLOW_V1 ' + json.dumps({'first': script.get('binds_sum'), 'follow': follow, 'client': files,
+          'follow_chords': len(script.get('follow_chords', [])), 'answers': answers,
+          'chat': {'open': chat.get('chat'), 'after': state.get('chat')}, 'state_bindsfile': state.get('bindsfile')}, sort_keys=True)[:1600], flush=True)
+    require(len(script.get('chords', [])) == len(reopen.CONTROLLER_CHORDS) and len(script.get('follow_chords', [])) == len(reopen.FOLLOW_CHORDS)
+            and answers == len(reopen.CONTROLLER_CHORDS) + 1,
+            'The game answered %d controller chords; %d of the first bind file and one of the second were expected'
+            % (answers, len(reopen.CONTROLLER_CHORDS)))
+    require(type(script.get('binds_sum')) is str and follow.get('before') == script['binds_sum'] and follow.get('written') != script['binds_sum']
+            and follow.get('reported') == follow.get('written') and state.get('bindsfile') == follow.get('written'),
+            'The game did not follow the replaced bind file: ' + json.dumps({'first': script.get('binds_sum'), 'follow': follow,
+                                                                              'state': state.get('bindsfile')})[:300])
+    require([(item.get('sum'), item.get('reloads')) for item in files if isinstance(item, dict)]
+            == [(script['binds_sum'], 0), (follow['written'], 1)],
+            'The client did not load each bind file once: ' + json.dumps(files)[:300])
+    require(chat.get('chat') == '1' and state.get('chat') == '0',
+            'The state file did not follow the chat line: ' + json.dumps({'open': chat.get('chat'), 'after': state.get('chat')}))
     require(state.get('game') == [1, 1] and type(state.get('slots')) is int and state['slots'] >= 1
             and type(state.get('age_seconds')) in (int, float) and state['age_seconds'] < 15 and state.get('trays'),
             'The controller state file does not show the hero in the world with its tray: ' + json.dumps(state)[:200])

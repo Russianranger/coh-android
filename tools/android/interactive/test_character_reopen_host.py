@@ -394,13 +394,19 @@ class CharacterReopenHostTests(unittest.TestCase):
                 ['settle_before_chords',
                  'chord_ctrl_f3', 'settle_chord_ctrl_f3', 'chord_shift_f12', 'settle_chord_shift_f12', 'chord_ctrl_0',
                  'settle_chord_ctrl_0', 'chord_ctrl_y', 'settle_chord_ctrl_y', 'chord_shift_z', 'settle_chord_shift_z',
+                 # 14.0.3 (patch 0146): the bind file is replaced as the app's Save replaces it and nothing is typed;
+                 # the moved chord must answer and the one that lost its command must not.
+                 'second_bind_file_followed', 'chord_moved_ctrl_f5', 'settle_chord_moved_ctrl_f5',
+                 'chord_old_ctrl_f3', 'settle_chord_old_ctrl_f3',
                  # 0.13.100: the pictures, then the stick's mouse look: on, turn, off; on again and silence.
                  'wait_controller_pictures', 'read_controller_state', 'stick_look_on_turn_off_and_silence',
                  'pointer_back_after_look',
                  # 14.0.2 (patch 0145): another screen size is asked for, as the game's options window does;
                  # the game keeps its size and answers with a dialog, which is read and closed by its button.
                  'check_welcome_dialog', 'dismiss_welcome_dialog', 'settle_after_welcome_dialog',
-                 'open_screen_size_chat', 'type_screen_size', 'submit_screen_size', 'settle_after_screen_size',
+                 # 14.0.3: with the chat line open for the request, the state must say "chat 1".
+                 'open_screen_size_chat', 'settle_chat_line_open', 'read_state_with_chat_line_open',
+                 'type_screen_size', 'submit_screen_size', 'settle_after_screen_size',
                  'check_screen_size_dialog', 'dismiss_screen_size_dialog', 'settle_after_screen_size_dialog',
                  'verify_screen_size_dialog_gone', 'pointer_back_after_screen_size'])
             self.assertEqual(reopen.SCREEN_ASK, '/screen 1280 720')
