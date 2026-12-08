@@ -74,6 +74,37 @@ class ClientInteractiveDiagnostic(startup.ClientStartupDiagnostic):
     def between_polls(self):
         """Every pass of the loop (ten a second); the base session has nothing to do here."""
 
+    WINE_TRACE_WORDS = re.compile(r'set_config|onfigure|delaying|ullscreen|net_wm_state|wm_state|whole_window|client_window|'
+                                  r'xrandr|settings|esize_desktop|map_window|WindowPos|create_gl|drawable|monitor|virtual', re.I)
+
+    def screen_probe_tick(self, ready_at):
+        """CI's launch at another screen size (COH_SCREEN_PROBE_MODE, never set by the app): the X windows as
+        the guest sees them two and eight seconds after the client is ready and, with the word "trace",
+        Wine's own lines about windows and modes. Records only; never the reason a session fails.
+
+        14.0.2: this is how the cause of the picture in a corner was found (run 48003530049): the game's
+        X window and its child were 800x600 in a 1280x720 root, and Wine's lines showed a resize to
+        800x600 after each of the game's steps to 1280x720, which was the launcher's own window guard."""
+        mode = os.environ.get('COH_SCREEN_PROBE_MODE', '')
+        if not mode or ready_at is None:
+            return
+        state = self.__dict__.setdefault('_screen_probe_state', {'step': 0})
+        record = self.ctx.report.setdefault('client_screen_probe', {'mode': mode, 'trees': []})
+        waited = time.monotonic() - ready_at
+        try:
+            if state['step'] == 0 and waited >= 2:
+                state['step'] = 1
+                record['trees'].append(self.observer.tree())
+            elif state['step'] == 1 and waited >= 8:
+                state['step'] = 2
+                record['trees'].append(self.observer.tree())
+                if 'trace' in mode:
+                    text = self.client.child.text() if hasattr(self.client, 'child') else self.client.text()
+                    lines = [line[:230] for line in text.splitlines() if self.WINE_TRACE_WORDS.search(line)]
+                    record['wine_trace'] = {'lines': len(lines), 'bytes': len(text), 'first': lines[:260], 'last': lines[260:][-140:]}
+        except Exception as error:
+            record['error'] = '%s: %s' % (type(error).__name__, str(error)[:200])
+
     def interaction_dependencies_ready(self):
         """Subclass-owned local world readiness; input waits for both producers."""
         return True
@@ -459,6 +490,7 @@ class ClientInteractiveDiagnostic(startup.ClientStartupDiagnostic):
                     # A slow native query must not add another idle five seconds
                     # before the next current evidence inspection.
                     next_progress = now + PROGRESS_POLL_SECONDS
+                self.screen_probe_tick(ready_at)
                 self.between_polls()
                 time.sleep(.1)
         finally:

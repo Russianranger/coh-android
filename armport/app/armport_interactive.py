@@ -508,7 +508,7 @@ def client_screen_record(captured):
     asks = [tuple(int(value) for value in match.groups()) for match in SCREEN_ASK_LINE.finditer(captured)]
     sizes = [(row[0], row[1]) for row in asks if (row[0], row[1]) != (row[2], row[3])]
     record = {'fixed': captured.count(SCREEN_FIXED_LINE), 'asks': len(asks), 'last': None, 'offered': False}
-    # The window the game created at the launch's size (None: the old creation at 800x600, enlarged afterwards).
+    # The window the game created at the launch's size (None: the old creation at 800x600, resized afterwards).
     created = [match.groups() for match in SCREEN_CREATED_LINE.finditer(captured)]
     record['created'] = '%sx%s' % (created[-1][0].decode(), created[-1][1].decode()) if created and created[-1][2] == b'1' else None
     if sizes:
@@ -789,11 +789,7 @@ class ArmPortClient:
         # on the mapped window left it at its old size in a larger desktop (Thor, 2026-12-07).
         environment['ARMPORT_SCREEN_FIXED'] = '%dx%d' % (width, height)
         environment['ARMPORT_SCREEN_SIZES'] = ','.join('%dx%d' % size for size in base.CLIENT_SCREENS)
-        # The game creates its window at that size from the start (the picture did not follow a window
-        # enlarged afterwards: Thor, 2026-12-07, a launch at 1280x720). COH_SCREEN_CREATE=0, CI only:
-        # the old creation at 800x600, for the comparison launch of interactive_host.
-        if os.environ.get('COH_SCREEN_CREATE', '') == '0':
-            environment['ARMPORT_SCREEN_CREATE'] = '0'
+        # With it the game also creates its window at that size (ARMPORT_SCREEN_V1 created=WxH).
         self.ctx.report['client_screen'] = {'format': 1, 'width': width, 'height': height,
                                             'asked': os.environ.get(base.CLIENT_SCREEN_ENV, '')[:16]}
         environment = self.controller_environment(environment)
@@ -808,6 +804,9 @@ class ArmPortClient:
                 if key in self.wine_env:
                     environment[key] = self.wine_env[key]
         command = ['/usr/bin/env', '-C', str(self.armport_work), *self.launcher_command()]
+        if 'trace' in os.environ.get('COH_SCREEN_PROBE_MODE', ''):
+            # CI's screen size launch only: Wine's own lines about windows and display modes.
+            environment['WINEDEBUG'] = 'err+all,fixme-all,+x11drv,+xrandr,+x11settings'
         child = self.ctx.start(label, command, env=environment)
         self.client = LoggedClient(child, self.armport_work / 'armport_stdio.txt')
 

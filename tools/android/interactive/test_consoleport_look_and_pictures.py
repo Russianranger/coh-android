@@ -255,7 +255,7 @@ class HostCheck(unittest.TestCase):
                   # 14.0.2 (patch 0145): asked for 1280x720 while it ran, the game kept 800x600 and said so in a dialog.
                   'screen': {'asked': '/screen 1280 720', 'shown': {'found': True, 'frame': [800, 600], 'position': [400, 330]},
                              'gone': {'found': False, 'frame': [800, 600], 'position': None}}}
-        kept = {'format': 1, 'width': 800, 'height': 600, 'asked': '', 'game': {'fixed': 1, 'asks': 1, 'last': '1280x720', 'offered': True}}
+        kept = {'format': 1, 'width': 800, 'height': 600, 'asked': '', 'game': {'fixed': 1, 'asks': 1, 'last': '1280x720', 'offered': True, 'created': '800x600'}}
         client = {'interact_found': 0, 'interact_nothing': 5, 'look_on': 3, 'look_off': 3, 'icons_written': 9, 'icons_refused': 0,
                   'entry_on': 1, 'entry_binds': 1, 'entry_looks': 1,
                   'looks': [{'why': 'command', 'frames': 22, 'yaw_degrees': 90, 'pitch_degrees': 0},
@@ -288,12 +288,16 @@ class HostCheck(unittest.TestCase):
             self.assertEqual((fixed['guest']['game']['last'], fixed['script']['shown']['found'], fixed['script']['gone']['found']),
                              ('1280x720', True, False))
             # 14.0.2: the size must have stayed, the request must be in the guest's report, and the dialog must have been there and gone.
+            self.assertEqual(json.loads(lines[5][len('SCREEN_DIALOG_V1 '):]), {'welcome_answered': None, 'shown': True, 'gone_after_click': True})
             for change in ({'kept.game.fixed': 0}, {'kept.game.asks': 0}, {'kept.game.asks': 2}, {'kept.game.last': None}, {'kept.game.last': '800x600'},
                            {'kept.game.offered': False}, {'kept.game': None}, {'kept.width': 1280}, {'kept.height': 720},
-                           {'script.screen.shown.found': False}, {'script.screen.shown.frame': [1280, 720]}, {'script.screen.gone.found': True},
-                           {'script.screen.gone.frame': [1280, 720]}, {'script.screen.gone': None}, {'script.screen': None}):
+                           {'kept.game.created': None}, {'kept.game.created': '1280x720'},
+                           {'script.screen.shown.frame': [1280, 720]}, {'script.screen.gone.frame': [1280, 720]}, {'script.screen.gone': None},
+                           {'script.screen': None}):
                 with self.subTest(screen=change), self.assertRaises(Exception):
                     host.require_controller_probe(*self.probe(**change))
+            # The dialog's button not read (run 47984060425): reported, and no reason to fail while that is open.
+            host.require_controller_probe(*self.probe(**{'script.screen.shown.found': False}))
             # The look the game started may also be over before the script looks: then the game ended it, without a turn.
             over = {'entry.taken_over': False, 'client.looks.0': {'why': 'silent', 'frames': 40, 'yaw_degrees': 0, 'pitch_degrees': 0}}
             host.require_controller_probe(*self.probe(**over))

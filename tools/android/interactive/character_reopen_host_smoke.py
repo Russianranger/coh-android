@@ -160,7 +160,11 @@ SCREEN_ASK = '/screen 1280 720'
 
 
 def screen_ask_actions():
-    return [('key', 0xff0d, 'open_screen_size_chat'), ('command', SCREEN_ASK, 'type_screen_size'),
+    # A new hero's "Welcome!" dialog (Help Me! / None / Helper) stays up in CI, and the game shows one dialog
+    # at a time (run 47996182255: the screen size dialog was not there while it was). It is answered first.
+    return [('screen_dialog', 'welcome', 'check_welcome_dialog'), ('optional_ocr_click', None, 'dismiss_welcome_dialog'),
+            ('pause', 2, 'settle_after_welcome_dialog'),
+            ('key', 0xff0d, 'open_screen_size_chat'), ('command', SCREEN_ASK, 'type_screen_size'),
             ('key', 0xff0d, 'submit_screen_size'), ('pause', 3, 'settle_after_screen_size'),
             ('screen_dialog', 'shown', 'check_screen_size_dialog'), ('optional_ocr_click', None, 'dismiss_screen_size_dialog'),
             ('pause', 2, 'settle_after_screen_size_dialog'), ('screen_dialog', 'gone', 'verify_screen_size_dialog_gone'),
@@ -331,10 +335,10 @@ class ReopenInteraction(character.CharacterInteraction):
         if kind == 'screen_dialog':
             # The game's answer to a size it does not switch to: a dialog with one button in the middle.
             screen = self.result['controller_probe']['screen']
-            match, stem = character.read_button(frame, self.evidence, 'OK', name, 1, MESSAGE_REGION)
+            match, stem = character.read_button(frame, self.evidence, 'None' if value == 'welcome' else 'OK', name, 1, MESSAGE_REGION)
             screen[value] = {'action': name, 'found': match is not None, 'evidence': stem, 'frame_sequence': sequence,
                              'frame': [frame.width, frame.height], 'position': list(match[:2]) if match is not None else None}
-            self.modal_position = match[:2] if match is not None and value == 'shown' else None
+            self.modal_position = match[:2] if match is not None and value in ('welcome', 'shown') else None
             if self.modal_position is not None:
                 host.pointer_move(connection, *self.modal_position)
             return True

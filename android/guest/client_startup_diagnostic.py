@@ -725,6 +725,42 @@ class XObserver:
         self.lib.XSync(self.display, False)
         return records
 
+    def attributes(self, window):
+        attributes = XWindowAttributes()
+        if not self.lib.XGetWindowAttributes(self.display, window, C.byref(attributes)):
+            return None
+        return {'id': int(window), 'x': attributes.x, 'y': attributes.y, 'w': attributes.width, 'h': attributes.height,
+                'override': attributes.override_redirect, 'mapped': attributes.map_state}
+
+    def children(self, window):
+        root, parent, count, children = C.c_ulong(), C.c_ulong(), C.c_uint(), C.POINTER(C.c_ulong)()
+        result = []
+        if self.lib.XQueryTree(self.display, window, C.byref(root), C.byref(parent), C.byref(children), C.byref(count)):
+            try:
+                result = [int(children[index]) for index in range(min(count.value, 64))]
+            finally:
+                if children: self.lib.XFree(children)
+        return result
+
+    def tree(self, depth=3):
+        """The root and its windows of some size with their children (bounded); for CI's screen size launch."""
+        def node(window, level):
+            record = self.attributes(window)
+            if record is None:
+                return None
+            name_ptr = C.c_void_p()
+            if self.lib.XFetchName(self.display, window, C.byref(name_ptr)) and name_ptr:
+                try: record['name'] = C.string_at(name_ptr).decode('utf-8', 'replace')[:60]
+                finally: self.lib.XFree(name_ptr)
+            if level < depth:
+                kids = [node(child, level + 1) for child in self.children(window)]
+                kids = [kid for kid in kids if kid is not None and (kid['w'] > 64 or kid.get('name') or kid.get('children'))]
+                if kids: record['children'] = kids[:12]
+            return record
+        result = node(self.root, 0)
+        self.lib.XSync(self.display, False)
+        return result
+
     def capture(self, path):
         # 14.0.1: the game may run at another size than 800x600, and may change it while it runs.
         # The evidence stays the top-left 800x600 of the desktop, or all of a smaller one (asking

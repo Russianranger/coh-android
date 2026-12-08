@@ -77,6 +77,16 @@ class ScreenSizes(unittest.TestCase):
         self.assertIn('" -nogui 1 -fullscreen 1 -screen %d %d -noaudio 1 -auth 127.0.0.1 -db 127.0.0.1 -quicklogin 0', source)
         self.assertNotIn('-screen 800 600', source)
         self.assertIn('>=(int)sizeof(client_flags)) return 64;', source)
+        # 14.0.2, the cause of the picture in a corner (Thor 14.0.1, both ways; CI run 48003530049): the launcher
+        # keeps the game's window at a size, and that size was 800x600 whatever the launch asked for.
+        self.assertIn('static int owned_width=800, owned_height=600;', source)
+        self.assertIn('owned_width=screen_width; owned_height=screen_height;', source)
+        guard = source[source.index('static BOOL CALLBACK position_owned_window('):source.index('static void console_capture(')]
+        self.assertIn('(rect.left || rect.top || rect.right!=owned_width || rect.bottom!=owned_height)', guard)
+        self.assertIn('SetWindowPos(window,NULL,0,0,owned_width,owned_height,SWP_NOZORDER|SWP_NOACTIVATE|SWP_ASYNCWINDOWPOS);', guard)
+        self.assertNotIn('800', guard)
+        self.assertNotIn('600', guard)
+        self.assertLess(source.index('owned_width=screen_width;'), source.index('EnumWindows(position_owned_window,0)'))
 
     def test_the_display_and_the_game_start_at_the_chosen_size(self):
         presentation = (ROOT / 'android/guest/presentation_diagnostic.py').read_text()
@@ -188,9 +198,9 @@ class HeroEntry(unittest.TestCase):
 class SizeStaysWhileTheGameRuns(unittest.TestCase):
     """14.0.2. Thor 14.0.1 (export 20261207-232545, screenshot 17:23): the launch was at 800x600, 1280x720 was
     chosen in the game's options, the display became 1280x720 and the game's X window stayed 800x600 (the
-    guest listed it at that size when the session ended): the picture sat in a corner. The display has no
-    window manager, and Wine did not resize the mapped window. Client patch 0145 keeps the launch's size;
-    the choice goes to the app for the next launch."""
+    guest listed it at that size when the session ended): the picture sat in a corner. The launcher had put
+    the window back to 800x600 (ScreenSizes above pins the launcher's guard at the launch's size).
+    Client patch 0145 keeps the launch's size; the choice goes to the app for the next launch."""
     FIXED = ROOT / 'armport/patches/0145-armport-screen-size-owned-by-the-launcher.patch'
 
     def test_patch_0145_undoes_a_size_change_and_says_so(self):
@@ -399,8 +409,7 @@ int main(int argc, char **argv) {
         self.assertEqual(record(b'ARMPORT_SCREEN_V1 created=1280x720 window=1\r\nARMPORT_SCREEN_V1 fixed=1 size=1280x720\r\n'),
                          {'fixed': 1, 'asks': 0, 'last': None, 'offered': False, 'created': '1280x720'})
         self.assertEqual(record(b'ARMPORT_SCREEN_V1 created=1280x720 window=0\r\n')['created'], None)
-        self.assertIn("if os.environ.get('COH_SCREEN_CREATE', '') == '0':", source)
-        self.assertIn("environment['ARMPORT_SCREEN_CREATE'] = '0'", source)
+        self.assertNotIn('COH_SCREEN_CREATE', source)
         told = (b'ARMPORT_SCREEN_V1 fixed=1 size=800x600 fullscreen=1\r\nARMPORT_SCREEN_V1 asked=1024x768 kept=800x600 mode=0\r\n'
                 b'ARMPORT_SCREEN_V1 asked=1280x720 kept=800x600 mode=0\r\n')
         self.assertEqual(record(told), {'fixed': 1, 'asks': 2, 'last': '1280x720', 'offered': True, 'created': None})
@@ -532,12 +541,14 @@ class LaunchAtAnotherSizeInCi(unittest.TestCase):
         source = (ROOT / 'armport/app/interactive_host.py').read_text()
         self.assertEqual(host.SCREEN_LAUNCH, (1280, 720))
         self.assertIn("probe.insert(probe.index('/usr/bin/python3'), 'COH_CLIENT_SCREEN=%dx%d' % SCREEN_LAUNCH)", source)
-        self.assertIn("result['screen_launch'] = screen_launch_probe(command, first, second, args)", source)
-        # The comparison launch (the window created at 800x600 and enlarged) is recorded and never required.
-        self.assertIn("command, first, result['screen_launch']['session_id'], args, created=False)", source)
-        self.assertIn("probe.insert(probe.index('/usr/bin/python3'), 'COH_SCREEN_CREATE=0')", source)
-        self.assertIn("    if not created:\n        return record\n    require('error' not in record", source)
-        self.assertIn("require(box[2] >= 1000 and box[3] >= 700 and box[1] <= 20 and record.get('beyond_800', 0) >= 20000", source)
+        # The launch comes right after the creation session (it needs only the saved hero), records the X
+        # windows as the guest sees them, and must fill the display.
+        self.assertIn("screens, stopped = screen_launches(command, first, first, args)", source)
+        self.assertIn("options=('COH_SCREEN_PROBE_MODE=tree',)", source)
+        self.assertIn("require(screens['screen_launch'].get('fills') is True,", source)
+        self.assertLess(source.index("screens, stopped = screen_launches(command, first, first, args)"),
+                        source.index("reopened = run_session(next_command, args.work, args.evidence / 'reopen'"))
+        self.assertIn("box[2] >= 1000 and box[3] >= 700", source)
         with unittest.mock.patch.dict(host.os.environ, {'COH_CONTROLLER_PROBE': '1'}, clear=False):
             host.os.environ.pop(host.SCREEN_LAUNCH_ENV, None)
             self.assertTrue(host.screen_launch_requested())

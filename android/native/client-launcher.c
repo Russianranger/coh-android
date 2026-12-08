@@ -26,6 +26,12 @@ static char console_text[CONSOLE_TEXT], previous_text[CONSOLE_TEXT];
 static size_t emitted_console;
 static int console_budget_reported;
 static DWORD owned_pid;
+/* 14.0.2: the size the game's window is kept at, the launch's (COH_CLIENT_SCREEN). Until 14.0.1 this
+   was 800x600 in the code below, whatever the launch asked: the launcher itself put the window back
+   to 800x600 every pass, so at any other size the picture sat in an 800x600 corner of the display
+   (Thor, 2026-12-07; Wine's own lines in CI run 48003530049 show the window resized to 800x600
+   after each of the game's own steps to 1280x720). */
+static int owned_width=800, owned_height=600;
 
 static BOOL CALLBACK position_owned_window(HWND window, LPARAM unused) {
     DWORD pid=0;
@@ -34,8 +40,8 @@ static BOOL CALLBACK position_owned_window(HWND window, LPARAM unused) {
     (void)unused;
     GetWindowThreadProcessId(window,&pid);
     if(pid!=owned_pid || !GetClassNameA(window,name,sizeof(name)) || strcmp(name,"CrypticWindow")) return TRUE;
-    if(GetWindowRect(window,&rect) && (rect.left || rect.top || rect.right!=800 || rect.bottom!=600))
-        SetWindowPos(window,NULL,0,0,800,600,SWP_NOZORDER|SWP_NOACTIVATE|SWP_ASYNCWINDOWPOS);
+    if(GetWindowRect(window,&rect) && (rect.left || rect.top || rect.right!=owned_width || rect.bottom!=owned_height))
+        SetWindowPos(window,NULL,0,0,owned_width,owned_height,SWP_NOZORDER|SWP_NOACTIVATE|SWP_ASYNCWINDOWPOS);
     return TRUE;
 }
 
@@ -183,6 +189,7 @@ int main(int argc, char **argv) {
     const char *graphics=graphics_policy(argc,argc==5 ? argv[4] : NULL,getenv("COH_CLIENT_GRAPHICS_PROFILE"));
     const char *flags=" -createbins -nogui 1 -console 1 -noaudio 1 -verbose 1 -physics 0";
     client_screen(getenv("COH_CLIENT_SCREEN"),&screen_width,&screen_height);
+    owned_width=screen_width; owned_height=screen_height;
     if(!generate) {
         if(snprintf(client_flags,sizeof(client_flags)," -nogui 1 -fullscreen 1 -screen %d %d -noaudio 1 -auth 127.0.0.1 -db 127.0.0.1 -quicklogin 0 -maxfps 10 -maxMenuFps 10 -maxInactiveFps 10 -stopinactivedisplay 0 -shader_init_logging 1 -nofilechangecheck 1 -physics 0 -verbose 1",
             screen_width,screen_height)>=(int)sizeof(client_flags)) return 64;
