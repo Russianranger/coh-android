@@ -198,57 +198,185 @@ class SizeStaysWhileTheGameRuns(unittest.TestCase):
         self.assertEqual((ROOT / 'armport/patches/series').read_text().split()[144], self.FIXED.name)
         added = '\n'.join(line[1:] for line in patch.splitlines() if line.startswith('+') and not line.startswith('+++'))
         for text in ('const char *value = getenv("ARMPORT_SCREEN_FIXED");',
-                     "fixed = value && value[0] == '1' && !value[1];",
-                     'printf("ARMPORT_SCREEN_V1 fixed=1 size=%dx%d fullscreen=%d\\n", cur_screenX, cur_screenY, cur_fullscreen);',
+                     'printf("ARMPORT_SCREEN_V1 fixed=1 size=%dx%d\\n", fixed_w, fixed_h);',
                      'printf("ARMPORT_SCREEN_V1 asked=%dx%d kept=%dx%d mode=%d\\n", asked_x, asked_y, cur_screenX, cur_screenY, mode);',
-                     'game_state.screen_x = cur_screenX;', 'game_state.screen_y = cur_screenY;', 'game_state.refresh_rate = cur_refreshRate;',
-                     'game_state.fullscreen = game_state.fullscreen_toggle = cur_fullscreen;',
+                     'int size = (asked_x != cur_screenX || asked_y != cur_screenY) && (asked_x != fixed_w || asked_y != fixed_h);',
                      'const char *sizes = getenv("ARMPORT_SCREEN_SIZES");',
-                     'snprintf(token, sizeof(token), ",%dx%d,", asked_x, asked_y);',
-                     'snprintf(listed, sizeof(listed), ",%s,", sizes ? sizes : "");',
                      'dialogStd(DIALOG_OK, message, NULL, NULL, NULL, NULL, DLGFLAG_NO_TRANSLATE);',
-                     # The chat command does not move the window either.
-                     'const char *fixed = getenv("ARMPORT_SCREEN_FIXED");',
-                     "if (!(fixed && fixed[0] == '1' && !fixed[1]))"):
+                     # The chat command moves the window only to the launch's size.
+                     'extern int armportScreenFixedRefuses(int width, int height);',
+                     'if (!armportScreenFixedRefuses(game_state.screen_x, game_state.screen_y))'):
             with self.subTest(text=text):
                 self.assertIn(text, added)
-        # The size is put back before anything can act on it: the block returns before the mode change.
-        body = added[added.index('static int fixed = -1;'):]
-        self.assertLess(body.index('game_state.screen_x = cur_screenX;'), body.index('return;'))
         self.assertNotIn('windowResizeToggle', added)
-        self.assertNotIn('%s', ''.join(line for line in added.splitlines() if 'snprintf(message' in line))
         self.assertEqual(sorted(set(re.findall(r'^\+\+\+ b/(\S+)', patch, re.M))), ['Game/src/cmdparse/cmdgame.c', 'Game/src/game.c'])
 
+    # The game's own function around the patch (upstream game.c, unchanged since the import), with the
+    # patch's added lines put where the patch puts them, and stand-ins for what it calls.
+    HARNESS_HEAD = r"""
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+typedef int bool;
+enum { false, true, DIALOG_OK = 1, DLGFLAG_NO_TRANSLATE = 8 };
+static struct { int fullscreen, fullscreen_toggle, screen_x, screen_y, refresh_rate, screen_x_pos, screen_y_pos; } game_state;
+static int resizes, dialogs;
+static void windowResizeToggle(int *w, int *h, int *r, int x, int y, int fullscreen, int old) {
+    (void)r; (void)x; (void)y; resizes++; printf("RESIZE %dx%d fullscreen=%d old=%d\n", *w, *h, fullscreen, old); }
+static void gfxWindowReshape(void) {}
+static void dialogStd(int type, const char *text, const char *a, const char *b, void *c, void *d, int flags) {
+    (void)a; (void)b; (void)c; (void)d; dialogs++; printf("DIALOG %d %d %s\n", type, flags, text); }
+#define PERFINFO_AUTO_START(a, b)
+#define PERFINFO_AUTO_STOP_START(a, b)
+#define PERFINFO_AUTO_STOP()
+"""
+    HARNESS_FUNCTION = r"""
+void checkFullScreenToggle(void)
+{
+    static bool init = false;
+    static int cur_fullscreen;
+    static int cur_screenX;
+    static int cur_screenY;
+    static int cur_refreshRate;
+    bool doResize = false;
+
+    if (!init) {
+        game_state.fullscreen_toggle = game_state.fullscreen;
+        cur_fullscreen = game_state.fullscreen;
+        cur_screenX = game_state.screen_x;
+        cur_screenY = game_state.screen_y;
+        cur_refreshRate = game_state.refresh_rate;
+        init = true;
+    }
+@@ADDED@@
+    if (cur_fullscreen != game_state.fullscreen) {
+        // User changed fullscreen (via options, etc)
+        game_state.fullscreen_toggle = cur_fullscreen = game_state.fullscreen;
+    }
+
+    if (game_state.fullscreen != game_state.fullscreen_toggle)
+        doResize = true;
+
+    if (game_state.fullscreen_toggle && (game_state.refresh_rate != cur_refreshRate ||
+                                         game_state.screen_x != cur_screenX ||
+                                         game_state.screen_y != cur_screenY))
+        doResize = true;
+
+    if (doResize)
+    {
+        PERFINFO_AUTO_START("windowResizeToggle", 1);
+        windowResizeToggle(&game_state.screen_x,&game_state.screen_y,&game_state.refresh_rate,game_state.screen_x_pos,game_state.screen_y_pos, game_state.fullscreen_toggle, game_state.fullscreen);
+        PERFINFO_AUTO_STOP_START("gfxWindowReshape", 1);
+        gfxWindowReshape();
+        PERFINFO_AUTO_STOP();
+        cur_fullscreen = game_state.fullscreen = game_state.fullscreen_toggle;
+        cur_screenX = game_state.screen_x;
+        cur_screenY = game_state.screen_y;
+        cur_refreshRate = game_state.refresh_rate;
+    }
+}
+/* One step of a scenario: "set W H F T R" writes the game's state as the settings code does (F full screen,
+   T its toggle), "check" is one call, "refuses W H" asks as the chat command does. */
+int main(int argc, char **argv) {
+    int i;
+    for (i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "set")) {
+            game_state.screen_x = atoi(argv[i + 1]); game_state.screen_y = atoi(argv[i + 2]); game_state.fullscreen = atoi(argv[i + 3]);
+            game_state.fullscreen_toggle = atoi(argv[i + 4]); game_state.refresh_rate = atoi(argv[i + 5]); i += 5;
+        } else if (!strcmp(argv[i], "ask")) {            /* gfxApplySettings: the toggle, the size and the rate */
+            game_state.screen_x = atoi(argv[i + 1]); game_state.screen_y = atoi(argv[i + 2]);
+            game_state.fullscreen_toggle = atoi(argv[i + 3]); game_state.refresh_rate = atoi(argv[i + 4]); i += 4;
+        } else if (!strcmp(argv[i], "check")) {
+            checkFullScreenToggle();
+            printf("STATE %dx%d fullscreen=%d toggle=%d rate=%d\n", game_state.screen_x, game_state.screen_y, game_state.fullscreen,
+                   game_state.fullscreen_toggle, game_state.refresh_rate);
+        } else if (!strcmp(argv[i], "refuses")) {
+            printf("REFUSES %d\n", armportScreenFixedRefuses(atoi(argv[i + 1]), atoi(argv[i + 2]))); i += 2;
+        }
+    }
+    return 0;
+}
+"""
+
+    @classmethod
+    def build_harness(cls, folder):
+        patch = cls.FIXED.read_text()
+        game = patch[patch.index('+++ b/Game/src/game.c'):]
+        hunks = re.split(r'^@@[^\n]*\n', game, flags=re.M)[1:]
+        added = ['\n'.join(line[1:] for line in hunk.splitlines() if line.startswith('+')) for hunk in hunks]
+        assert len(added) == 2 and 'static int armportScreenFixed(' in added[0] and 'int size = ' in added[1]
+        # The patch's second hunk follows the function's "init" block, as HARNESS_FUNCTION's mark does.
+        assert hunks[1].lstrip('\n').startswith('         cur_refreshRate = game_state.refresh_rate;\n         init = true;\n     }\n')
+        source = cls.HARNESS_HEAD + added[0] + cls.HARNESS_FUNCTION.replace('@@ADDED@@', added[1])
+        (Path(folder) / 'toggle.c').write_text(source)
+        subprocess.run(['gcc', '-std=c99', '-Wall', '-Wextra', '-Werror', '-o', folder + '/toggle', folder + '/toggle.c'], check=True)
+        offered = ','.join('%dx%d' % size for size in SIZES)
+        def run(fixed, *steps):
+            environment = {'ARMPORT_SCREEN_SIZES': offered}
+            if fixed is not None: environment['ARMPORT_SCREEN_FIXED'] = fixed
+            out = subprocess.run([folder + '/toggle'] + [str(step) for step in steps], env=environment, check=True,
+                                 capture_output=True, text=True).stdout.splitlines()
+            return out
+        return run
+
     @unittest.skipUnless(shutil.which('gcc'), 'needs gcc')
-    def test_the_games_message_tells_an_offered_size_from_another(self):
-        # The patch's own lines for the message, compiled as they are.
-        added = [line[1:] for line in self.FIXED.read_text().splitlines() if line.startswith('+') and not line.startswith('+++')]
-        start = next(i for i, line in enumerate(added) if 'const char *sizes = getenv("ARMPORT_SCREEN_SIZES");' in line)
-        end = next(i for i, line in enumerate(added) if i > start and line.strip() == '} else')
-        lines = '\n'.join(added[start:end])
-        harness = ('#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n'
-                   'int main(int argc, char **argv) { static char message[200]; int asked_x = atoi(argv[1]), asked_y = atoi(argv[2]);\n'
-                   + lines + '\n puts(message); return argc == 0; }\n')
+    def test_the_start_up_reaches_the_launch_size_and_every_other_request_is_undone(self):
         with tempfile.TemporaryDirectory() as temporary:
-            (Path(temporary) / 'message.c').write_text(harness)
-            subprocess.run(['gcc', '-std=c99', '-Wall', '-Wextra', '-Werror', '-o', temporary + '/message', temporary + '/message.c'], check=True)
-            def run(width, height, sizes):
-                environment = {} if sizes is None else {'ARMPORT_SCREEN_SIZES': sizes}
-                return subprocess.run([temporary + '/message', str(width), str(height)], env=environment, check=True,
-                                      capture_output=True, text=True).stdout.strip()
-            offered = ','.join('%dx%d' % size for size in SIZES)
-            self.assertEqual(run(1280, 720, offered), 'The screen size is set when the game starts. The next launch will use 1280 x 720.')
-            self.assertEqual(run(1920, 1080, offered), 'The screen size is set when the game starts. The next launch will use 1920 x 1080.')
-            other = 'The screen size is set when the game starts. The launcher does not offer %d x %d. Choose a size on its Options tab.'
-            for width, height, sizes in ((1366, 768, offered), (280, 720, offered), (1280, 72, offered), (1280, 720, None), (1280, 720, ''),
-                                         (99999, 99999, offered)):
-                self.assertEqual(run(width, height, sizes), other % (width, height))
-                self.assertLess(len(other % (width, height)), 200)
+            run = self.build_harness(temporary)
+            started = 'ARMPORT_SCREEN_V1 fixed=1 size=800x600'
+            # A new profile (CI's first session, run 47964948506, where the first version of this patch held the
+            # game at the settings' default): the settings say 1024x768, then the command line says 800x600.
+            out = run('800x600', 'set', 1024, 768, 1, 1, 0, 'check', 'set', 800, 600, 1, 1, 0, 'check', 'check')
+            self.assertEqual(out, [started, 'STATE 1024x768 fullscreen=1 toggle=1 rate=0',
+                                   'RESIZE 800x600 fullscreen=1 old=1', 'STATE 800x600 fullscreen=1 toggle=1 rate=0',
+                                   'STATE 800x600 fullscreen=1 toggle=1 rate=0'])
+            # The Thor after 14.0.1: the game's saved settings say 1280x720, the launch is 800x600.
+            out = run('800x600', 'set', 1280, 720, 1, 1, 60, 'check', 'set', 800, 600, 1, 1, 60, 'check')
+            self.assertEqual(out[1:], ['STATE 1280x720 fullscreen=1 toggle=1 rate=60', 'RESIZE 800x600 fullscreen=1 old=1',
+                                       'STATE 800x600 fullscreen=1 toggle=1 rate=60'])
+            # A launch at 1280x720 with 800x600 in the saved settings (the app's Options list was used), and the
+            # saved settings of a window (full screen off) before the command line's full screen.
+            out = run('1280x720', 'set', 800, 600, 1, 1, 60, 'check', 'set', 1280, 720, 1, 1, 60, 'check')
+            self.assertEqual(out, ['ARMPORT_SCREEN_V1 fixed=1 size=1280x720', 'STATE 800x600 fullscreen=1 toggle=1 rate=60',
+                                   'RESIZE 1280x720 fullscreen=1 old=1', 'STATE 1280x720 fullscreen=1 toggle=1 rate=60'])
+            out = run('800x600', 'set', 1024, 768, 0, 0, 0, 'check', 'set', 800, 600, 1, 1, 0, 'check')
+            self.assertEqual(out[1:], ['STATE 1024x768 fullscreen=0 toggle=0 rate=0', 'RESIZE 800x600 fullscreen=1 old=1',
+                                       'STATE 800x600 fullscreen=1 toggle=1 rate=0'])
+            start = ('set', 800, 600, 1, 1, 60, 'check')
+            # The options window asks for 1280x720 (the Thor's case): nothing is resized, the size is put back,
+            # one line and one dialog; the next frames are quiet.
+            out = run('800x600', *start, 'ask', 1280, 720, 1, 60, 'check', 'check')
+            self.assertEqual(out[2:], ['ARMPORT_SCREEN_V1 asked=1280x720 kept=800x600 mode=0',
+                                       'DIALOG 1 8 The screen size is set when the game starts. The next launch will use 1280 x 720.',
+                                       'STATE 800x600 fullscreen=1 toggle=1 rate=60', 'STATE 800x600 fullscreen=1 toggle=1 rate=60'])
+            # A size the launcher does not offer; a size together with another refresh rate.
+            out = run('800x600', *start, 'ask', 1366, 768, 1, 75, 'check')
+            self.assertEqual(out[2:], ['ARMPORT_SCREEN_V1 asked=1366x768 kept=800x600 mode=0',
+                'DIALOG 1 8 The screen size is set when the game starts. The launcher does not offer 1366 x 768. Choose a size on its Options tab.',
+                'STATE 800x600 fullscreen=1 toggle=1 rate=60'])
+            # Window mode asked for: undone with its own words. Another refresh rate alone: undone without a word.
+            out = run('800x600', *start, 'ask', 800, 600, 0, 60, 'check', 'ask', 800, 600, 1, 75, 'check')
+            self.assertEqual(out[2:], ['ARMPORT_SCREEN_V1 asked=800x600 kept=800x600 mode=1',
+                                       'DIALOG 1 8 Full screen and window mode are set by the launcher.',
+                                       'STATE 800x600 fullscreen=1 toggle=1 rate=60', 'STATE 800x600 fullscreen=1 toggle=1 rate=60'])
+            self.assertFalse(any(line.startswith('RESIZE') for line in out[2:]))
+            # At a launch of 1280x720 a request for 800x600 is a request like any other.
+            out = run('1280x720', 'set', 1280, 720, 1, 1, 60, 'check', 'ask', 800, 600, 1, 60, 'check')
+            self.assertEqual(out[2:4], ['ARMPORT_SCREEN_V1 asked=800x600 kept=1280x720 mode=0',
+                                        'DIALOG 1 8 The screen size is set when the game starts. The next launch will use 800 x 600.'])
+            # The chat command: only the launch's size may move the window.
+            self.assertEqual(run('800x600', 'refuses', 1280, 720, 'refuses', 800, 600)[1:], ['REFUSES 1', 'REFUSES 0'])
+            # Without the switch, or with a value that is no size, the game is as it was: it resizes.
+            for value in (None, '', '1', '800', '800x', 'x600', '800x600x', '80x60', '800X600', ' 800x600'):
+                with self.subTest(value=value):
+                    out = run(value, *start, 'ask', 1280, 720, 1, 60, 'check', 'refuses', 1280, 720)
+                    self.assertEqual(out, ['STATE 800x600 fullscreen=1 toggle=1 rate=60', 'RESIZE 1280x720 fullscreen=1 old=1',
+                                           'STATE 1280x720 fullscreen=1 toggle=1 rate=60', 'REFUSES 0'])
 
     def test_the_guest_switches_it_on_and_reports_what_the_game_was_asked_for(self):
         import armport_interactive as armport
         source = (ROOT / 'armport/app/armport_interactive.py').read_text()
-        self.assertIn("environment['ARMPORT_SCREEN_FIXED'] = '1'", source)
+        self.assertIn("environment['ARMPORT_SCREEN_FIXED'] = '%dx%d' % (width, height)", source)
         self.assertIn("environment['ARMPORT_SCREEN_SIZES'] = ','.join('%dx%d' % size for size in base.CLIENT_SCREENS)", source)
         self.assertIn("screen['game'] = client_screen_record(captured)", source)
         record = armport.client_screen_record

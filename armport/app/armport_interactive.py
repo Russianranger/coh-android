@@ -495,7 +495,7 @@ def client_line_counts(captured, lines):
     return {name: captured.count(line) for name, line in lines.items()}
 
 
-# 14.0.2, client patch 0145 (ARMPORT_SCREEN_FIXED=1): the game does not change the display mode while
+# 14.0.2, client patch 0145 (ARMPORT_SCREEN_FIXED=WxH): the game does not change the display mode while
 # it runs. A size chosen in its options window or with /screen is printed, undone, and answered with
 # a dialog; the app starts the next launch at that size when it is one it offers.
 SCREEN_FIXED_LINE = b'ARMPORT_SCREEN_V1 fixed=1 '
@@ -783,7 +783,7 @@ class ArmPortClient:
         environment[base.CLIENT_SCREEN_ENV] = '%dx%d' % (width, height)
         # 14.0.2 (client patch 0145): the size stays the launch's while the game runs. A mode change
         # on the mapped window left it at its old size in a larger desktop (Thor, 2026-12-07).
-        environment['ARMPORT_SCREEN_FIXED'] = '1'
+        environment['ARMPORT_SCREEN_FIXED'] = '%dx%d' % (width, height)
         environment['ARMPORT_SCREEN_SIZES'] = ','.join('%dx%d' % size for size in base.CLIENT_SCREENS)
         self.ctx.report['client_screen'] = {'format': 1, 'width': width, 'height': height,
                                             'asked': os.environ.get(base.CLIENT_SCREEN_ENV, '')[:16]}
