@@ -623,6 +623,87 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 14.0.3 (118): the game follows the controller's bind file by itself; the app types nothing and waits for its word
+
+**Owner, 2026-12-08 13:36 CST, 14.0.2 on the Thor.** "The resolution is working, no issues there.
+When attempting to edit the consoleport ui, the movement worka, but after saving it the controls
+mess up, the mouse doesnt engage mouse look, the chat box continuously gets typed into, its like
+thw controls shift".
+
+**Export 20261208-193224 (14.0.2, Prima on Atlas Park, 1280x720).** `client_screen` 1280x720,
+`created` 1280x720, the game's X window 1280x720; 58 to 67 frames a second delivered in the
+world; 192.4 s from Play to the world. Lifecycle, counted from the hero's connection: 62.6 s
+`held_input_released` (the menu, the arranger); 212.3 s `game_command_queued name=load_binds`,
+`dispatch` in the same millisecond, `submitted` 3.242 s later (twelve taps of 240 ms and the
+350 ms after the first Enter: the whole line went out); no second `load_binds`. Guest:
+`controller_consoleport.client` `entry_on` 1, `entry_binds` 1, `entry_looks` 1, `look_on` 1,
+`look_off` 1, `looks` one entry (`command`, 310 frames): after Save the game never ran
+`stick_look` again, though CpInput presses CTRL+F11 (the same line in every bind file) 4.5 s
+after `/bind_load` was asked for and again every 0.8 s, then 5 s. So binds did not run: the
+chat line had the keyboard. The hero's position in the server's entity log does not change
+after 19:28. Which key of the typed line went wrong is not in the export (the report keeps no
+key log, the game's console no chat). The other export (193206) is the runtime setup.
+
+**Cause (the design, not the key).** `CpBindFile.generate` gives the scheme's commands their
+chords from the pool in `commands(scheme)` order (sets, then buttons, then rings): a swap of two
+blocks exchanges their chords, an added or removed command shifts every later one, and about
+twenty of the default scheme's chords are SHIFT+letter. `CpController.saveScheme` configured
+`CpInput` with the new scheme at once, wrote the file and set `bindsDirty`; `refresh` then typed
+`/bind_load` through the Commands route and set `loadedFor` when the request was accepted, not
+when the game had loaded anything. A line that did not arrive whole left the game on the old
+file (every changed chord runs another command) and, with the last Enter lost or an extra one,
+the chat line open (binds do not run; SHIFT+letter chords are typed).
+
+**Fix.**
+- Client patch 0146 (`Game/src/UI/uiTray.c`, with `ARMPORT_HUD_ENTRY`): `armportHudBindsHash`
+  (FNV-1a over the bytes of `<game folder>/keybinds.txt`, opened with all three share modes; 0
+  for none, empty or 32 KiB and more). At the hero's entry the file is summed, then loaded; every
+  second state poll afterwards (0.4 s) it is summed again and `bindListLoad(NULL, 1)` runs when
+  the sum changed. `ARMPORT_HUD_BINDS_V1 hero=N hash=XXXXXXXX reloads=N`. State lines
+  `bindsfile XXXXXXXX` and `chat 0|1` (`chat_mode()`).
+- App: `CpBindFile.hash`, `CpHudState.bindsFileKnown/bindsFile/chat`, `CpFollow` (new, no
+  Android classes): capable = the state names a loaded file for the hero in the world
+  (`bindsFileKnown`, `bindsHero == heroId`); then `matched` = the game's sum is this scheme's.
+  `CpController.refresh`: `input.setBindsReady(!follows||matched)`, look ready = `matched`, and
+  the typed path returns while `follows`. Not matched while the state is read: the file is
+  written again after 5 s, and after 12 s the wait is given up for that hero in that session and
+  `/bind_load` is typed as before (`load_binds` in the lifecycle is that fallback now).
+  `CpInput`: a command or a ring without `bindsReady` shows "The game is loading this layout";
+  with `chatOpen` it shows "The chat line is open: B closes it", the look is not wanted, and B
+  (no trigger) taps Escape and, 700 ms later if the line is still reported open, Enter. Natives
+  (menu, keyboards, look switch) are not held back.
+- Guest: `controller_consoleport.client.binds_files` (last eight `ARMPORT_HUD_BINDS_V1`).
+- CI (`character_reopen_host_smoke.py`): after the five chords `binds_follow` writes a second
+  file (CTRL+F3 "nop", CTRL+F5 "interact_nearest") beside the first and renames it over it,
+  types nothing, and waits up to 30 s for the state's `bindsfile`; then CTRL+F5 and CTRL+F3 are
+  pressed; the state is read while the chat line is open for the `/screen` request. Host
+  (`require_controller_probe`, `CONTROLLER_FOLLOW_V1`): six answers (five and the moved chord),
+  `follow.before` = the first sum, `reported` = `written`, `binds_files` = first with 0 reloads
+  and second with 1, `chat` 1 with the line open and 0 in the world.
+- Version 14.0.3 / 118; `CpFollow.java` in `ADDED_JAVA_SOURCES`.
+
+| Run | What | Result |
+| --- | --- | --- |
+| 48150584853 | build at `a210d625e` | success (patch 0146 compiles for ARM64) |
+| 48170235092 | mission on the spare, `controller` | failed in the creation session, before any controller step: the script's typed `/quittologin` (Enter, the line, Enter, at 2.2 FPS) had no effect; guest "Character logout delivery does not match this ready client or its save window"; no bind file exists in that session (`ARMPORT_HUD_BINDS_V1 hero=1 hash=00000000 reloads=0`). Not explained |
+| 48175024861 | the same, again, nothing changed | success. `CONTROLLER_FOLLOW_V1`: first `52b1bea4`, written and reported `d78d26c9` after 0.407 s, client `binds_files` [first, 0 reloads], [second, 1 reload], answers 6 (five and the moved chord), chat open 1 / after 0. `CONTROLLER_ENTRY_V1` taken over 0.002 s after the connection; looks command yaw 126, command yaw 180, silent. `SCREEN_LAUNCH_V1` frame 1280x720, box [160,0,1119,719]. `SCREEN_FIXED_V1` fixed 1, asks 1, last 1280x720, kept 800x600; `SCREEN_DIALOG_V1` welcome answered, shown false (not found by OCR this time; report-only). `MISSION_FINISHED_V1` arrival 9.049 s after map 915's server left. `RELOG_PROBE_V1` logins 2, `LoginCount` 1 to 3 |
+| 48181490837 | trusted (APK source) | zone 377.4 s / 20.5 s |
+| 48187805140 | APK, published (full release, latest) | 94,093,912 bytes, sha256 `cf2ffb4cc4eea4df2f69e1da51f0b0cdd9313af39ff003713fbf6a299d2f5d6c`, signer unchanged, downloaded and hashed; 54 guest files equal the commit; 13 of 106 entries differ from 14.0.2; the client has `ARMPORT_HUD_BINDS_V1 hero=%d hash=%08x reloads=%d`, the dex `CpFollow` and both hints |
+
+A guess, not shown: `uiChatStartChatting(..., bGobbleFirst)` drops the next key in the buffer
+when the key that opened the line is no longer there in that frame; a dropped "/" would send
+the rest as chat text. It would fit a line that "arrives" without effect (the Thor's Save, CI
+run 48170235092, the one CI logout without a save of 46560073691), but not by itself an open
+chat line.
+
+Not shown: anything on a device; the arranger and its Save (no Android code in CI);
+`CpController.refresh` itself (pins; `CpFollow`, `CpInput` and `CpHudState` run on a desktop
+JDK); B on an open chat line against the real game (Escape then Enter is from reading
+`chatEditInputHandler`); the left stick's W A S D into an open chat line (not held back); the
+12 s fallback; the cause of the typed line's failure. The other typed lines are unchanged
+(`/quittologin` of Save and log out, the Commands tab, the keyboard dialog, the FPS buttons).
+Open: as in "14.0.2 (117)". Sheet: `THOR-TEST-14.0.3.md`.
+
 ## 14.0.2 (117): the launcher kept the game's window at 800x600; the size is kept at the launch's, and chosen for the next launch
 
 Owner, 2026-12-07 17:27 CST, 14.0.1 on the Thor (storage report 20261207-201302, exports
