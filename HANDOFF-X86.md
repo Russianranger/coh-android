@@ -623,6 +623,96 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 14.0.2 (117): the launcher kept the game's window at 800x600; the size is kept at the launch's, and chosen for the next launch
+
+Owner, 2026-12-07 17:27 CST, 14.0.1 on the Thor (storage report 20261207-201302, exports
+20261207-232528 setup and -232545 play, a screenshot of 17:23): "The storage fix worked great,
+much better. The resolution however, did not. The screen is off center, see screenshot and
+fix".
+
+Then, 20:16 CST, after my suggestion to use the app's own
+setting on 14.0.1: "i tried that and it didnt work" (screenshot 20:15: "1280 x 720 (wide)" in
+the Options list, the frame 1280x720, the picture 800x600 in the corner, measured to the
+pixel).
+
+**Cause.** `android/native/client-launcher.c` `position_owned_window`: every pass of the
+launcher's loop put the game's window (class `CrypticWindow`) back to 0,0 800x600
+(`SetWindowPos(..., 800, 600, SWP_NOZORDER|SWP_NOACTIVATE|SWP_ASYNCWINDOWPOS)`). 14.0.1 gave
+the launcher `-screen W H` and left this guard. So at any other size, from the app's setting
+or from the game's options, the X display had the size and the game's window (and with it
+the GL window) was 800x600, showing the lower left 800x600 of a picture laid out for the
+size. Found in CI, not by reading: probe branch `x86/probe-1402`, run 48003530049, four
+launches at 1280x720 with the X window tree from the guest and Wine's `+x11drv,+xrandr,
++x11settings` lines: the game's window is created and configured at 1280x720, X confirms it
+(`window_configure_notify ... (0,0)-(1280,720)`), then `X11DRV_WindowPosChanging ...
+swp_flags 0x5016 ... (0,0)-(800,600)` arrives, again after each of the game's own steps to
+1280x720. A launch in which the guest resized the X windows filled the display; unmanaged
+windows (registry `Managed=N`) did not. Two causes I named before that were wrong: a missing
+window manager holding Wine's request back (17:27 analysis); the picture keeping the size the
+window was created at (20:16 analysis, commit 46501a42c).
+
+**Exports of 14.0.1.** `client_screen` asked 800x600 in the session of 23:17 UTC; 1280x720
+was chosen in the game's options; `source_width`/`source_height` 1280x720;
+`observed_windows` at the end lists the game's X window at 800x600. Also: storage
+73,604,110,336 bytes removed in 691,212 entries after one 66 s scan, `failures` empty,
+34.8 GB allocated after; `entry_on` 1, `entry_binds` 1, `entry_looks` 1, first look
+`command` after 2,589 frames (yaw 160); Prima on Atlas Park 258.3 s Play to world,
+`native_ready_to_observation_ms` 1394 (67,479 on Dec 7), `ready_records` console 7, entity
+log 0; frame rate median 51.8 of 45 samples.
+
+**Fix.** Launcher: the guard keeps the launch's size (`owned_width`, `owned_height` from
+`COH_CLIENT_SCREEN`). Client patch 0145 (`ARMPORT_SCREEN_FIXED=WxH`, the launch's size, set
+by the guest for every ARM64 launch; `ARMPORT_SCREEN_SIZES` = the six sizes): `windowInit`
+creates the window as a popup at 0,0 WxH (`ARMPORT_SCREEN_V1 created=`); in
+`checkFullScreenToggle` the start-up's own steps to WxH and to full screen pass (the settings
+of the last run are applied before the command line: the first version of the patch took
+1024x768 of a new profile for the launch's size and undid the step to 800x600, run
+47964948506), any other size, a switch to a window, or another refresh rate once WxH is
+reached, is undone; for a size or mode request the client prints `ARMPORT_SCREEN_V1
+asked=WxH kept=WxH mode=N` and shows a dialog (`DLGFLAG_NO_TRANSLATE`): "The screen size is
+set when the game starts. The next launch will use W x H." or "... The launcher does not
+offer W x H. Choose a size on its Options tab."; `/screen` moves the window only to the
+launch's size. Guest: `client_screen.game` = `{fixed, asks, last, offered, created}`;
+`COH_SCREEN_PROBE_MODE` (CI only) records the X window tree and, with "trace", Wine's lines.
+App: `ClientRuntime.adoptGameScreen` (in `publish`, ARM64 client only) saves an offered
+`last` as preference `client-screen`; report field `game_screen_adopted`;
+`ClientActivity.syncClientScreen` shows it in the Options list; `COH_CLIENT_SCREEN` is passed
+as 800x600 unless the ARM64 client is chosen (the x86 launcher in the APK is the donor's and
+passes `-screen 800 600`).
+
+**CI.** Host: `SCREEN_LAUNCH=(1280,720)`, one launch right after the creation session when
+the controller probe is on (`COH_SCREEN_LAUNCH_PROBE=0` switches it off): handshake, frame
+at the login screen, `content_box`, the X window tree (`SCREEN_TREE_V1`), stop; required:
+frame 1280x720, box right edge >= 1000, bottom >= 700, top <= 20, >= 20,000 lit pixels
+beyond x 800 and below y 600. Controller probe: `/screen 1280 720` typed in the world after
+a new hero's "Welcome!" dialog is answered ("None"); required: `client_screen.game` fixed 1,
+asks 1, last 1280x720, offered, frames 800x600; the dialog is reported
+(`SCREEN_DIALOG_V1`), not required. Frames are printed as `ARMPORT_FAILURE_FRAME_V1`.
+
+| Run | What | Result |
+| --- | --- | --- |
+| 47964948506 | mps at 51ac80baf (patch v1) | failed: 63 x `asked=800x600 kept=1024x768`, creator not reached (the patch took the settings' 1024x768 for the launch's size) |
+| 47984060425 | mps at 7f7bf50c1 | everything passed but the host's exact-dict check; launch at 1280x720: box [160,0,799,599] = the Thor's picture |
+| 47996182255 | probe-1402, window created at size and old creation | both box [160,0,799,599]: the creation size is not the cause |
+| 48003530049 | probe-1402, four launches (as built, guest resizes X windows, `Managed=N`, Wine trace) | as built and unmanaged: corner; resized by the guest: box [160,0,1119,719]; trace: `WindowPosChanging ... (0,0)-(800,600)` `swp_flags` 0x5016 after each 1280x720 |
+| 48010864107 | probe-1402 at 216e9d76f, launcher fixed | `SCREEN_LAUNCH_V1` frame 1280x720, box [160,0,1119,719], game window and GL child 1280x720; `SCREEN_FIXED_V1` kept 800x600; dialog shown, gone after OK |
+| 48016584265 | build at `67638b662` | success on attempt 2 of `server-run` (attempt 1: "Reviewed archive identity differs", a damaged artifact download) |
+| 48036785533 | mission on the spare, `controller` | success. `SCREEN_LAUNCH_V1` frame 1280x720, box [160,0,1119,719], `beyond_800` 229,203, `below_600` 100,387, ready 45.6 s; `SCREEN_FIXED_V1` fixed 1, asks 1, last 1280x720, offered, created 800x600, frames 800x600; `SCREEN_DIALOG_V1` welcome answered, shown, gone. `CONTROLLER_ENTRY_V1` taken over 0.002 s after the connection; looks: command yaw 126, command yaw 216, silent 0; chords 5; pictures 5. `MISSION_FINISHED_V1` arrival 5.607 s after map 915's server left. `RELOG_PROBE_V1` logins 2, `LoginCount` 1 to 3 |
+| 48042399650 | trusted (APK source) | zone 370.9 s / 19.8 s |
+| 48048508898 | APK, published (full release, latest) | 94,089,816 bytes, sha256 `d6fb65da67e18602cc2453ef3dcb254eb2576b0044eceeb78725a2637be2e483`, signer unchanged, downloaded and hashed; 54 guest files equal the commit; 15 of 106 entries differ from 14.0.1; `armport-launcher.exe` in it has one `mov w,#800` and one `mov w,#600` fewer than 14.0.1's (2 and 2 for 3 and 3: the guard's constants); the client has the three `ARMPORT_SCREEN_V1` lines and both messages |
+
+The login picture is 4:3 and the game centres it at a wide size (160 dark pixels left and
+right at 1280x720): box x 160..1119 is "filled" there.
+
+Not shown: anything on a device (the Thor's driver at a larger size, touch, the HUD's place,
+frame rate); the game's options window itself (`/screen` goes through the same
+`checkFullScreenToggle`); `adoptGameScreen` and the Options list on Android (desktop-Java
+pins); any size but 1280x720; the hero in the world at 1280x720 (the launch stops at the
+login screen); a live size change with the fixed launcher (not tried: the game still keeps
+its size); the x86 client at another size; the i686 reference build of 0139 to 0145; two
+heroes, base and account probes. Open: as in "14.0.1 (116)", and `gpu-probe-prefix-*`
+(7 x 0.97 GB on the Thor) is not in the storage sweep. Sheet: `THOR-TEST-14.0.2.md`.
+
 ## 14.0.1 (116): arrange the controller HUD, side colours, look at entry, one-scan storage, game screen size
 
 Owner, 2026-12-07 00:27 CST, 0.13.100 on the Thor (exports 20261204-032709 setup, -032742
