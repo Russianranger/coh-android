@@ -1569,28 +1569,30 @@ def set_stopped_launch_aside(state, session):
             source.rename(aside / name)
 
 
+SCREEN_LAUNCH_VARIANTS = (          # probe branch x86/probe-1402: what makes the picture fill the display?
+    ('created', ['COH_SCREEN_PROBE_MODE=tree']),
+    ('follow', ['COH_SCREEN_PROBE_MODE=tree,follow']),
+    ('unmanaged', ['COH_SCREEN_PROBE_MODE=tree,unmanaged']),
+    ('trace', ['COH_SCREEN_PROBE_MODE=tree,trace']))
+
+
 def screen_launches(command, first, previous, args):
-    """Both launches at SCREEN_LAUNCH: the window created at that size (required to fill the display by the
-    caller, see 'error'), then created at 800x600 and enlarged as before 14.0.2 (recorded only)."""
-    result = {}
-    try:
-        result['screen_launch'] = screen_launch_probe(command, first, previous, args)
-    except Exception as error:
-        result['screen_launch'] = {'error': {'type': type(error).__name__, 'message': str(error)[:400]}}
-    last = result['screen_launch'].get('session_id')
-    try:
-        if last is None:
-            raise ValueError('the first launch left no session')
-        result['screen_launch_old_creation'] = screen_launch_probe(command, first, last, args, created=False)
-        last = result['screen_launch_old_creation'].get('session_id', last)
-    except Exception as error:
-        result['screen_launch_old_creation'] = {'error': {'type': type(error).__name__, 'message': str(error)[:300]}}
-    print('SCREEN_LAUNCH_COMPARED_V1 ' + json.dumps({'created_at_size': result['screen_launch'].get('fills'),
-          'old_creation': result['screen_launch_old_creation'].get('fills')}, separators=(',', ':')), flush=True)
+    """The launches at SCREEN_LAUNCH, one for each variant; every result is recorded."""
+    result, last, fills = {}, None, {}
+    for label, options in SCREEN_LAUNCH_VARIANTS:
+        key = 'screen_launch' if label == 'created' else 'screen_launch_' + label
+        try:
+            result[key] = screen_launch_probe(command, first, previous if last is None else last, args,
+                                              created=last is None, label=label, options=options)
+        except Exception as error:
+            result[key] = {'error': {'type': type(error).__name__, 'message': str(error)[:300]}}
+        last = result[key].get('session_id', last)
+        fills[label] = result[key].get('fills')
+    print('SCREEN_LAUNCH_COMPARED_V1 ' + json.dumps(fills, separators=(',', ':')), flush=True)
     return result, last
 
 
-def screen_launch_probe(command, first, previous, args, created=True):
+def screen_launch_probe(command, first, previous, args, created=True, label='created', options=()):
     """One launch at SCREEN_LAUNCH, measured at the login screen, then stopped. created=False: with the game's
     old window creation (800x600, enlarged afterwards), for comparison. Returns the record ("fills", "error")."""
     session = secrets.token_hex(16)
@@ -1602,16 +1604,16 @@ def screen_launch_probe(command, first, previous, args, created=True):
     probe = reopen.reopen_command(command, first, session)
     probe.insert(probe.index('/usr/bin/python3'), 'COH_ARMPORT_GRAPHICS_PROFILE=effects_off')
     probe.insert(probe.index('/usr/bin/python3'), 'COH_CLIENT_SCREEN=%dx%d' % SCREEN_LAUNCH)
-    if not created:
-        probe.insert(probe.index('/usr/bin/python3'), 'COH_SCREEN_CREATE=0')
+    for option in options:
+        probe.insert(probe.index('/usr/bin/python3'), option)
     if stock_travel_requested():
         probe.insert(probe.index('/opt/coh/character_reopen_diagnostic.py') + 1, '--zoning')
-    evidence = args.evidence / ('screen-launch' if created else 'screen-launch-old-creation')
+    evidence = args.evidence / ('screen-launch' if label == 'created' else 'screen-launch-' + label)
     evidence.mkdir(parents=True)
     isolated, environment, _ = runtime_host.runtime.isolate_command(probe, evidence=evidence, proot=args.proot, work=args.work)
     (args.work / STOP_COUNTS_NAME).unlink(missing_ok=True)
     deadline = time.monotonic() + SCREEN_LAUNCH_SECONDS
-    record, process = {'asked': list(SCREEN_LAUNCH), 'window_created_at_size': created}, None
+    record, process = {'asked': list(SCREEN_LAUNCH), 'variant': label}, None
     with (evidence / 'host-client.log').open('w') as log:
         try:
             process = subprocess.Popen(isolated, env=environment, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
@@ -1631,6 +1633,18 @@ def screen_launch_probe(command, first, previous, args, created=True):
             record['stopped'] = {key: stopped.get(key) for key in ('stop_requested', 'forced_quit', 'forced_kill')}
     record['session_id'] = session
     print('SCREEN_LAUNCH_V1 ' + json.dumps(record, separators=(',', ':'))[:1500], flush=True)
+    try:        # what the guest saw of the X windows (and of Wine's lines), from the stopped session's report
+        seen = json.loads((args.work / 'state' / 'latest-report.json').read_text()).get('client_screen_probe') or {}
+        trace = seen.pop('wine_trace', None)
+        text = json.dumps(seen, separators=(',', ':'))
+        for index in range(0, min(len(text), 12000), 3000):
+            print('SCREEN_TREE_V1 %s %d %s' % (label, index // 3000, text[index:index + 3000]), flush=True)
+        if isinstance(trace, dict):
+            print('SCREEN_TRACE_V1 %s lines=%s bytes=%s' % (label, trace.get('lines'), trace.get('bytes')), flush=True)
+            for line in (trace.get('first') or []) + ['...'] + (trace.get('last') or []):
+                print('SCREEN_TRACE_V1 ' + str(line)[:230], flush=True)
+    except Exception as error:
+        print('SCREEN_TREE_V1 %s unavailable %s: %s' % (label, type(error).__name__, str(error)[:200]), flush=True)
     for line in failure_frame_lines(evidence):      # the measured frame (or the last one kept), for the job log
         print(line, flush=True)
     # The login screen's picture is as high as the screen and 4:3 wide, in the middle: 160 to 1119 of 1280.
@@ -2571,6 +2585,7 @@ def main():
             screens, stopped = screen_launches(command, first, first, args)
             result.update(screens)
             set_stopped_launch_aside(args.work / 'state', stopped)
+            raise ValueError('Probe branch x86/probe-1402: the launches are done; the reopen session is not run')
         before = reopen.persistent_profile_identity(args.work)
         if screens is None:
             reopen.archive_completed_reports(args.work / 'state', first)

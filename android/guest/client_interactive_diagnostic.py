@@ -74,6 +74,47 @@ class ClientInteractiveDiagnostic(startup.ClientStartupDiagnostic):
     def between_polls(self):
         """Every pass of the loop (ten a second); the base session has nothing to do here."""
 
+    WINE_TRACE_WORDS = re.compile(r'set_config|onfigure|delaying|ullscreen|net_wm_state|wm_state|whole_window|client_window|'
+                                  r'xrandr|settings|esize_desktop|map_window|WindowPos|create_gl|drawable|monitor|virtual', re.I)
+
+    def screen_probe_tick(self, ready_at):
+        """Probe branch x86/probe-1402: the X windows of a launch at another size, with COH_SCREEN_PROBE_MODE
+        holding words: "follow" resizes the game's X window and its same-sized children to the root; "trace"
+        keeps Wine's own lines about windows and modes. Records only; never the reason a session fails."""
+        mode = os.environ.get('COH_SCREEN_PROBE_MODE', '')
+        if not mode or ready_at is None:
+            return
+        state = self.__dict__.setdefault('_screen_probe_state', {'step': 0})
+        record = self.ctx.report.setdefault('client_screen_probe', {'mode': mode, 'trees': [], 'actions': []})
+        waited = time.monotonic() - ready_at
+        try:
+            if state['step'] == 0 and waited >= 2:
+                state['step'] = 1
+                tree = self.observer.tree()
+                record['trees'].append(tree)
+                if 'follow' in mode and tree:
+                    game = next((kid for kid in tree.get('children', []) if 'PID:' in kid.get('name', '') and kid['mapped'] == 2), None)
+                    if game is not None and (game['w'], game['h']) != (tree['w'], tree['h']):
+                        old = (game['w'], game['h'])
+                        self.observer.move_resize(game['id'], 0, 0, tree['w'], tree['h'])
+                        record['actions'].append({'window': game['id'], 'from': list(old), 'to': [tree['w'], tree['h']]})
+                        pending = list(game.get('children', []))
+                        while pending:
+                            kid = pending.pop()
+                            if (kid['w'], kid['h']) == old:
+                                self.observer.move_resize(kid['id'], kid['x'], kid['y'], tree['w'], tree['h'])
+                                record['actions'].append({'child': kid['id'], 'from': list(old), 'to': [tree['w'], tree['h']]})
+                            pending.extend(kid.get('children', []))
+            elif state['step'] == 1 and waited >= 8:
+                state['step'] = 2
+                record['trees'].append(self.observer.tree())
+                if 'trace' in mode:
+                    text = self.client.child.text() if hasattr(self.client, 'child') else self.client.text()
+                    lines = [line[:230] for line in text.splitlines() if self.WINE_TRACE_WORDS.search(line)]
+                    record['wine_trace'] = {'lines': len(lines), 'bytes': len(text), 'first': lines[:260], 'last': lines[260:][-140:]}
+        except Exception as error:
+            record['error'] = '%s: %s' % (type(error).__name__, str(error)[:200])
+
     def interaction_dependencies_ready(self):
         """Subclass-owned local world readiness; input waits for both producers."""
         return True
@@ -459,6 +500,7 @@ class ClientInteractiveDiagnostic(startup.ClientStartupDiagnostic):
                     # A slow native query must not add another idle five seconds
                     # before the next current evidence inspection.
                     next_progress = now + PROGRESS_POLL_SECONDS
+                self.screen_probe_tick(ready_at)
                 self.between_polls()
                 time.sleep(.1)
         finally:

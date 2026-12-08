@@ -808,6 +808,21 @@ class ArmPortClient:
                 if key in self.wine_env:
                     environment[key] = self.wine_env[key]
         command = ['/usr/bin/env', '-C', str(self.armport_work), *self.launcher_command()]
+        probe_mode = os.environ.get('COH_SCREEN_PROBE_MODE', '')
+        if probe_mode:
+            # Probe branch x86/probe-1402: Wine's own lines about windows and modes; windows not left to a
+            # window manager (there is none on this display).
+            if 'trace' in probe_mode:
+                environment['WINEDEBUG'] = 'err+all,fixme-all,+x11drv,+xrandr,+x11settings'
+            key = r'HKCU\Software\Wine\X11 Driver'
+            if 'unmanaged' in probe_mode:
+                done = self.ctx.run('probe-unmanaged', [self.args.wine, 'reg', 'add', key, '/v', 'Managed', '/d', 'N', '/f'],
+                                    timeout=60, env=self.wine_env, check=False)
+            else:
+                done = self.ctx.run('probe-managed', [self.args.wine, 'reg', 'delete', key, '/v', 'Managed', '/f'],
+                                    timeout=60, env=self.wine_env, check=False)
+            self.ctx.report.setdefault('client_screen_probe', {'mode': probe_mode, 'trees': [], 'actions': []})['registry'] = \
+                str(done.get('output'))[-160:]
         child = self.ctx.start(label, command, env=environment)
         self.client = LoggedClient(child, self.armport_work / 'armport_stdio.txt')
 
