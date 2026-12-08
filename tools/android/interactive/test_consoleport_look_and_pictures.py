@@ -251,7 +251,11 @@ class HostCheck(unittest.TestCase):
         # 14.0.1 (patch 0144): the look the game started at the hero's entry comes first; here the script took it over.
         entry = {'state': {'game': [1, 1], 'look': '1', 'binds': 1, 'side': '0'}, 'taken_over': True, 'look_while_held': '1', 'look_after_off': '0'}
         script = {'chords': [{}] * 5, 'state': state, 'look_on': {'look': '1'}, 'look_off': {'look': '0'}, 'look_silent': {'look': '0'},
-                  'looks': [], 'entry': entry, 'picture': {'key': 'archery_snapshot', 'width': 32, 'height': 32, 'base64': 'Q09ISUNPTjE='}}
+                  'looks': [], 'entry': entry, 'picture': {'key': 'archery_snapshot', 'width': 32, 'height': 32, 'base64': 'Q09ISUNPTjE='},
+                  # 14.0.2 (patch 0145): asked for 1280x720 while it ran, the game kept 800x600 and said so in a dialog.
+                  'screen': {'asked': '/screen 1280 720', 'shown': {'found': True, 'frame': [800, 600], 'position': [400, 330]},
+                             'gone': {'found': False, 'frame': [800, 600], 'position': None}}}
+        kept = {'format': 1, 'width': 800, 'height': 600, 'asked': '', 'game': {'fixed': 1, 'asks': 1, 'last': '1280x720', 'offered': True}}
         client = {'interact_found': 0, 'interact_nothing': 5, 'look_on': 3, 'look_off': 3, 'icons_written': 9, 'icons_refused': 0,
                   'entry_on': 1, 'entry_binds': 1, 'entry_looks': 1,
                   'looks': [{'why': 'command', 'frames': 22, 'yaw_degrees': 90, 'pitch_degrees': 0},
@@ -259,14 +263,14 @@ class HostCheck(unittest.TestCase):
                             {'why': 'silent', 'frames': 12, 'yaw_degrees': 40, 'pitch_degrees': 0}]}
         record = {'binds_linked': True, 'hud_requested': True, 'entry_look': 180, 'client': client}
         for path, value in changes.items():
-            target, parts = {'script': script, 'client': client, 'state': state, 'entry': entry, 'record': record}, path.split('.')
+            target, parts = {'script': script, 'client': client, 'state': state, 'entry': entry, 'record': record, 'kept': kept}, path.split('.')
             for part in parts[:-1]:
                 target = target[int(part)] if isinstance(target, list) else target[part]
             if isinstance(target, list):
                 target[int(parts[-1])] = value
             else:
                 target[parts[-1]] = value
-        return {'controller_consoleport': record}, {'interaction_script': {'controller_probe': script}}
+        return {'controller_consoleport': record, 'client_screen': kept}, {'interaction_script': {'controller_probe': script}}
 
     def test_pictures_and_both_looks_are_required(self):
         import interactive_host as host
@@ -280,6 +284,16 @@ class HostCheck(unittest.TestCase):
             self.assertEqual((entered['guest_entry_look'], entered['client'], entered['script']['taken_over']),
                              (180, {'entry_on': 1, 'entry_binds': 1, 'entry_looks': 1}, True))
             self.assertEqual(lines[3], 'CONTROLLER_PICTURE_V1 key=archery_snapshot width=32 height=32 part=1/1 Q09ISUNPTjE=')
+            fixed = json.loads(lines[4][len('SCREEN_FIXED_V1 '):])
+            self.assertEqual((fixed['guest']['game']['last'], fixed['script']['shown']['found'], fixed['script']['gone']['found']),
+                             ('1280x720', True, False))
+            # 14.0.2: the size must have stayed, the request must be in the guest's report, and the dialog must have been there and gone.
+            for change in ({'kept.game.fixed': 0}, {'kept.game.asks': 0}, {'kept.game.asks': 2}, {'kept.game.last': None}, {'kept.game.last': '800x600'},
+                           {'kept.game.offered': False}, {'kept.game': None}, {'kept.width': 1280}, {'kept.height': 720},
+                           {'script.screen.shown.found': False}, {'script.screen.shown.frame': [1280, 720]}, {'script.screen.gone.found': True},
+                           {'script.screen.gone.frame': [1280, 720]}, {'script.screen.gone': None}, {'script.screen': None}):
+                with self.subTest(screen=change), self.assertRaises(Exception):
+                    host.require_controller_probe(*self.probe(**change))
             # The look the game started may also be over before the script looks: then the game ended it, without a turn.
             over = {'entry.taken_over': False, 'client.looks.0': {'why': 'silent', 'frames': 40, 'yaw_degrees': 0, 'pitch_degrees': 0}}
             host.require_controller_probe(*self.probe(**over))

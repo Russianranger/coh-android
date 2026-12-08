@@ -1,0 +1,75 @@
+diff --git a/Game/src/cmdparse/cmdgame.c b/Game/src/cmdparse/cmdgame.c
+index cae7550..c43ca3c 100644
+--- a/Game/src/cmdparse/cmdgame.c
++++ b/Game/src/cmdparse/cmdgame.c
+@@ -3156,7 +3156,13 @@ int cmdGameParse(char *str, int x, int y)
+                 copyVec3(cam_info.cammat[3],cam_info.mat[3]);
+             }
+         xcase CMD_SCREENSIZE:
+-            windowSetSize(game_state.screen_x, game_state.screen_y);
++            {
++                // ArmPort 14.0.2: with a launcher-owned screen size the window is not touched here;
++                // checkFullScreenToggle prints the request and puts the size back.
++                const char *fixed = getenv("ARMPORT_SCREEN_FIXED");
++                if (!(fixed && fixed[0] == '1' && !fixed[1]))
++                    windowSetSize(game_state.screen_x, game_state.screen_y);
++            }
+         xcase CMD_STATESAVE:
+             gameStateSave();
+         xcase CMD_STATELOAD:
+diff --git a/Game/src/game.c b/Game/src/game.c
+index 8a5a305..c929bd0 100644
+--- a/Game/src/game.c
++++ b/Game/src/game.c
+@@ -921,6 +921,51 @@ void checkFullScreenToggle(void)
+         cur_refreshRate = game_state.refresh_rate;
+         init = true;
+     }
++    // ArmPort 14.0.2: with ARMPORT_SCREEN_FIXED the launcher owns the screen size. The display is a
++    // private X server without a window manager: a mode change while the window is mapped left the
++    // window at its old size in a larger desktop (Thor, 2026-12-07: the picture in a corner). The
++    // choice is printed for the launcher, which starts the next launch at that size, and undone here.
++    {
++        static int fixed = -1;
++        if (fixed < 0) {
++            const char *value = getenv("ARMPORT_SCREEN_FIXED");
++            fixed = value && value[0] == '1' && !value[1];
++            if (fixed)
++                printf("ARMPORT_SCREEN_V1 fixed=1 size=%dx%d fullscreen=%d\n", cur_screenX, cur_screenY, cur_fullscreen);
++        }
++        if (fixed && (game_state.screen_x != cur_screenX || game_state.screen_y != cur_screenY ||
++                      game_state.fullscreen != cur_fullscreen || game_state.fullscreen_toggle != cur_fullscreen ||
++                      game_state.refresh_rate != cur_refreshRate)) {
++            static char message[200];
++            int asked_x = game_state.screen_x, asked_y = game_state.screen_y;
++            int size = asked_x != cur_screenX || asked_y != cur_screenY;
++            int mode = game_state.fullscreen != cur_fullscreen || game_state.fullscreen_toggle != cur_fullscreen;
++            game_state.screen_x = cur_screenX;
++            game_state.screen_y = cur_screenY;
++            game_state.refresh_rate = cur_refreshRate;
++            game_state.fullscreen = game_state.fullscreen_toggle = cur_fullscreen;
++            if (size || mode) {
++                printf("ARMPORT_SCREEN_V1 asked=%dx%d kept=%dx%d mode=%d\n", asked_x, asked_y, cur_screenX, cur_screenY, mode);
++                if (size) {
++                    // ARMPORT_SCREEN_SIZES: the sizes the launcher starts the game at ("800x600,1024x768,...").
++                    const char *sizes = getenv("ARMPORT_SCREEN_SIZES");
++                    char token[32], listed[256];
++                    snprintf(token, sizeof(token), ",%dx%d,", asked_x, asked_y);
++                    snprintf(listed, sizeof(listed), ",%s,", sizes ? sizes : "");
++                    if (strstr(listed, token))
++                        snprintf(message, sizeof(message), "The screen size is set when the game starts. The next launch "
++                                 "will use %d x %d.", asked_x, asked_y);
++                    else
++                        snprintf(message, sizeof(message), "The screen size is set when the game starts. The launcher does "
++                                 "not offer %d x %d. Choose a size on its Options tab.", asked_x, asked_y);
++                } else
++                    snprintf(message, sizeof(message), "Full screen and window mode are set by the launcher.");
++                dialogStd(DIALOG_OK, message, NULL, NULL, NULL, NULL, DLGFLAG_NO_TRANSLATE);
++            }
++            return;
++        }
++    }
++
+     if (cur_fullscreen != game_state.fullscreen) {
+         // User changed fullscreen (via options, etc)
+         game_state.fullscreen_toggle = cur_fullscreen = game_state.fullscreen;

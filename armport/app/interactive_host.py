@@ -15,6 +15,7 @@ import re
 import secrets
 import shutil
 import socket
+import struct
 import subprocess
 import time
 import zipfile
@@ -1411,6 +1412,185 @@ def require_controller_probe(report, observer):
             and turned[0].get('pitch_degrees') == 0 and type(turned[0].get('frames')) is int and turned[0]['frames'] >= 1,
             'The camera did not turn right with the pointer at the full reach: ' + json.dumps(turned)[:300])
     require(turned[1].get('why') == 'silent', 'The game did not end a stick look it heard nothing from: ' + json.dumps(turned)[:300])
+    # 14.0.2 (client patch 0145): asked for another screen size while it ran, the game kept its size
+    # (the script's later steps only run on an 800x600 frame), printed the request and said so.
+    asked = script.get('screen') if isinstance(script.get('screen'), dict) else {}
+    kept = report.get('client_screen') if isinstance(report.get('client_screen'), dict) else {}
+    print('SCREEN_FIXED_V1 ' + json.dumps({'script': asked, 'guest': kept}, separators=(',', ':'))[:1200], flush=True)
+    shown, gone = (asked.get(name) if isinstance(asked.get(name), dict) else {} for name in ('shown', 'gone'))
+    require(kept.get('game') == {'fixed': 1, 'asks': 1, 'last': '1280x720', 'offered': True}
+            and (kept.get('width'), kept.get('height')) == (800, 600),
+            'The game did not report the screen size it was asked for and kept: ' + json.dumps(kept)[:300])
+    require(shown.get('found') is True and shown.get('frame') == [800, 600] and gone.get('found') is False
+            and gone.get('frame') == [800, 600],
+            'The game did not answer the screen size request with a dialog that its button closes: ' + json.dumps(asked)[:400])
+
+
+# 14.0.2: the launch at another screen size than 800x600. Every scripted step reads an 800x600
+# screen at fixed places, so this is a launch of its own, after the two sessions: the client is
+# started at SCREEN_LAUNCH as the app's "Game screen size for next launch" does it, its picture is
+# measured at the login screen, and the guest is stopped. Thor 14.0.1 (2026-12-07): a size chosen
+# in the running game left the game's 800x600 window in a corner of a 1280x720 desktop.
+SCREEN_LAUNCH = (1280, 720)
+SCREEN_LAUNCH_SECONDS = 1500
+SCREEN_LAUNCH_SETTLE_SECONDS = 15
+SCREEN_LAUNCH_ENV = 'COH_SCREEN_LAUNCH_PROBE'
+
+
+def screen_launch_requested():
+    value = os.environ.get(SCREEN_LAUNCH_ENV, '')
+    require(value in ('', '0', '1'), SCREEN_LAUNCH_ENV + ' must be empty, 0 or 1')
+    return value == '1' or (value == '' and reopen.probe_requested(reopen.CONTROLLER_PROBE_ENV))
+
+
+def content_box(pixels, width, height, floor=24):
+    """Where a BGRX frame is not black: [left, top, right, bottom] (inclusive), or None; and how many
+    of its pixels right of x=800 and below y=600 are not black."""
+    require(len(pixels) == width * height * 4, 'Frame size differs from its pixels')
+    left, top, right, bottom, beyond, below = width, height, -1, -1, 0, 0
+    for y in range(height):
+        row = bytes(pixels[y * width * 4:(y + 1) * width * 4])
+        lit = bytearray(width)
+        for channel in range(3):
+            part = row[channel::4]
+            if max(part) > floor:
+                for x, value in enumerate(part):
+                    if value > floor:
+                        lit[x] = 1
+        if not any(lit):
+            continue
+        first, last = lit.index(1), width - 1 - lit[::-1].index(1)
+        left, right = min(left, first), max(right, last)
+        top, bottom = min(top, y), y
+        count = sum(lit[800:]) if width > 800 else 0
+        beyond += count
+        if y >= 600:
+            below += sum(lit)
+    return {'box': None if right < 0 else [left, top, right, bottom], 'beyond_800': beyond, 'below_600': below}
+
+
+def screen_launch_handshake(connection):
+    """The private display's RFB greeting, as the shared transport's, but for the size the launch asked."""
+    transport = reopen.host.transport
+    banner = transport.recv_exact(connection, 12)
+    require(banner in (b'RFB 003.003\n', b'RFB 003.007\n', b'RFB 003.008\n'), 'Unsupported RFB protocol')
+    connection.sendall(banner)
+    if banner == b'RFB 003.003\n':
+        require(struct.unpack('!I', transport.recv_exact(connection, 4))[0] == 1, 'Expected private RFB None security')
+    else:
+        count = transport.recv_exact(connection, 1)[0]
+        require(0 < count <= 32, 'Invalid RFB security list')
+        require(1 in transport.recv_exact(connection, count), 'Private RFB None security unavailable')
+        connection.sendall(b'\x01')
+        if banner == b'RFB 003.008\n':
+            require(transport.recv_exact(connection, 4) == b'\0' * 4, 'RFB security failed')
+    connection.sendall(b'\x01')
+    init = transport.recv_exact(connection, 24)
+    width, height = struct.unpack_from('!HH', init)
+    name_size = struct.unpack_from('!I', init, 20)[0]
+    require(name_size <= 4096, 'Oversized RFB desktop name')
+    transport.recv_exact(connection, name_size)
+    require(0 < width <= 1920 and 0 < height <= 1200, 'RFB framebuffer size exceeds bounds')
+    connection.sendall(b'\x00\0\0\0' + struct.pack('!BBBBHHHBBBxxx', 32, 24, 0, 1, 255, 255, 255, 16, 8, 0))
+    connection.sendall(struct.pack('!BBHii', 2, 0, 2, 0, -223))         # raw, and the desktop size
+    return width, height
+
+
+def measure_launch_screen(connection, process, deadline, evidence, log_path, session):
+    """Frames until SCREEN_LAUNCH_SETTLE_SECONDS after the guest says the client is ready; the last one measured."""
+    host = reopen.host
+    transport = host.transport
+    width, height = screen_launch_handshake(connection)
+    frame = host.ClientFramebuffer()
+    frame.resize(width, height)
+    record = {'desktop': [width, height], 'sizes': [[width, height]], 'updates': 0}
+    started, ready_at, offset, pending = time.monotonic(), None, 0, False
+    while ready_at is None or time.monotonic() - ready_at < SCREEN_LAUNCH_SETTLE_SECONDS:
+        require(process.poll() is None, 'The guest ended before its client was ready at %dx%d' % SCREEN_LAUNCH)
+        require(time.monotonic() < deadline, 'The client was not ready at %dx%d within %d seconds'
+                % (SCREEN_LAUNCH + (SCREEN_LAUNCH_SECONDS,)))
+        if ready_at is None:
+            with log_path.open('rb') as source:
+                source.seek(offset)
+                data = source.read(1 << 20)
+            cut = data.rfind(b'\n') + 1
+            offset += cut
+            for line in data[:cut].split(b'\n'):
+                if b'"client_interaction_ready"' in line and session.encode() in line:
+                    ready_at = time.monotonic()
+                    record['seconds_to_ready'] = round(ready_at - started, 1)
+        if not pending:
+            connection.sendall(struct.pack('!BBHHHH', 3, 0 if not frame.fresh else 1, 0, 0, frame.width, frame.height))
+            pending = True
+        try:
+            kind = transport.recv_exact(connection, 1)[0]
+        except socket.timeout:
+            pending = False
+            continue
+        if kind == 2:
+            continue
+        if kind == 3:
+            size = struct.unpack_from('!I', transport.recv_exact(connection, 7), 3)[0]
+            require(size <= 4096, 'Oversized cut text')
+            transport.recv_exact(connection, size)
+            continue
+        require(kind == 0, 'Unexpected RFB message')
+        changed, resized = frame.read_update(connection)
+        pending = False
+        if resized and [frame.width, frame.height] != record['sizes'][-1] and len(record['sizes']) < 16:
+            record['sizes'].append([frame.width, frame.height])
+        if changed:
+            record['updates'] += 1
+        time.sleep(.2)
+    record['frame'] = [frame.width, frame.height]
+    record.update(content_box(frame.pixels, frame.width, frame.height))
+    host.save_png(evidence / 'screen-launch.png', frame.pixels, frame.width, frame.height)
+    return record
+
+
+def screen_launch_probe(command, first, previous, args):
+    session = secrets.token_hex(16)
+    reopen.archive_completed_reports(args.work / 'state', previous)
+    reopen.reset_session_requests(args.work / 'state')
+    probe = reopen.reopen_command(command, first, session)
+    probe.insert(probe.index('/usr/bin/python3'), 'COH_ARMPORT_GRAPHICS_PROFILE=effects_off')
+    probe.insert(probe.index('/usr/bin/python3'), 'COH_CLIENT_SCREEN=%dx%d' % SCREEN_LAUNCH)
+    if stock_travel_requested():
+        probe.insert(probe.index('/opt/coh/character_reopen_diagnostic.py') + 1, '--zoning')
+    evidence = args.evidence / 'screen-launch'
+    evidence.mkdir(parents=True)
+    isolated, environment, _ = runtime_host.runtime.isolate_command(probe, evidence=evidence, proot=args.proot, work=args.work)
+    (args.work / STOP_COUNTS_NAME).unlink(missing_ok=True)
+    deadline = time.monotonic() + SCREEN_LAUNCH_SECONDS
+    record, process = {'asked': list(SCREEN_LAUNCH), 'session_id': session}, None
+    with (evidence / 'host-client.log').open('w') as log:
+        try:
+            process = subprocess.Popen(isolated, env=environment, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            endpoint = args.work / 'socket/view.sock'
+            while not endpoint.exists():
+                require(process.poll() is None and time.monotonic() < deadline,
+                        'ARM64 guest exited or timed out before its private display (screen launch)')
+                time.sleep(.1)
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+                connection.settimeout(30)
+                connection.connect(str(endpoint))
+                record.update(measure_launch_screen(connection, process, deadline, evidence, evidence / 'host-client.log', session))
+        except Exception as error:
+            record['error'] = {'type': type(error).__name__, 'message': str(error)[:300]}
+        finally:
+            stopped = character.stop_guest(process, args.work / 'state')
+            record['stopped'] = {key: stopped.get(key) for key in ('stop_requested', 'forced_quit', 'forced_kill')}
+    print('SCREEN_LAUNCH_V1 ' + json.dumps(record, separators=(',', ':'))[:1500], flush=True)
+    for line in failure_frame_lines(evidence):      # the measured frame (or the last one kept), for the job log
+        print(line, flush=True)
+    box = record.get('box') or [0, 0, -1, -1]
+    require('error' not in record and record.get('desktop') == list(SCREEN_LAUNCH) and record.get('frame') == list(SCREEN_LAUNCH),
+            'The launch at %dx%d did not show a display of that size: ' % SCREEN_LAUNCH + json.dumps(record)[:400])
+    # The login screen's picture is as high as the screen and 4:3 wide, in the middle: 160 to 1119 of 1280.
+    require(box[2] >= 1000 and box[3] >= 700 and box[1] <= 20 and record.get('beyond_800', 0) >= 20000
+            and record.get('below_600', 0) >= 20000,
+            'The game\'s picture does not fill a %dx%d display: ' % SCREEN_LAUNCH + json.dumps(record)[:400])
+    return record
 
 
 def require_relog_probe(report, observer):
@@ -2397,6 +2577,8 @@ def main():
                 result['account_probe'] = True
             print('::notice title=ArmPort heroes probe::' + json.dumps(summary, separators=(',', ':'))[:3800],
                   flush=True)
+        if screen_launch_requested() and not heroes_probe_requested():
+            result['screen_launch'] = screen_launch_probe(command, first, second, args)
         if receiver is not None:
             audio = audio_summary(receiver.snapshot())
             (args.evidence / 'audio-report.json').write_text(json.dumps(audio, indent=2) + '\n')

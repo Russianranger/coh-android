@@ -46,6 +46,7 @@ public final class ClientActivity extends Activity {
     private CheckBox quickLogin,supergroupBases;private TextView loginStatus;private EditText loginNameField,loginPasswordField;
     private CheckBox performanceGraphics,prootFastMode,prestartNextZone,trustedBins,gameplay60,idleResidentMaps,sharedServerData,clientSkipServerFolders,clientFolderIndex,clientAudio,sharedHeap,stockTravel,earlyZone,spareZone,glDirect,prootIoctlFilter,prootSocketFilter,prootCasefold,serverQuickStart,wineserverPathCache,physxCache,serverX87,deferZoneLoads,clientGroupBins,keepPreviousZone,missionMaps,unlockAll,primalist;
     private Spinner gpuProfile,clientArchitecture,clientScreen;
+    private String screenShown; // 14.0.2: the saved game screen size the spinner shows; a session may change it (adoptGameScreen)
     private CursorOverlay cursor;
     private final Handler inputHandler=new Handler(Looper.getMainLooper());
     private final ClientInput.KeyOwners heldKeys=new ClientInput.KeyOwners();
@@ -398,15 +399,18 @@ public final class ClientActivity extends Activity {
             if(value.equals(screenNow))screenChosen=i;
         }
         clientScreen.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,screenLabels));
-        clientScreen.setSelection(screenChosen);
+        clientScreen.setSelection(screenChosen);screenShown=screenNow;
         clientScreen.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
             @Override public void onItemSelected(AdapterView<?> parent,View view,int position,long id){
-                if(clientScreen.isEnabled()&&position>=0&&position<ClientInput.SCREENS.length)
-                    ClientRuntime.setClientScreen(ClientActivity.this,ClientInput.SCREENS[position][0]+"x"+ClientInput.SCREENS[position][1]);
+                if(clientScreen.isEnabled()&&position>=0&&position<ClientInput.SCREENS.length){
+                    String chosen=ClientInput.SCREENS[position][0]+"x"+ClientInput.SCREENS[position][1];
+                    ClientRuntime.setClientScreen(ClientActivity.this,chosen);screenShown=ClientRuntime.clientScreen(ClientActivity.this);
+                }
             }
             @Override public void onNothingSelected(AdapterView<?> parent){}
         });
         controls.addView(clientScreen);
+        controls.addView(text("The size is set when the game starts (ARM64 client). A size picked in the game's own options is kept here for the next launch.",12,false));
         controls.addView(text("A larger screen gives the game's windows and the controller HUD more room: everything in the game is drawn smaller, and the wide sizes fill the Thor's screen. Larger sizes cost frame rate. The game starts at this size at every Play; a size chosen in the game's own options lasts until the game closes.",12,false));
         controls.addView(text("Client for next launch",12,true));
         clientArchitecture=new Spinner(this);
@@ -800,7 +804,7 @@ public final class ClientActivity extends Activity {
         state=next;refreshTestControls();showStatus(next);setTextIfChanged(logs,next.log);updateCounter();
         recoverReports.setEnabled(!next.busy&&!next.storageBusy&&!next.reportExporting&&!ClientRuntime.operationInProgress());
         boolean diagnostics=diagnosticControlsReady(next,service!=null,exporting,ClientRuntime.operationInProgress());
-        boolean idle=diagnostics&&!next.blocked;setup.setEnabled(idle);importAssets.setEnabled(idle);refreshProfileControls(next);refreshHeroSlotControl(next);performanceGraphics.setEnabled(idle);if(clientScreen!=null)clientScreen.setEnabled(idle);prootFastMode.setEnabled(idle);prestartNextZone.setEnabled(idle);trustedBins.setEnabled(idle);gameplay60.setEnabled(idle);idleResidentMaps.setEnabled(idle);sharedServerData.setEnabled(idle);clientSkipServerFolders.setEnabled(idle);clientFolderIndex.setEnabled(idle);clientAudio.setEnabled(idle);sharedHeap.setEnabled(idle);stockTravel.setEnabled(idle);earlyZone.setEnabled(idle);spareZone.setEnabled(idle);glDirect.setEnabled(idle);gpuProfile.setEnabled(idle);clientArchitecture.setEnabled(idle);storage.setEnabled(diagnostics);refreshAbortControl(next);export.setEnabled(diagnostics);
+        boolean idle=diagnostics&&!next.blocked;setup.setEnabled(idle);importAssets.setEnabled(idle);refreshProfileControls(next);refreshHeroSlotControl(next);performanceGraphics.setEnabled(idle);if(clientScreen!=null)clientScreen.setEnabled(idle);syncClientScreen(idle);prootFastMode.setEnabled(idle);prestartNextZone.setEnabled(idle);trustedBins.setEnabled(idle);gameplay60.setEnabled(idle);idleResidentMaps.setEnabled(idle);sharedServerData.setEnabled(idle);clientSkipServerFolders.setEnabled(idle);clientFolderIndex.setEnabled(idle);clientAudio.setEnabled(idle);sharedHeap.setEnabled(idle);stockTravel.setEnabled(idle);earlyZone.setEnabled(idle);spareZone.setEnabled(idle);glDirect.setEnabled(idle);gpuProfile.setEnabled(idle);clientArchitecture.setEnabled(idle);storage.setEnabled(diagnostics);refreshAbortControl(next);export.setEnabled(diagnostics);
         if(storageDialogRequested&&diagnostics){storageDialogRequested=false;showStorage();}
         if(!next.session.isEmpty()&&!next.session.equals(shownSession)){releaseControls();shownSession=next.session;movementSuppressed=false;deadlineMovementSuppressed=false;display.setSession(shownSession);}
         boolean enabled=next.busy&&next.inputReady&&!next.finishing&&!next.blocked;
@@ -1304,6 +1308,15 @@ public final class ClientActivity extends Activity {
             }
         }catch(IOException unavailable){/* The archive remains retained; no completion is inferred. */}
         return reportArchiveLabel(report.getName());
+    }
+    /** 14.0.2: show a game screen size a session saved (a choice made in the game's own options). */
+    private void syncClientScreen(boolean idle){
+        if(clientScreen==null||!idle)return;
+        String saved=ClientRuntime.clientScreen(this);
+        if(saved.equals(screenShown))return;
+        screenShown=saved;
+        for(int i=0;i<ClientInput.SCREENS.length;i++)
+            if(saved.equals(ClientInput.SCREENS[i][0]+"x"+ClientInput.SCREENS[i][1])){clientScreen.setSelection(i);return;}
     }
     static String reportArchiveLabel(String name){
         if(name.startsWith("coh-interrupted-guest-"))return "Recovered guest evidence · session unverified";

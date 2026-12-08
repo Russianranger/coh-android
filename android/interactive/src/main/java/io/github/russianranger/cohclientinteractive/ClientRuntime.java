@@ -335,6 +335,26 @@ public final class ClientRuntime {
         return ClientInput.screen(context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
                 .getString("client-screen", null));
     }
+    /**
+     * 14.0.2 (client patch 0145): the game keeps its size while it runs. A size chosen in the game's
+     * own options is in the guest's final report; if the app offers it, the next launch starts at
+     * it. Returns the adopted size, or null. Written while the session is still being closed, so
+     * not through setClientScreen, which is for the idle menu.
+     */
+    static String adoptGameScreen(Context context, JSONObject guest) {
+        try {
+            JSONObject screen = guest == null ? null : guest.optJSONObject("client_screen");
+            JSONObject game = screen == null ? null : screen.optJSONObject("game");
+            String asked = game == null || game.isNull("last") ? null : game.optString("last", null);
+            String offered = ClientInput.offeredScreen(asked);
+            if (offered == null || !"arm64".equals(clientArchitecture(context))) return null;
+            context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
+                    .edit().putString("client-screen", offered).apply();
+            return offered;
+        } catch (RuntimeException unavailable) {
+            return null;        // a record only: never the reason a report fails
+        }
+    }
     public static synchronized void setClientScreen(Context context, String size) {
         if(operationInProgress())return;
         context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
@@ -1531,7 +1551,8 @@ public final class ClientRuntime {
                     // and starts the mouse look there (0: binds only; else the scheme's speed).
                     "COH_CONSOLEPORT_LOOK="+consolePortEntryLook(context),
                     // 14.0.1: the game's screen size (the X display and the game start at it).
-                    "COH_CLIENT_SCREEN="+clientScreen(context),
+                    // 14.0.2: only the ARM64 client's launcher takes a size (the x86 fallback's passes 800x600).
+                    "COH_CLIENT_SCREEN="+("arm64".equals(clientArchitecture(context))?clientScreen(context):"800x600"),
                     "COH_EXTERNAL_MAPS="+(stockTravelRequested?"1":"0"), "COH_STOCK_TRAVEL="+(stockTravelRequested?"1":"0"),
                     "/usr/bin/python3", "/opt/coh/" + (reopen ? "character_reopen_diagnostic.py" : "character_creation_diagnostic.py"), "--state", "/state", "--assets", "/opt/coh",
                     "--pg-bin", "/opt/coh/pgsql/bin", "--wine", "/opt/wine/bin/wine", "--wineserver", "/opt/wine/bin/wineserver",
@@ -3523,6 +3544,8 @@ public final class ClientRuntime {
                     .put("client_window_ended_uptime_ms", clientWindowEndedUptime)
                     .put("source_width", frameWidth).put("source_height", frameHeight)
                     .put("guest", guest);
+            String adoptedScreen = adoptGameScreen(context, guest);
+            wrapper.put("game_screen_adopted", adoptedScreen == null ? JSONObject.NULL : adoptedScreen);
             if (error != null) wrapper.put("app_error", error);
             if (receiverFailure != null) wrapper.put("receiver_error", receiverFailure);
             synchronized (this) {

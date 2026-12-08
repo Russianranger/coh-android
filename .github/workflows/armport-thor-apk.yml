@@ -1,7 +1,7 @@
 name: ArmPort Thor APK (M5 candidate)
 
 # User-authorized M5 development: build and sign COH Atlas
-# Gameplay 14.0.1, the 0.13.36 app plus the ARM64 client option, for the M5
+# Gameplay 14.0.2, the 0.13.36 app plus the ARM64 client option, for the M5
 # Thor play test. Uploads a workflow artifact; publish_release=true (only for a
 # user-approved candidate) also publishes it as a GitHub pre-release.
 on:
@@ -40,7 +40,7 @@ on:
         required: false
         default: false
       publish_release:
-        description: Publish the signed APK as a GitHub release (user-approved only; 14.0.1 is a full release at the owner's request)
+        description: Publish the signed APK as a GitHub release (user-approved only; 14.0.x are full releases since the owner asked for 14.0.1 as one)
         type: boolean
         required: false
         default: false
@@ -238,7 +238,7 @@ jobs:
               'target', 'status', 'source_commit', 'ndk_version', 'compiler', 'files', 'patches',
               'ioctl_command_filter_patch', 'corresponding_sources')}))
           EOF
-      - name: Build and sign COH Atlas Gameplay 14.0.1
+      - name: Build and sign COH Atlas Gameplay 14.0.2
         env: {COH_INTERACTIVE_KEYSTORE_PASSWORD: android}
         run: |
           mkdir -p out/thor
@@ -265,7 +265,7 @@ jobs:
             --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
             --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --keystore "$RUNNER_TEMP/coh-retained-signing/coh-client-interactive.jks" \
-            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-14.0.1.apk "${server_args[@]}"
+            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-14.0.2.apk "${server_args[@]}"
       - name: Remove retained signing material
         if: always()
         run: rm -rf "$RUNNER_TEMP/coh-retained-signing"
@@ -293,7 +293,7 @@ jobs:
           EOF
       - uses: actions/upload-artifact@v4
         with:
-          name: coh-atlas-gameplay-14.0.1-apk
+          name: coh-atlas-gameplay-14.0.2-apk
           path: out/thor/
           retention-days: 30
           if-no-files-found: error
@@ -308,26 +308,44 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: coh-atlas-gameplay-14.0.1-apk
+          name: coh-atlas-gameplay-14.0.2-apk
           path: apk
-      - name: Publish the 14.0.1 release
+      - name: Publish the 14.0.2 release
         env: {GH_TOKEN: '${{ github.token }}'}
         run: |
           set -euo pipefail
           cd apk
-          test -f COH-Atlas-Gameplay-14.0.1.apk
-          sha256sum COH-Atlas-Gameplay-14.0.1.apk > COH-Atlas-Gameplay-14.0.1.apk.sha256
+          test -f COH-Atlas-Gameplay-14.0.2.apk
+          sha256sum COH-Atlas-Gameplay-14.0.2.apk > COH-Atlas-Gameplay-14.0.2.apk.sha256
           # The pack this APK pins (its build report's record names the pack's release).
           pack=$(python3 -c "import json, sys; r = json.load(open('thor-apk-build-report.json')).get('navigation_map_pack'); print('https://github.com/' + sys.argv[1] + '/releases/tag/' + r['release_tag'] if r else 'its release (see the test sheet)')" "$GITHUB_REPOSITORY")
           cat > notes.md <<EOF
-          COH Atlas Gameplay 14.0.1 for the AYN Thor: single-player City of Heroes, client and servers on the device.
+          COH Atlas Gameplay 14.0.2 for the AYN Thor: single-player City of Heroes, client and servers on the device.
 
           Source ${GITHUB_SHA} on ${GITHUB_REF_NAME}; APK run ${GITHUB_RUN_ID}; qualified app runtime ${M4_RUN_ID}.
           In-place update over the installed app; it keeps app data, the saved hero and imported assets.
-          The owner asked for this build as a main release with this version name (2026-12-07); it
-          follows 0.13.100 (Android version code 116 after 115).
+          A fix for 14.0.1 (Android version code 117 after 116), published as a full release like it.
 
-          New in 14.0.1 (owner's requests of 2026-12-07, after the Thor tests of 0.13.100):
+          New in 14.0.2 (owner, 2026-12-07, after 14.0.1 on the Thor: "The storage fix worked great
+          ... The resolution however, did not. The screen is off center"):
+          - What happened: the launch was at 800 x 600 and 1280 x 720 was chosen in the game's own
+            options window. The display became 1280 x 720, the game's window stayed 800 x 600, and
+            the picture sat in a corner. The app's display has no window manager, and the game's
+            window is not resized there while it is shown.
+          - The game no longer changes the screen size while it runs. A size chosen in its options
+            window is answered with a message ("The screen size is set when the game starts. The
+            next launch will use 1280 x 720.") and the app starts the next launch at that size.
+            The picture stays whole in the meantime.
+          - The same setting is on the Options tab: "Game screen size for next launch" (800 x 600,
+            1024 x 768, 1280 x 720, 1280 x 960, 1600 x 900, 1920 x 1080). A size the app does not
+            offer is refused with a message that says so.
+          - The size applies to the ARM64 client. The x86 fallback client stays at 800 x 600.
+          - CI now starts the game once at 1280 x 720 and checks at the login screen that the
+            picture fills the display, and asks the running game for another size and checks that
+            it keeps its size and shows its message. The Android side and the frame rate at a
+            larger size are for the Thor to show.
+          From 14.0.1 (owner's requests of 2026-12-07, after the Thor tests of 0.13.100; the storage
+          clean-up worked on the Thor that day: 73.6 GB removed after one scan, nothing failed):
           - Arrange the controller HUD on the game: Setup tab, "Arrange the controller HUD (on the
             game)", while a hero is in the world. Tap a block for a menu (a tray slot of bar 1, 2
             or 3, a power of this hero, an inspiration, another action, a ring, nothing), drag one
@@ -336,22 +354,14 @@ jobs:
             is drawn (opacity), and its colours.
           - The HUD takes the hero's side: blue for a hero, red for a villain, grey for Praetoria.
             "Colours" in the toolbar picks one by hand.
-          - Mouse look is ready when the hero enters the world: the game now loads the controller
-            binds and starts the look itself at that moment (the app typed both some seconds
-            later). On Atlas Park the app also saw the hero up to a minute late; that is fixed.
+          - Mouse look is ready when the hero enters the world: the game loads the controller
+            binds and starts the look itself at that moment. On Atlas Park the app also saw the
+            hero up to a minute late; that is fixed.
           - Storage is one screen: "Storage: see and remove old data" scans once, lists what can go
-            in blocks with their sizes (old runtimes, finished sessions, old server data, old
-            server programs, old reports, downloads), ticked as suggested; "Remove ticked" removes
-            them all in one go without another scan. The scan no longer stops at a folder it
-            cannot read, which blocked every clean-up in 0.13.100.
-          - Game screen size: Options tab, "Game screen size for next launch": 800 x 600 (as before),
-            1024 x 768, 1280 x 720, 1280 x 960, 1600 x 900, 1920 x 1080. The app also accepts a
-            size chosen in the game's own options (in 0.13.100, 1280 x 720 ended the session). A
-            larger screen costs frame rate.
-          The test sheet says what the Thor's logs of 0.13.100 showed, what CI showed of each of
-          these and what only the Thor can show. No CI job starts the game at another size than
-          800 x 600, and nothing of the arranging or the storage screen runs in CI except as unit
-          tests of the app's code.
+            in blocks with their sizes, ticked as suggested; "Remove ticked" removes them all in
+            one go without another scan.
+          - The app's display takes sizes up to 1920 x 1200 (in 0.13.100, 1280 x 720 ended the
+            session).
           From 0.13.100 (owner's requests of 2026-12-03, after the Thor test of 0.13.99: "The
           implementation of the controls is great, but we need to tweak it a bit"):
           - The controller HUD shows the game's own pictures for what the tray slots hold (powers,
@@ -612,7 +622,7 @@ jobs:
           Unchanged: any character name the game accepts, one hero per saved game; every zone can
           start; at most two zone servers (three with the optional one); supergroup bases are not served; the full-window view, gear button
           and controller.
-          Test sheet: THOR-TEST-14.0.1.md.
+          Test sheet: THOR-TEST-14.0.2.md.
           EOF
           if [ "$SERVER_OPTION" = true ]; then
             echo "Servers: the CI-built MapServer with trusted prepared data by default (device-run in 0.13.69); unticking Fast server runs the 0.13.36 MapServer." >> notes.md
@@ -621,7 +631,7 @@ jobs:
           else
             echo "Servers: shipping MapServer, so the prepared server caches still load. The Fast server option has no effect in this build." >> notes.md
           fi
-          gh release create "coh-atlas-gameplay-v14.0.1" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --latest --title "COH Atlas Gameplay 14.0.1" --notes-file notes.md \
-            COH-Atlas-Gameplay-14.0.1.apk COH-Atlas-Gameplay-14.0.1.apk.sha256
-          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v14.0.1"
+          gh release create "coh-atlas-gameplay-v14.0.2" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --latest --title "COH Atlas Gameplay 14.0.2" --notes-file notes.md \
+            COH-Atlas-Gameplay-14.0.2.apk COH-Atlas-Gameplay-14.0.2.apk.sha256
+          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v14.0.2"

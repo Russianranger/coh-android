@@ -363,7 +363,7 @@ class CharacterReopenHostTests(unittest.TestCase):
         self.assertRegex(reopen.BASE_PROBE_GROUP, r'\A[A-Za-z]{4,20}\Z')
         # The commands are typed letter by letter, like the other chat commands.
         source = Path(reopen.__file__).read_text()
-        self.assertIn("if value in ('/stuck', '/enterbase', '/exitbase', COMPLETE_MISSION, '/bind_load', QUIT_TO_LIST) or value.startswith(('/mapmove ', '/startmission ', '/exitmission',", source)
+        self.assertIn("if value in ('/stuck', '/enterbase', '/exitbase', COMPLETE_MISSION, '/bind_load', QUIT_TO_LIST, SCREEN_ASK) or value.startswith(('/mapmove ', '/startmission ', '/exitmission',", source)
 
     def probe_script(self, root, other_slot=None):
         """A reopen script with the controller and return probes (0.13.99), driven frame by frame."""
@@ -396,7 +396,13 @@ class CharacterReopenHostTests(unittest.TestCase):
                  'settle_chord_ctrl_0', 'chord_ctrl_y', 'settle_chord_ctrl_y', 'chord_shift_z', 'settle_chord_shift_z',
                  # 0.13.100: the pictures, then the stick's mouse look: on, turn, off; on again and silence.
                  'wait_controller_pictures', 'read_controller_state', 'stick_look_on_turn_off_and_silence',
-                 'pointer_back_after_look'])
+                 'pointer_back_after_look',
+                 # 14.0.2 (patch 0145): another screen size is asked for, as the game's options window does;
+                 # the game keeps its size and answers with a dialog, which is read and closed by its button.
+                 'open_screen_size_chat', 'type_screen_size', 'submit_screen_size', 'settle_after_screen_size',
+                 'check_screen_size_dialog', 'dismiss_screen_size_dialog', 'settle_after_screen_size_dialog',
+                 'verify_screen_size_dialog_gone', 'pointer_back_after_screen_size'])
+            self.assertEqual(reopen.SCREEN_ASK, '/screen 1280 720')
             # The file is the app's default one with one chord of each kind on the command that answers in the log.
             written = (root / 'socket/consoleport-keybinds.txt').read_text().splitlines()
             default = reopen.CONTROLLER_BINDS.read_text().splitlines()
@@ -434,8 +440,9 @@ class CharacterReopenHostTests(unittest.TestCase):
                     mock.patch.object(reopen.time, 'sleep', side_effect=lambda seconds: clock.__setitem__(0, round(clock[0] + seconds, 3))), \
                     mock.patch.object(host, 'save_png', side_effect=save), \
                     mock.patch.object(character, 'read_rendered_account', return_value=(True, 'whole-account-ocr')), \
-                    mock.patch.object(character, 'read_button', side_effect=lambda _f, _e, label, *_args:
-                        (((200, 72, 95), 'actual-thorhero-ocr') if label == 'THORHERO' else (None, 'no-help-dialog'))):
+                    mock.patch.object(character, 'read_button', side_effect=lambda _f, _e, label, step, *_args:
+                        (((200, 72, 95), 'actual-thorhero-ocr') if label == 'THORHERO' else
+                         ((401, 331, 95), 'screen-dialog-ok') if step == 'check_screen_size_dialog' else (None, 'no-help-dialog'))):
                 target = names.index('open_quit_chat')
                 for _ in range(400):
                     if script.action == names.index('chord_ctrl_f3'):
@@ -468,6 +475,17 @@ class CharacterReopenHostTests(unittest.TestCase):
                 self.assertIsNone(reopen.read_controller_picture(root / 'socket', bad), bad)
             for name in ('look_on', 'look_off', 'look_silent'):
                 self.assertEqual(script.result['controller_probe'][name]['look'], '0')
+            # 14.0.2: the dialog was found on an 800x600 frame, its button clicked, and it was gone afterwards.
+            screen = script.result['controller_probe']['screen']
+            self.assertEqual(screen['asked'], '/screen 1280 720')
+            self.assertEqual((screen['shown']['found'], screen['shown']['frame'], screen['shown']['position'], screen['shown']['evidence']),
+                             (True, [800, 600], [401, 331], 'screen-dialog-ok'))
+            self.assertEqual((screen['gone']['found'], screen['gone']['frame'], screen['gone']['position']), (False, [800, 600], None))
+            typed = b''.join(bytes([struct.unpack('!BBHI', item)[3]]) for item in connection.sent
+                             if item[0] == 4 and struct.unpack('!BBHI', item)[1] == 1 and struct.unpack('!BBHI', item)[3] < 128)
+            self.assertIn(b'/screen 1280 720', typed)
+            clicks = [struct.unpack('!BBHH', item)[2:] for item in connection.sent if item[0] == 5 and item[1] == 1]
+            self.assertIn((401, 331), clicks)
             # 14.0.1: at the hero's entry this state said the look was over: recorded, nothing pressed, no wait.
             entry = script.result['controller_probe']['entry']
             self.assertEqual((entry['action'], entry['taken_over'], entry['waited_seconds']), ('entry_look_taken_over_or_over', False, 0.0))
@@ -509,6 +527,7 @@ class CharacterReopenHostTests(unittest.TestCase):
             self.assertEqual(trail[first_off + 4:second_on], [trail[first_off + 4], ('P', 400, 300)])
             self.assertEqual(trail[first_off + 4][0], 'P')
             after = trail[second_on + 4:]
+            after = after[:after.index(('P', 600, 100)) + 1]              # 14.0.2: the screen size steps follow
             self.assertEqual(len(after), 201)
             self.assertTrue(all(event[0] == 'P' and event[1] in (400, 401) and event[2] in (300, 301) for event in after[:-1]))
             self.assertEqual(after[-1], ('P', 600, 100))

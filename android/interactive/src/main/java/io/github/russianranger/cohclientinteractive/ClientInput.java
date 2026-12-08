@@ -47,6 +47,11 @@ public final class ClientInput {
         if (value != null) for (int[] size : SCREENS) if (value.equals(size[0] + "x" + size[1])) return value;
         return SCREENS[0][0] + "x" + SCREENS[0][1];
     }
+    /** 14.0.2: a size the game was asked for while it ran, if the app offers it; otherwise null. */
+    public static String offeredScreen(String value) {
+        if (value != null) for (int[] size : SCREENS) if (value.equals(size[0] + "x" + size[1])) return value;
+        return null;
+    }
     /** A frame of the game the app accepts as the game's screen (any size the game may switch to). */
     public static boolean frameSize(long width, long height) {
         return width >= 320 && height >= 200 && width <= MAX_FRAME_WIDTH && height <= MAX_FRAME_HEIGHT;

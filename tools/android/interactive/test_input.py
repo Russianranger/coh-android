@@ -42,8 +42,12 @@ public class InputHarness {
         check(ClientInput.screen(name).equals(name) && ClientInput.frameSize(size[0],size[1]));
         check(ClientInput.map(size[0]-.5f,size[1]-.5f,size[0],size[1],size[0],size[1],false).x==size[0]-1);
       }
-      for(String bad:new String[]{null,"","1280x721","1280X720","1280x720 ","640x480","2560x1440","800x600x1","x","1280"})
+      for(String bad:new String[]{null,"","1280x721","1280X720","1280x720 ","640x480","2560x1440","800x600x1","x","1280"}){
         check(ClientInput.screen(bad).equals("800x600"));
+        check(ClientInput.offeredScreen(bad)==null);           // 14.0.2: a size the game was asked for that the app does not offer
+      }
+      check("1280x720".equals(ClientInput.offeredScreen("1280x720")) && "800x600".equals(ClientInput.offeredScreen("800x600"))
+          && ClientInput.offeredScreen("1366x768")==null);
       check(ClientInput.frameSize(320,200) && ClientInput.frameSize(1920,1200) && ClientInput.frameSize(1280,720));
       check(!ClientInput.frameSize(319,200) && !ClientInput.frameSize(320,199) && !ClientInput.frameSize(1921,1200)
           && !ClientInput.frameSize(1920,1201) && !ClientInput.frameSize(-1,-1) && !ClientInput.frameSize(1L<<40,600));

@@ -150,7 +150,21 @@ def controller_probe_actions():
         actions += [('chord', (modifier, key), 'chord_' + label), ('pause', 1, 'settle_chord_' + label)]
     return actions + [('pause', 4, 'wait_controller_pictures'), ('hud_state', None, 'read_controller_state'),
                       ('look_probe', None, 'stick_look_on_turn_off_and_silence'),
-                      ('move', (600, 100), 'pointer_back_after_look')]
+                      ('move', (600, 100), 'pointer_back_after_look')] + screen_ask_actions()
+
+
+# 14.0.2 (client patch 0145): the game is asked for another screen size while it runs, as its options
+# window does. It must keep its size (these actions only run on an 800x600 frame), print the request
+# and show a dialog, which is read and dismissed by its button.
+SCREEN_ASK = '/screen 1280 720'
+
+
+def screen_ask_actions():
+    return [('key', 0xff0d, 'open_screen_size_chat'), ('command', SCREEN_ASK, 'type_screen_size'),
+            ('key', 0xff0d, 'submit_screen_size'), ('pause', 3, 'settle_after_screen_size'),
+            ('screen_dialog', 'shown', 'check_screen_size_dialog'), ('optional_ocr_click', None, 'dismiss_screen_size_dialog'),
+            ('pause', 2, 'settle_after_screen_size_dialog'), ('screen_dialog', 'gone', 'verify_screen_size_dialog_gone'),
+            ('move', (600, 100), 'pointer_back_after_screen_size')]
 
 
 def relog_probe_actions():
@@ -279,7 +293,8 @@ class ReopenInteraction(character.CharacterInteraction):
             require(folder.is_dir() and not folder.is_symlink(), 'The shared socket folder is missing')
             (folder / CONTROLLER_BINDS_NAME).write_text(controller_probe_binds())
             self.result['controller_probe'] = {'binds_sha256': hashlib.sha256(controller_probe_binds().encode()).hexdigest(),
-                                               'chords': [], 'state': None, 'looks': [], 'picture': None, 'waits': []}
+                                               'chords': [], 'state': None, 'looks': [], 'picture': None, 'waits': [],
+                                               'screen': {'asked': SCREEN_ASK}}
         self.look_beat = 0
         if probe_requested(RELOG_PROBE_ENV):
             self.result['relog_probe'] = {'other_hero_asked': False, 'message_checks': [], 'reentries': [],
@@ -290,7 +305,7 @@ class ReopenInteraction(character.CharacterInteraction):
     HERO_SLOT = (200, 72)               # the first row of the character list (run 47088145838)
 
     def fixture_text(self, connection, value):
-        if value in ('/stuck', '/enterbase', '/exitbase', COMPLETE_MISSION, '/bind_load', QUIT_TO_LIST) or value.startswith(('/mapmove ', '/startmission ', '/exitmission',
+        if value in ('/stuck', '/enterbase', '/exitbase', COMPLETE_MISSION, '/bind_load', QUIT_TO_LIST, SCREEN_ASK) or value.startswith(('/mapmove ', '/startmission ', '/exitmission',
                                                                   '/sgcreate ')):
             for letter in value: character.key(connection, ord(letter))
         else:
@@ -312,6 +327,16 @@ class ReopenInteraction(character.CharacterInteraction):
                 host.pointer_move(connection, *self.modal_position)
             else:
                 self.modal_position = None
+            return True
+        if kind == 'screen_dialog':
+            # The game's answer to a size it does not switch to: a dialog with one button in the middle.
+            screen = self.result['controller_probe']['screen']
+            match, stem = character.read_button(frame, self.evidence, 'OK', name, 1, MESSAGE_REGION)
+            screen[value] = {'action': name, 'found': match is not None, 'evidence': stem, 'frame_sequence': sequence,
+                             'frame': [frame.width, frame.height], 'position': list(match[:2]) if match is not None else None}
+            self.modal_position = match[:2] if match is not None and value == 'shown' else None
+            if self.modal_position is not None:
+                host.pointer_move(connection, *self.modal_position)
             return True
         if kind == 'optional_ocr_click':
             if self.modal_position is not None:

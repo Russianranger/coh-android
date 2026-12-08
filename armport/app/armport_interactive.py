@@ -495,6 +495,24 @@ def client_line_counts(captured, lines):
     return {name: captured.count(line) for name, line in lines.items()}
 
 
+# 14.0.2, client patch 0145 (ARMPORT_SCREEN_FIXED=1): the game does not change the display mode while
+# it runs. A size chosen in its options window or with /screen is printed, undone, and answered with
+# a dialog; the app starts the next launch at that size when it is one it offers.
+SCREEN_FIXED_LINE = b'ARMPORT_SCREEN_V1 fixed=1 '
+SCREEN_ASK_LINE = re.compile(rb'ARMPORT_SCREEN_V1 asked=(\d{3,5})x(\d{3,5}) kept=(\d{3,5})x(\d{3,5}) mode=([01])')
+
+
+def client_screen_record(captured):
+    """What the game was asked for while it ran: the last size that differs from the one it kept."""
+    asks = [tuple(int(value) for value in match.groups()) for match in SCREEN_ASK_LINE.finditer(captured)]
+    sizes = [(row[0], row[1]) for row in asks if (row[0], row[1]) != (row[2], row[3])]
+    record = {'fixed': captured.count(SCREEN_FIXED_LINE), 'asks': len(asks), 'last': None, 'offered': False}
+    if sizes:
+        record['last'] = '%dx%d' % sizes[-1]
+        record['offered'] = sizes[-1] in base.CLIENT_SCREENS
+    return record
+
+
 def controller_client_record(captured):
     """What the client printed for the controller layer (patches 0139, 0142 and 0143)."""
     record = client_line_counts(captured, CONTROLLER_LINES)
@@ -763,6 +781,10 @@ class ArmPortClient:
         # (android/native/client-launcher.c), and the X display was started at the same size.
         width, height = base.client_screen()
         environment[base.CLIENT_SCREEN_ENV] = '%dx%d' % (width, height)
+        # 14.0.2 (client patch 0145): the size stays the launch's while the game runs. A mode change
+        # on the mapped window left it at its old size in a larger desktop (Thor, 2026-12-07).
+        environment['ARMPORT_SCREEN_FIXED'] = '1'
+        environment['ARMPORT_SCREEN_SIZES'] = ','.join('%dx%d' % size for size in base.CLIENT_SCREENS)
         self.ctx.report['client_screen'] = {'format': 1, 'width': width, 'height': height,
                                             'asked': os.environ.get(base.CLIENT_SCREEN_ENV, '')[:16]}
         environment = self.controller_environment(environment)
@@ -1003,6 +1025,9 @@ class ArmPortClient:
                 controller = self.ctx.report.get('controller_consoleport')
                 if isinstance(controller, dict):
                     controller['client'] = controller_client_record(captured)
+                screen = self.ctx.report.get('client_screen')
+                if isinstance(screen, dict):
+                    screen['game'] = client_screen_record(captured)
                 self.ctx.report['one_hero_per_launch'] = {
                     'format': 1, 'policy': 'the_character_list_refuses_another_hero_after_one_was_in_the_world_v1',
                     'client': client_line_counts(captured, ONE_HERO_LINES)}

@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 ROOT = Path(__file__).resolve().parents[3]
 JAVA = ROOT / 'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive'
@@ -98,14 +99,15 @@ class ScreenSizes(unittest.TestCase):
 
     def test_the_app_offers_the_size_for_the_next_launch_and_accepts_what_the_game_shows(self):
         runtime, activity = java('ClientRuntime'), java('ClientActivity')
-        self.assertIn('"COH_CLIENT_SCREEN="+clientScreen(context),', runtime)
+        # 14.0.2: only the ARM64 client's launcher takes a size; the x86 fallback's still passes 800x600.
+        self.assertIn('"COH_CLIENT_SCREEN="+("arm64".equals(clientArchitecture(context))?clientScreen(context):"800x600"),', runtime)
         self.assertIn('.getString("client-screen", null));', runtime)
         self.assertIn('.edit().putString("client-screen", ClientInput.screen(size)).apply();', runtime)
         # A size is saved only while nothing runs (the setter and the spinner both say so).
         setter = runtime[runtime.index('public static synchronized void setClientScreen('):]
         self.assertTrue(setter.split('\n')[1].strip().startswith('if(operationInProgress())return;'))
         self.assertIn('controls.addView(text("Game screen size for next launch",12,true));', activity)
-        self.assertIn('if(clientScreen.isEnabled()&&position>=0&&position<ClientInput.SCREENS.length)', activity)
+        self.assertIn('if(clientScreen.isEnabled()&&position>=0&&position<ClientInput.SCREENS.length){', activity)
         self.assertRegex(activity, r'clientScreen\.setEnabled\(idle\)')
         # The display's first size and every later one are judged by the same bounds, not by 800x600.
         self.assertIn('ClientInput.frameSize(event.optInt("width", -1), event.optInt("height", -1))', runtime)
@@ -119,7 +121,7 @@ class HeroEntry(unittest.TestCase):
     def test_patch_0144_loads_the_binds_and_starts_the_look_inside_the_game(self):
         patch = PATCH.read_text()
         series = (ROOT / 'armport/patches/series').read_text().split()
-        self.assertEqual((len(series), series[-1]), (144, PATCH.name))
+        self.assertEqual(series[143], PATCH.name)                 # the 144th patch; 0145 follows
         added = '\n'.join(line[1:] for line in patch.splitlines() if line.startswith('+') and not line.startswith('+++'))
         for text in ('const char *value = getenv("ARMPORT_HUD_ENTRY");',
                      'armport_hud.entry_look = n <= 0 ? 0 : n < 30 ? 30 : n > 720 ? 720 : n;',
@@ -181,6 +183,218 @@ class HeroEntry(unittest.TestCase):
         host = (ROOT / 'armport/app/interactive_host.py').read_text()
         self.assertIn("command.insert(command.index('/usr/bin/python3'), 'COH_CONSOLEPORT_LOOK=%d' % reopen.LOOK_SPEED)", host)
         self.assertIn('\nLOOK_SPEED = 180', (ROOT / 'tools/android/interactive/character_reopen_host_smoke.py').read_text())
+
+
+class SizeStaysWhileTheGameRuns(unittest.TestCase):
+    """14.0.2. Thor 14.0.1 (export 20261207-232545, screenshot 17:23): the launch was at 800x600, 1280x720 was
+    chosen in the game's options, the display became 1280x720 and the game's X window stayed 800x600 (the
+    guest listed it at that size when the session ended): the picture sat in a corner. The display has no
+    window manager, and Wine did not resize the mapped window. Client patch 0145 keeps the launch's size;
+    the choice goes to the app for the next launch."""
+    FIXED = ROOT / 'armport/patches/0145-armport-screen-size-owned-by-the-launcher.patch'
+
+    def test_patch_0145_undoes_a_size_change_and_says_so(self):
+        patch = self.FIXED.read_text()
+        self.assertEqual((ROOT / 'armport/patches/series').read_text().split()[144], self.FIXED.name)
+        added = '\n'.join(line[1:] for line in patch.splitlines() if line.startswith('+') and not line.startswith('+++'))
+        for text in ('const char *value = getenv("ARMPORT_SCREEN_FIXED");',
+                     "fixed = value && value[0] == '1' && !value[1];",
+                     'printf("ARMPORT_SCREEN_V1 fixed=1 size=%dx%d fullscreen=%d\\n", cur_screenX, cur_screenY, cur_fullscreen);',
+                     'printf("ARMPORT_SCREEN_V1 asked=%dx%d kept=%dx%d mode=%d\\n", asked_x, asked_y, cur_screenX, cur_screenY, mode);',
+                     'game_state.screen_x = cur_screenX;', 'game_state.screen_y = cur_screenY;', 'game_state.refresh_rate = cur_refreshRate;',
+                     'game_state.fullscreen = game_state.fullscreen_toggle = cur_fullscreen;',
+                     'const char *sizes = getenv("ARMPORT_SCREEN_SIZES");',
+                     'snprintf(token, sizeof(token), ",%dx%d,", asked_x, asked_y);',
+                     'snprintf(listed, sizeof(listed), ",%s,", sizes ? sizes : "");',
+                     'dialogStd(DIALOG_OK, message, NULL, NULL, NULL, NULL, DLGFLAG_NO_TRANSLATE);',
+                     # The chat command does not move the window either.
+                     'const char *fixed = getenv("ARMPORT_SCREEN_FIXED");',
+                     "if (!(fixed && fixed[0] == '1' && !fixed[1]))"):
+            with self.subTest(text=text):
+                self.assertIn(text, added)
+        # The size is put back before anything can act on it: the block returns before the mode change.
+        body = added[added.index('static int fixed = -1;'):]
+        self.assertLess(body.index('game_state.screen_x = cur_screenX;'), body.index('return;'))
+        self.assertNotIn('windowResizeToggle', added)
+        self.assertNotIn('%s', ''.join(line for line in added.splitlines() if 'snprintf(message' in line))
+        self.assertEqual(sorted(set(re.findall(r'^\+\+\+ b/(\S+)', patch, re.M))), ['Game/src/cmdparse/cmdgame.c', 'Game/src/game.c'])
+
+    @unittest.skipUnless(shutil.which('gcc'), 'needs gcc')
+    def test_the_games_message_tells_an_offered_size_from_another(self):
+        # The patch's own lines for the message, compiled as they are.
+        added = [line[1:] for line in self.FIXED.read_text().splitlines() if line.startswith('+') and not line.startswith('+++')]
+        start = next(i for i, line in enumerate(added) if 'const char *sizes = getenv("ARMPORT_SCREEN_SIZES");' in line)
+        end = next(i for i, line in enumerate(added) if i > start and line.strip() == '} else')
+        lines = '\n'.join(added[start:end])
+        harness = ('#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n'
+                   'int main(int argc, char **argv) { static char message[200]; int asked_x = atoi(argv[1]), asked_y = atoi(argv[2]);\n'
+                   + lines + '\n puts(message); return argc == 0; }\n')
+        with tempfile.TemporaryDirectory() as temporary:
+            (Path(temporary) / 'message.c').write_text(harness)
+            subprocess.run(['gcc', '-std=c99', '-Wall', '-Wextra', '-Werror', '-o', temporary + '/message', temporary + '/message.c'], check=True)
+            def run(width, height, sizes):
+                environment = {} if sizes is None else {'ARMPORT_SCREEN_SIZES': sizes}
+                return subprocess.run([temporary + '/message', str(width), str(height)], env=environment, check=True,
+                                      capture_output=True, text=True).stdout.strip()
+            offered = ','.join('%dx%d' % size for size in SIZES)
+            self.assertEqual(run(1280, 720, offered), 'The screen size is set when the game starts. The next launch will use 1280 x 720.')
+            self.assertEqual(run(1920, 1080, offered), 'The screen size is set when the game starts. The next launch will use 1920 x 1080.')
+            other = 'The screen size is set when the game starts. The launcher does not offer %d x %d. Choose a size on its Options tab.'
+            for width, height, sizes in ((1366, 768, offered), (280, 720, offered), (1280, 72, offered), (1280, 720, None), (1280, 720, ''),
+                                         (99999, 99999, offered)):
+                self.assertEqual(run(width, height, sizes), other % (width, height))
+                self.assertLess(len(other % (width, height)), 200)
+
+    def test_the_guest_switches_it_on_and_reports_what_the_game_was_asked_for(self):
+        import armport_interactive as armport
+        source = (ROOT / 'armport/app/armport_interactive.py').read_text()
+        self.assertIn("environment['ARMPORT_SCREEN_FIXED'] = '1'", source)
+        self.assertIn("environment['ARMPORT_SCREEN_SIZES'] = ','.join('%dx%d' % size for size in base.CLIENT_SCREENS)", source)
+        self.assertIn("screen['game'] = client_screen_record(captured)", source)
+        record = armport.client_screen_record
+        self.assertEqual(record(b''), {'fixed': 0, 'asks': 0, 'last': None, 'offered': False})
+        self.assertEqual(record(b'ARMPORT_SCREEN_V1 fixed=1 size=800x600 fullscreen=1\r\n'), {'fixed': 1, 'asks': 0, 'last': None, 'offered': False})
+        told = (b'ARMPORT_SCREEN_V1 fixed=1 size=800x600 fullscreen=1\r\nARMPORT_SCREEN_V1 asked=1024x768 kept=800x600 mode=0\r\n'
+                b'ARMPORT_SCREEN_V1 asked=1280x720 kept=800x600 mode=0\r\n')
+        self.assertEqual(record(told), {'fixed': 1, 'asks': 2, 'last': '1280x720', 'offered': True})
+        # A size the app does not offer is reported and not offered; a full-screen toggle alone asks for no size.
+        self.assertEqual(record(told + b'ARMPORT_SCREEN_V1 asked=1366x768 kept=800x600 mode=0\r\n'),
+                         {'fixed': 1, 'asks': 3, 'last': '1366x768', 'offered': False})
+        self.assertEqual(record(b'ARMPORT_SCREEN_V1 asked=800x600 kept=800x600 mode=1\r\n'), {'fixed': 0, 'asks': 1, 'last': None, 'offered': False})
+        self.assertEqual(record(b'ARMPORT_SCREEN_V1 asked=1280x720 kept=800x600 mode=0\r\nARMPORT_SCREEN_V1 asked=800x600 kept=800x600 mode=1\r\n')['last'], '1280x720')
+        patch = self.FIXED.read_text()
+        self.assertIn(armport.SCREEN_FIXED_LINE.decode(), patch)
+        self.assertRegex(b'ARMPORT_SCREEN_V1 asked=1280x720 kept=800x600 mode=0', armport.SCREEN_ASK_LINE)
+
+    def test_the_app_keeps_an_offered_size_for_the_next_launch(self):
+        runtime, activity, inputs = java('ClientRuntime'), java('ClientActivity'), java('ClientInput')
+        self.assertIn('public static String offeredScreen(String value) {', inputs)
+        body = runtime[runtime.index('static String adoptGameScreen(Context context, JSONObject guest) {'):]
+        body = body[:body.index('public static synchronized void setClientScreen(')]
+        for text in ('guest.optJSONObject("client_screen")', 'screen.optJSONObject("game")', 'game.optString("last", null)',
+                     'String offered = ClientInput.offeredScreen(asked);',
+                     'if (offered == null || !"arm64".equals(clientArchitecture(context))) return null;',
+                     '.edit().putString("client-screen", offered).apply();'):
+            self.assertIn(text, body)
+        self.assertIn('String adoptedScreen = adoptGameScreen(context, guest);', runtime)
+        self.assertIn('wrapper.put("game_screen_adopted", adoptedScreen == null ? JSONObject.NULL : adoptedScreen);', runtime)
+        # The Options list shows the saved size again when a session changed it, and only then.
+        self.assertIn('syncClientScreen(idle);', activity)
+        self.assertIn('if(saved.equals(screenShown))return;', activity)
+        self.assertIn("A size picked in the game's own options is kept here for the next launch.", activity)
+
+
+class LaunchAtAnotherSizeInCi(unittest.TestCase):
+    """14.0.2: CI starts the client once at 1280x720 and measures where its picture is (interactive_host)."""
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location('interactive_host_for_screen', ROOT / 'armport/app/interactive_host.py')
+        cls.host = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.host)
+
+    @staticmethod
+    def frame(width, height, lit):
+        pixels = bytearray(width * height * 4)
+        for left, top, right, bottom in lit:
+            for y in range(top, bottom + 1):
+                pixels[(y * width + left) * 4:(y * width + right + 1) * 4] = b'\x40\x80\xc0\x00' * (right - left + 1)
+        return pixels
+
+    def test_the_box_tells_a_full_picture_from_one_in_a_corner(self):
+        box = self.host.content_box
+        self.assertEqual(box(self.frame(1280, 720, []), 1280, 720), {'box': None, 'beyond_800': 0, 'below_600': 0})
+        # 14.0.1 on the Thor: the game's 800x600 in the corner of 1280x720.
+        self.assertEqual(box(self.frame(1280, 720, [(0, 0, 799, 599)]), 1280, 720), {'box': [0, 0, 799, 599], 'beyond_800': 0, 'below_600': 0})
+        # The login screen at 1280x720: its 4:3 picture in the middle.
+        self.assertEqual(box(self.frame(1280, 720, [(160, 0, 1119, 719)]), 1280, 720),
+                         {'box': [160, 0, 1119, 719], 'beyond_800': 320 * 720, 'below_600': 960 * 120})
+        self.assertEqual(box(self.frame(800, 600, [(3, 5, 10, 9)]), 800, 600), {'box': [3, 5, 10, 9], 'beyond_800': 0, 'below_600': 0})
+        dim = bytearray(b'\x10\x10\x10\x00' * (64 * 8))                            # nearly black is black
+        self.assertEqual(box(dim, 64, 8)['box'], None)
+        with self.assertRaises(Exception):
+            box(bytearray(8), 4, 4)
+
+    def serve(self, server, width, height, lit, ready_line, log, resize=None):
+        import struct
+        def read(size):
+            data = b''
+            while len(data) < size:
+                block = server.recv(size - len(data))
+                if not block: raise EOFError
+                data += block
+            return data
+        try:
+            server.sendall(b'RFB 003.008\n'); read(12)
+            server.sendall(b'\x01\x01'); read(1); server.sendall(b'\0' * 4)
+            read(1)
+            server.sendall(struct.pack('!HH', width, height) + b'\0' * 16 + struct.pack('!I', 4) + b'test')
+            read(20)                                            # pixel format
+            header = read(4); read(4 * struct.unpack('!H', header[2:])[0])
+            pixels, sent = self.frame(width, height, lit), 0
+            while True:
+                request = read(10)
+                if resize and sent == 1:
+                    width, height = resize
+                    pixels = self.frame(width, height, [(0, 0, width - 1, height - 1)])
+                    server.sendall(struct.pack('!BxH', 0, 1) + struct.pack('!HHHHi', 0, 0, width, height, -223))
+                else:
+                    server.sendall(struct.pack('!BxH', 0, 1) + struct.pack('!HHHHi', 0, 0, width, height, 0) + bytes(pixels))
+                sent += 1
+                if sent == 2:
+                    with log.open('ab') as output: output.write(ready_line)
+        except (EOFError, OSError):
+            pass
+
+    def measure(self, width, height, lit, resize=None):
+        import socket, threading
+        host = self.host
+        with tempfile.TemporaryDirectory() as temporary:
+            evidence = Path(temporary)
+            log = evidence / 'host-client.log'
+            log.write_bytes(b'{"type": "stage"}\nnoise\n')
+            session = 'ab' * 16
+            ready = ('{"type": "client_interaction_ready", "session_id": "%s"}\n' % session).encode()
+            client, server = socket.socketpair()
+            thread = threading.Thread(target=self.serve, args=(server, width, height, lit, ready, log, resize), daemon=True)
+            thread.start()
+            class Running:
+                def poll(self): return None
+            client.settimeout(5)
+            import time
+            with unittest.mock.patch.object(host, 'SCREEN_LAUNCH_SETTLE_SECONDS', .5):
+                record = host.measure_launch_screen(client, Running(), time.monotonic() + 30, evidence, log, session)
+            client.close(); server.close(); thread.join(5)
+            self.assertTrue((evidence / 'screen-launch.png').read_bytes().startswith(b'\x89PNG'))
+            return record
+
+    def test_a_display_of_the_asked_size_is_read_and_measured(self):
+        record = self.measure(1280, 720, [(160, 0, 1119, 719)])
+        self.assertEqual((record['desktop'], record['frame'], record['sizes'], record['box']),
+                         ([1280, 720], [1280, 720], [[1280, 720]], [160, 0, 1119, 719]))
+        self.assertGreaterEqual(record['updates'], 2)
+        self.assertIn('seconds_to_ready', record)
+        corner = self.measure(1280, 720, [(0, 0, 799, 599)])
+        self.assertEqual((corner['box'], corner['beyond_800'], corner['below_600']), ([0, 0, 799, 599], 0, 0))
+        # A display that changes its size on the way is followed, and its sizes are kept.
+        changed = self.measure(800, 600, [(0, 0, 799, 599)], resize=(1024, 768))
+        self.assertEqual((changed['desktop'], changed['frame'], changed['sizes']), ([800, 600], [1024, 768], [[800, 600], [1024, 768]]))
+
+    def test_the_probe_runs_with_the_controller_probe_and_its_checks_refuse_a_corner(self):
+        host = self.host
+        source = (ROOT / 'armport/app/interactive_host.py').read_text()
+        self.assertEqual(host.SCREEN_LAUNCH, (1280, 720))
+        self.assertIn("probe.insert(probe.index('/usr/bin/python3'), 'COH_CLIENT_SCREEN=%dx%d' % SCREEN_LAUNCH)", source)
+        self.assertIn("result['screen_launch'] = screen_launch_probe(command, first, second, args)", source)
+        self.assertIn("require(box[2] >= 1000 and box[3] >= 700 and box[1] <= 20 and record.get('beyond_800', 0) >= 20000", source)
+        with unittest.mock.patch.dict(host.os.environ, {'COH_CONTROLLER_PROBE': '1'}, clear=False):
+            host.os.environ.pop(host.SCREEN_LAUNCH_ENV, None)
+            self.assertTrue(host.screen_launch_requested())
+            with unittest.mock.patch.dict(host.os.environ, {host.SCREEN_LAUNCH_ENV: '0'}):
+                self.assertFalse(host.screen_launch_requested())
+        with unittest.mock.patch.dict(host.os.environ, {'COH_CONTROLLER_PROBE': '', host.SCREEN_LAUNCH_ENV: ''}):
+            self.assertFalse(host.screen_launch_requested())
+        # The CI host's own receiver takes the size too (it was bounded like the old Android receiver).
+        self.assertIn('MAX_WIDTH,MAX_HEIGHT=1920,1200', (ROOT / 'tools/android/interactive/host_smoke.py').read_text())
 
 
 class AtlasReadyLine(unittest.TestCase):
