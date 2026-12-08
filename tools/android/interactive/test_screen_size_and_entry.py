@@ -209,7 +209,21 @@ class SizeStaysWhileTheGameRuns(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertIn(text, added)
         self.assertNotIn('windowResizeToggle', added)
-        self.assertEqual(sorted(set(re.findall(r'^\+\+\+ b/(\S+)', patch, re.M))), ['Game/src/cmdparse/cmdgame.c', 'Game/src/game.c'])
+        self.assertEqual(sorted(set(re.findall(r'^\+\+\+ b/(\S+)', patch, re.M))),
+                         ['Game/src/cmdparse/cmdgame.c', 'Game/src/game.c', 'Game/src/win/win_init.c'])
+        # Thor, 2026-12-07 20:15 (14.0.1, "1280 x 720 (wide)" chosen in the app's Options list before Play): the
+        # display was 1280x720 and the picture 800x600 in its corner, as after a change in the running game.
+        # The picture kept the size the window was created at. The window is created at the launch's size.
+        for text in ('extern int armportScreenFixedSize(int *width, int *height);',
+                     'const char *create = getenv("ARMPORT_SCREEN_CREATE");',
+                     "if (armportScreenFixedSize(&fixed_w, &fixed_h) && !(create && create[0] == '0' && !create[1]))",
+                     'hwnd = CreateWindowA(className, windowName, WS_CLIPSIBLINGS | WS_CLIPCHILDREN | WS_POPUP,',
+                     '0, 0, fixed_w, fixed_h, NULL, NULL, wc.hInstance, NULL);',
+                     'printf("ARMPORT_SCREEN_V1 created=%dx%d window=%d\\n", fixed_w, fixed_h, hwnd != 0);'):
+            with self.subTest(text=text):
+                self.assertIn(text, added)
+        # The old creation stays as the other branch, unchanged (its lines are the patch's context or re-added whole).
+        self.assertIn('+        else\n+            hwnd = CreateWindowA(className,\n                          windowName,\n', patch)
 
     # The game's own function around the patch (upstream game.c, unchanged since the import), with the
     # patch's added lines put where the patch puts them, and stand-ins for what it calls.
@@ -302,9 +316,10 @@ int main(int argc, char **argv) {
     def build_harness(cls, folder):
         patch = cls.FIXED.read_text()
         game = patch[patch.index('+++ b/Game/src/game.c'):]
+        game = game[:game.index('\ndiff --git ')]                  # win_init.c follows
         hunks = re.split(r'^@@[^\n]*\n', game, flags=re.M)[1:]
         added = ['\n'.join(line[1:] for line in hunk.splitlines() if line.startswith('+')) for hunk in hunks]
-        assert len(added) == 2 and 'static int armportScreenFixed(' in added[0] and 'int size = ' in added[1]
+        assert len(added) == 2 and 'static int armportScreenFixed(' in added[0] and 'int size = ' in added[1], len(added)
         # The patch's second hunk follows the function's "init" block, as HARNESS_FUNCTION's mark does.
         assert hunks[1].lstrip('\n').startswith('         cur_refreshRate = game_state.refresh_rate;\n         init = true;\n     }\n')
         source = cls.HARNESS_HEAD + added[0] + cls.HARNESS_FUNCTION.replace('@@ADDED@@', added[1])
@@ -380,15 +395,20 @@ int main(int argc, char **argv) {
         self.assertIn("environment['ARMPORT_SCREEN_SIZES'] = ','.join('%dx%d' % size for size in base.CLIENT_SCREENS)", source)
         self.assertIn("screen['game'] = client_screen_record(captured)", source)
         record = armport.client_screen_record
-        self.assertEqual(record(b''), {'fixed': 0, 'asks': 0, 'last': None, 'offered': False})
-        self.assertEqual(record(b'ARMPORT_SCREEN_V1 fixed=1 size=800x600 fullscreen=1\r\n'), {'fixed': 1, 'asks': 0, 'last': None, 'offered': False})
+        self.assertEqual(record(b''), {'fixed': 0, 'asks': 0, 'last': None, 'offered': False, 'created': None})
+        self.assertEqual(record(b'ARMPORT_SCREEN_V1 created=1280x720 window=1\r\nARMPORT_SCREEN_V1 fixed=1 size=1280x720\r\n'),
+                         {'fixed': 1, 'asks': 0, 'last': None, 'offered': False, 'created': '1280x720'})
+        self.assertEqual(record(b'ARMPORT_SCREEN_V1 created=1280x720 window=0\r\n')['created'], None)
+        self.assertIn("if os.environ.get('COH_SCREEN_CREATE', '') == '0':", source)
+        self.assertIn("environment['ARMPORT_SCREEN_CREATE'] = '0'", source)
         told = (b'ARMPORT_SCREEN_V1 fixed=1 size=800x600 fullscreen=1\r\nARMPORT_SCREEN_V1 asked=1024x768 kept=800x600 mode=0\r\n'
                 b'ARMPORT_SCREEN_V1 asked=1280x720 kept=800x600 mode=0\r\n')
-        self.assertEqual(record(told), {'fixed': 1, 'asks': 2, 'last': '1280x720', 'offered': True})
+        self.assertEqual(record(told), {'fixed': 1, 'asks': 2, 'last': '1280x720', 'offered': True, 'created': None})
         # A size the app does not offer is reported and not offered; a full-screen toggle alone asks for no size.
         self.assertEqual(record(told + b'ARMPORT_SCREEN_V1 asked=1366x768 kept=800x600 mode=0\r\n'),
-                         {'fixed': 1, 'asks': 3, 'last': '1366x768', 'offered': False})
-        self.assertEqual(record(b'ARMPORT_SCREEN_V1 asked=800x600 kept=800x600 mode=1\r\n'), {'fixed': 0, 'asks': 1, 'last': None, 'offered': False})
+                         {'fixed': 1, 'asks': 3, 'last': '1366x768', 'offered': False, 'created': None})
+        self.assertEqual(record(b'ARMPORT_SCREEN_V1 asked=800x600 kept=800x600 mode=1\r\n'),
+                         {'fixed': 0, 'asks': 1, 'last': None, 'offered': False, 'created': None})
         self.assertEqual(record(b'ARMPORT_SCREEN_V1 asked=1280x720 kept=800x600 mode=0\r\nARMPORT_SCREEN_V1 asked=800x600 kept=800x600 mode=1\r\n')['last'], '1280x720')
         patch = self.FIXED.read_text()
         self.assertIn(armport.SCREEN_FIXED_LINE.decode(), patch)
@@ -492,7 +512,7 @@ class LaunchAtAnotherSizeInCi(unittest.TestCase):
             with unittest.mock.patch.object(host, 'SCREEN_LAUNCH_SETTLE_SECONDS', .5):
                 record = host.measure_launch_screen(client, Running(), time.monotonic() + 30, evidence, log, session)
             client.close(); server.close(); thread.join(5)
-            self.assertTrue((evidence / 'screen-launch.png').read_bytes().startswith(b'\x89PNG'))
+            self.assertTrue((evidence / (evidence.name + '.png')).read_bytes().startswith(b'\x89PNG'))
             return record
 
     def test_a_display_of_the_asked_size_is_read_and_measured(self):
@@ -513,6 +533,10 @@ class LaunchAtAnotherSizeInCi(unittest.TestCase):
         self.assertEqual(host.SCREEN_LAUNCH, (1280, 720))
         self.assertIn("probe.insert(probe.index('/usr/bin/python3'), 'COH_CLIENT_SCREEN=%dx%d' % SCREEN_LAUNCH)", source)
         self.assertIn("result['screen_launch'] = screen_launch_probe(command, first, second, args)", source)
+        # The comparison launch (the window created at 800x600 and enlarged) is recorded and never required.
+        self.assertIn("command, first, result['screen_launch']['session_id'], args, created=False)", source)
+        self.assertIn("probe.insert(probe.index('/usr/bin/python3'), 'COH_SCREEN_CREATE=0')", source)
+        self.assertIn("    if not created:\n        return record\n    require('error' not in record", source)
         self.assertIn("require(box[2] >= 1000 and box[3] >= 700 and box[1] <= 20 and record.get('beyond_800', 0) >= 20000", source)
         with unittest.mock.patch.dict(host.os.environ, {'COH_CONTROLLER_PROBE': '1'}, clear=False):
             host.os.environ.pop(host.SCREEN_LAUNCH_ENV, None)

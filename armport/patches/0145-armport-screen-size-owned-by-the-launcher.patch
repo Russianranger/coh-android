@@ -18,10 +18,10 @@ index cae7550..a29954b 100644
              gameStateSave();
          xcase CMD_STATELOAD:
 diff --git a/Game/src/game.c b/Game/src/game.c
-index 8a5a305..98b7cc4 100644
+index 8a5a305..a7186c9 100644
 --- a/Game/src/game.c
 +++ b/Game/src/game.c
-@@ -904,6 +904,38 @@ void checkQuickLogin(void)
+@@ -904,6 +904,44 @@ void checkQuickLogin(void)
      }
  }
  
@@ -50,6 +50,12 @@ index 8a5a305..98b7cc4 100644
 +    return fixed_w > 0;
 +}
 +
++// The window is created at this size (win_init.c windowInit).
++int armportScreenFixedSize(int *width, int *height)
++{
++    return armportScreenFixed(width, height);
++}
++
 +// The chat command "screen" asks here before it moves the window: 1 for any size but the launch's.
 +int armportScreenFixedRefuses(int width, int height)
 +{
@@ -60,7 +66,7 @@ index 8a5a305..98b7cc4 100644
  void checkFullScreenToggle(void)
  {
      static bool init = false;
-@@ -921,6 +953,53 @@ void checkFullScreenToggle(void)
+@@ -921,6 +959,53 @@ void checkFullScreenToggle(void)
          cur_refreshRate = game_state.refresh_rate;
          init = true;
      }
@@ -114,3 +120,40 @@ index 8a5a305..98b7cc4 100644
      if (cur_fullscreen != game_state.fullscreen) {
          // User changed fullscreen (via options, etc)
          game_state.fullscreen_toggle = cur_fullscreen = game_state.fullscreen;
+diff --git a/Game/src/win/win_init.c b/Game/src/win/win_init.c
+index 542802b..3761145 100644
+--- a/Game/src/win/win_init.c
++++ b/Game/src/win/win_init.c
+@@ -978,7 +978,23 @@ void windowInit()
+         DestroyWindow( hwnd );
+     hwnd = 0;
+     
+-    hwnd = CreateWindowA(className,
++    {
++        // ArmPort 14.0.2: with ARMPORT_SCREEN_FIXED=WxH the window is created as it will stay: full
++        // screen, at that size. On the Thor the picture kept the size the window was created at
++        // (800x600) when the window was enlarged afterwards, at a launch at 1280x720 as well as
++        // on a change while the game ran (2026-12-07): only 800x600 ever filled its display.
++        // ARMPORT_SCREEN_CREATE=0 keeps the old creation (CI compares the two).
++        extern int armportScreenFixedSize(int *width, int *height);
++        int fixed_w = 0, fixed_h = 0;
++        const char *create = getenv("ARMPORT_SCREEN_CREATE");
++        if (armportScreenFixedSize(&fixed_w, &fixed_h) && !(create && create[0] == '0' && !create[1]))
++        {
++            hwnd = CreateWindowA(className, windowName, WS_CLIPSIBLINGS | WS_CLIPCHILDREN | WS_POPUP,
++                                 0, 0, fixed_w, fixed_h, NULL, NULL, wc.hInstance, NULL);
++            printf("ARMPORT_SCREEN_V1 created=%dx%d window=%d\n", fixed_w, fixed_h, hwnd != 0);
++        }
++        else
++            hwnd = CreateWindowA(className,
+                          windowName,
+                          WS_CLIPSIBLINGS | 
+                          WS_CLIPCHILDREN |
+@@ -989,6 +1005,7 @@ void windowInit()
+                          NULL,
+                          wc.hInstance,
+                          NULL);
++    }
+     if (!hwnd) {
+         MessageBoxA( 0, "Couldn't Create Window", windowName, MB_ICONERROR);
+         gfxResetGfxSettings();

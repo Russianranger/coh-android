@@ -1544,25 +1544,38 @@ def measure_launch_screen(connection, process, deadline, evidence, log_path, ses
         time.sleep(.2)
     record['frame'] = [frame.width, frame.height]
     record.update(content_box(frame.pixels, frame.width, frame.height))
-    host.save_png(evidence / 'screen-launch.png', frame.pixels, frame.width, frame.height)
+    host.save_png(evidence / (evidence.name + '.png'), frame.pixels, frame.width, frame.height)
     return record
 
 
-def screen_launch_probe(command, first, previous, args):
+def screen_launch_probe(command, first, previous, args, created=True):
+    """One launch at SCREEN_LAUNCH, measured at the login screen. created=False: with the game's old window
+    creation (800x600, enlarged afterwards), for comparison; its picture is recorded and not required."""
     session = secrets.token_hex(16)
-    reopen.archive_completed_reports(args.work / 'state', previous)
+    if created:
+        reopen.archive_completed_reports(args.work / 'state', previous)
+    else:
+        # The launch before this one was stopped at the login screen: whatever it left is set aside.
+        aside = args.work / 'state' / 'completed-session-reports' / previous
+        aside.mkdir(mode=0o700, parents=True, exist_ok=True)
+        for name in ('latest-report.json', 'report.zip'):
+            source = args.work / 'state' / name
+            if source.is_file() and not source.is_symlink():
+                source.rename(aside / name)
     reopen.reset_session_requests(args.work / 'state')
     probe = reopen.reopen_command(command, first, session)
     probe.insert(probe.index('/usr/bin/python3'), 'COH_ARMPORT_GRAPHICS_PROFILE=effects_off')
     probe.insert(probe.index('/usr/bin/python3'), 'COH_CLIENT_SCREEN=%dx%d' % SCREEN_LAUNCH)
+    if not created:
+        probe.insert(probe.index('/usr/bin/python3'), 'COH_SCREEN_CREATE=0')
     if stock_travel_requested():
         probe.insert(probe.index('/opt/coh/character_reopen_diagnostic.py') + 1, '--zoning')
-    evidence = args.evidence / 'screen-launch'
+    evidence = args.evidence / ('screen-launch' if created else 'screen-launch-old-creation')
     evidence.mkdir(parents=True)
     isolated, environment, _ = runtime_host.runtime.isolate_command(probe, evidence=evidence, proot=args.proot, work=args.work)
     (args.work / STOP_COUNTS_NAME).unlink(missing_ok=True)
     deadline = time.monotonic() + SCREEN_LAUNCH_SECONDS
-    record, process = {'asked': list(SCREEN_LAUNCH), 'session_id': session}, None
+    record, process = {'asked': list(SCREEN_LAUNCH), 'window_created_at_size': created, 'session_id': session}, None
     with (evidence / 'host-client.log').open('w') as log:
         try:
             process = subprocess.Popen(isolated, env=environment, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
@@ -1584,6 +1597,10 @@ def screen_launch_probe(command, first, previous, args):
     for line in failure_frame_lines(evidence):      # the measured frame (or the last one kept), for the job log
         print(line, flush=True)
     box = record.get('box') or [0, 0, -1, -1]
+    record['fills'] = bool('error' not in record and record.get('frame') == list(SCREEN_LAUNCH) and box[2] >= 1000 and box[3] >= 700
+                           and box[1] <= 20 and record.get('beyond_800', 0) >= 20000 and record.get('below_600', 0) >= 20000)
+    if not created:
+        return record
     require('error' not in record and record.get('desktop') == list(SCREEN_LAUNCH) and record.get('frame') == list(SCREEN_LAUNCH),
             'The launch at %dx%d did not show a display of that size: ' % SCREEN_LAUNCH + json.dumps(record)[:400])
     # The login screen's picture is as high as the screen and 4:3 wide, in the middle: 160 to 1119 of 1280.
@@ -2579,6 +2596,15 @@ def main():
                   flush=True)
         if screen_launch_requested() and not heroes_probe_requested():
             result['screen_launch'] = screen_launch_probe(command, first, second, args)
+            # The same launch with the window created at 800x600 and enlarged, as before 14.0.2: does this
+            # machine show the Thor's fault (the picture in a corner)? Recorded either way.
+            try:
+                result['screen_launch_old_creation'] = screen_launch_probe(
+                    command, first, result['screen_launch']['session_id'], args, created=False)
+            except Exception as error:
+                result['screen_launch_old_creation'] = {'error': {'type': type(error).__name__, 'message': str(error)[:300]}}
+            print('SCREEN_LAUNCH_COMPARED_V1 ' + json.dumps({'created_at_size': result['screen_launch'].get('fills'),
+                  'old_creation': result['screen_launch_old_creation'].get('fills')}, separators=(',', ':')), flush=True)
         if receiver is not None:
             audio = audio_summary(receiver.snapshot())
             (args.evidence / 'audio-report.json').write_text(json.dumps(audio, indent=2) + '\n')

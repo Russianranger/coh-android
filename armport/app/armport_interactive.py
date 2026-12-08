@@ -499,6 +499,7 @@ def client_line_counts(captured, lines):
 # it runs. A size chosen in its options window or with /screen is printed, undone, and answered with
 # a dialog; the app starts the next launch at that size when it is one it offers.
 SCREEN_FIXED_LINE = b'ARMPORT_SCREEN_V1 fixed=1 '
+SCREEN_CREATED_LINE = re.compile(rb'ARMPORT_SCREEN_V1 created=(\d{3,5})x(\d{3,5}) window=([01])')
 SCREEN_ASK_LINE = re.compile(rb'ARMPORT_SCREEN_V1 asked=(\d{3,5})x(\d{3,5}) kept=(\d{3,5})x(\d{3,5}) mode=([01])')
 
 
@@ -507,6 +508,9 @@ def client_screen_record(captured):
     asks = [tuple(int(value) for value in match.groups()) for match in SCREEN_ASK_LINE.finditer(captured)]
     sizes = [(row[0], row[1]) for row in asks if (row[0], row[1]) != (row[2], row[3])]
     record = {'fixed': captured.count(SCREEN_FIXED_LINE), 'asks': len(asks), 'last': None, 'offered': False}
+    # The window the game created at the launch's size (None: the old creation at 800x600, enlarged afterwards).
+    created = [match.groups() for match in SCREEN_CREATED_LINE.finditer(captured)]
+    record['created'] = '%sx%s' % (created[-1][0].decode(), created[-1][1].decode()) if created and created[-1][2] == b'1' else None
     if sizes:
         record['last'] = '%dx%d' % sizes[-1]
         record['offered'] = sizes[-1] in base.CLIENT_SCREENS
@@ -785,6 +789,11 @@ class ArmPortClient:
         # on the mapped window left it at its old size in a larger desktop (Thor, 2026-12-07).
         environment['ARMPORT_SCREEN_FIXED'] = '%dx%d' % (width, height)
         environment['ARMPORT_SCREEN_SIZES'] = ','.join('%dx%d' % size for size in base.CLIENT_SCREENS)
+        # The game creates its window at that size from the start (the picture did not follow a window
+        # enlarged afterwards: Thor, 2026-12-07, a launch at 1280x720). COH_SCREEN_CREATE=0, CI only:
+        # the old creation at 800x600, for the comparison launch of interactive_host.
+        if os.environ.get('COH_SCREEN_CREATE', '') == '0':
+            environment['ARMPORT_SCREEN_CREATE'] = '0'
         self.ctx.report['client_screen'] = {'format': 1, 'width': width, 'height': height,
                                             'asked': os.environ.get(base.CLIENT_SCREEN_ENV, '')[:16]}
         environment = self.controller_environment(environment)

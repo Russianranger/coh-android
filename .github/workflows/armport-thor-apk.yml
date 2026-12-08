@@ -328,22 +328,23 @@ jobs:
 
           New in 14.0.2 (owner, 2026-12-07, after 14.0.1 on the Thor: "The storage fix worked great
           ... The resolution however, did not. The screen is off center"):
-          - What happened: the launch was at 800 x 600 and 1280 x 720 was chosen in the game's own
-            options window. The display became 1280 x 720, the game's window stayed 800 x 600, and
-            the picture sat in a corner. The app's display has no window manager, and the game's
-            window is not resized there while it is shown.
+          - What happened in 14.0.1: at 1280 x 720 the display had that size, but the game's picture
+            stayed 800 x 600 in a corner. It happened when the size was chosen in the game's own
+            options window, and also when the launch was started at 1280 x 720 from the app's
+            Options tab. The game creates its window at 800 x 600 and enlarges it; on the app's
+            display the picture kept the size the window was created at.
+          - The game now creates its window at the launch's size, so nothing is enlarged.
           - The game no longer changes the screen size while it runs. A size chosen in its options
             window is answered with a message ("The screen size is set when the game starts. The
             next launch will use 1280 x 720.") and the app starts the next launch at that size.
-            The picture stays whole in the meantime.
-          - The same setting is on the Options tab: "Game screen size for next launch" (800 x 600,
+          - The setting is on the Options tab: "Game screen size for next launch" (800 x 600,
             1024 x 768, 1280 x 720, 1280 x 960, 1600 x 900, 1920 x 1080). A size the app does not
             offer is refused with a message that says so.
           - The size applies to the ARM64 client. The x86 fallback client stays at 800 x 600.
-          - CI now starts the game once at 1280 x 720 and checks at the login screen that the
-            picture fills the display, and asks the running game for another size and checks that
-            it keeps its size and shows its message. The Android side and the frame rate at a
-            larger size are for the Thor to show.
+          - CI now starts the game at 1280 x 720 and checks at the login screen that the picture
+            fills the display, and asks the running game for another size and checks that it keeps
+            its size and shows its message. CI draws the game in software, not with the Thor's
+            graphics driver: whether the picture fills the Thor's screen is for the Thor to show.
           From 14.0.1 (owner's requests of 2026-12-07, after the Thor tests of 0.13.100; the storage
           clean-up worked on the Thor that day: 73.6 GB removed after one scan, nothing failed):
           - Arrange the controller HUD on the game: Setup tab, "Arrange the controller HUD (on the
