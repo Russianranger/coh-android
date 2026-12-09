@@ -90,7 +90,7 @@ on:
         required: false
         default: false
       single_player_probe:
-        description: Both sessions run with the Primalist archetype and "Unlock all content" on (0.13.85); unlock or primalist runs one of the two; heroes adds two sessions with a second hero (0.13.87); account is heroes with the launcher login, quick login and the second hero deleted in the character list (0.13.94); update makes the Primalist with the previous version's content and reopens it with this one (0.13.89); controller loads the controller layer's binds, presses its chords and has the hero go to the character list and back (0.13.99); switch is heroes with that return, asking for the other hero first
+        description: Both sessions run with the Primalist archetype and "Unlock all content" on (0.13.85); unlock or primalist runs one of the two; heroes adds two sessions with a second hero (0.13.87); account is heroes with the launcher login, quick login and the second hero deleted in the character list (0.13.94); update makes the Primalist with the previous version's content and reopens it with this one (0.13.89); controller loads the controller layer's binds, presses its chords and has the hero go to the character list and back (0.13.99); switch is heroes with that return, entering with the other hero and coming back (14.0.4)
         type: choice
         options: ['false', 'true', unlock, primalist, heroes, account, update, controller, switch]
         required: false

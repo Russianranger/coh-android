@@ -859,6 +859,30 @@ public final class CpDesktopTest {
         System.out.println("follow ok");
     }
 
+    /** 14.0.4 (owner, 2026-12-08: "There should be a way to change the powers to drag and drop based on power set"). */
+    static void powerSets(){
+        String text="COHHUD 1\nseq 3\ngame 1 12\nui 0\n"
+            +"pset Archery\npower archery_snapshot Snap Shot\npower archery_aimedshot Aimed Shot\npower archery_fistfulofarrows Fistful of Arrows\n"
+            +"pset Veteran Rewards\npower temporary_sands Sands of Mu\n"
+            +"pset Archery\npower archery_blazingarrow Blazing Arrow\n"
+            +"pset \npower inherent_rest Rest\ninsp insp_respite Respite\nend\n";
+        CpHudState s=CpHudState.parse(text.getBytes(StandardCharsets.UTF_8));
+        need(s.powers().size()==6&&s.powers().get(0).length==3&&s.powers().get(0)[2].equals("Archery")&&s.powers().get(3)[2].equals("Veteran Rewards"),"each power carries its set");
+        need(s.powerSets().equals(Arrays.asList("Archery","Veteran Rewards","")),"sets in the game's order, each once: "+s.powerSets());
+        need(s.powersOf("Archery").size()==4&&s.powersOf("Archery").get(3)[0].equals("Blazing Arrow")&&s.powersOf("Nothing").isEmpty(),"a set's powers, also when its lines are apart");
+        // Rows of the arranger: one set a row, a long set over several.
+        List<List<String[]>> rows=s.powerRows(3);
+        need(rows.size()==4&&rows.get(0).size()==3&&rows.get(1).size()==1&&rows.get(1).get(0)[0].equals("Blazing Arrow")
+            &&rows.get(2).get(0)[2].equals("Veteran Rewards")&&rows.get(3).get(0)[0].equals("Rest"),"rows by set");
+        for(List<String[]> row:rows)for(String[] power:row)need(power[2].equals(row.get(0)[2]),"one set in a row");
+        need(s.powerRowOf("Veteran Rewards",3)==2&&s.powerRowOf("Archery",3)==0&&s.powerRowOf("Nothing",3)==0&&s.powerRows(0).size()==6,"the row a set starts at");
+        // A game that does not name sets (before client patch 0149): one unnamed set, the old row.
+        CpHudState old=CpHudState.parse("COHHUD 1\nseq 3\ngame 1 12\nui 0\npower archery_snapshot Snap Shot\npower archery_aimedshot Aimed Shot\nend\n".getBytes(StandardCharsets.UTF_8));
+        need(old.powerSets().equals(Collections.singletonList(""))&&old.powerRows(8).size()==1&&old.powerRows(8).get(0).size()==2,"no set lines: one row");
+        need(CpHudState.EMPTY.powerSets().isEmpty()&&CpHudState.EMPTY.powerRows(8).isEmpty(),"no powers: no rows");
+        System.out.println("powersets ok");
+    }
+
     /** 14.0.1: the arrange mode of the HUD (touch), its colours and its place, and the arranger's bar and menus. */
     static void arrange()throws IOException{
         Clock clock=new Clock();Record sink=new Record();
@@ -1181,6 +1205,7 @@ public final class CpDesktopTest {
         if(only.isEmpty()||only.equals("entrylook"))entryLook();
         if(only.isEmpty()||only.equals("arrange"))arrange();
         if(only.isEmpty()||only.equals("follow"))follow();
+        if(only.isEmpty()||only.equals("powersets"))powerSets();
         if(only.equals("bindhash"))System.out.print(String.format("%08x",CpBindFile.generate(CpScheme.defaults()).hash()));
         if(only.equals("bindtext"))System.out.print(CpBindFile.generate(CpScheme.defaults()).text());
     }
@@ -1240,6 +1265,8 @@ class ConsolePortJava(unittest.TestCase):
     def test_a_look_the_game_started_at_entry_is_taken_over_or_ended(self): self.run_case('entrylook')
     def test_arranging_the_hud_by_touch_and_the_arrangers_menus(self): self.run_case('arrange')
     def test_commands_wait_for_the_games_word_on_the_bind_file_and_rest_while_the_chat_line_is_open(self): self.run_case('follow')
+
+    def test_the_arrangers_powers_are_grouped_by_power_set(self): self.run_case('powersets')
 
     def test_the_sum_of_the_bind_file_is_the_one_the_game_makes(self):
         """FNV-1a over the file's bytes, made here a third time; the C side is compiled in test_binds_follow_the_file."""

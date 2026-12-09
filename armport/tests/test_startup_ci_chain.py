@@ -12,7 +12,7 @@ SHA = 'a' * 40
 BUILD, RUNTIME, APK = 'armport-build.yml', 'armport-app-runtime.yml', 'armport-thor-apk.yml'
 ARTIFACTS = {BUILD: ['armport-server-metrics-native', 'armport-client-Release'],
              RUNTIME: ['armport-app-client-package', 'armport-app-server-metrics'],
-             APK: ['coh-atlas-gameplay-14.0.3-apk']}
+             APK: ['coh-atlas-gameplay-14.0.4-apk']}
 
 
 class FakeGithub:

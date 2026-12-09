@@ -4080,22 +4080,33 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
     def _other_hero_resume(self, logs, now_ms):
         """(utc_ms, name, map_id) of the newest resume line of another hero of the account since the last arrival, or None."""
         floor = (getattr(self, 'stock_last_arrival_ms', None) or 0) + 1
-        account, seen = character.ACCOUNT.encode(), []
+        account = character.ACCOUNT.encode()
+        # Each console is read once: only what a server printed since the last poll (and a line's
+        # length before it), every POLL_SECONDS of a session that may last hours.
+        scanned = self.__dict__.setdefault('switch_scanned', {})
+        found = self.__dict__.setdefault('switch_found', [])
         for map_id, owned in self.maps.items():
             if owned.get('ready') is not True:
                 continue
             try:
-                for match in CONSOLE_READY.finditer(bytes(owned['process'].output)):
-                    if (int(match[1]) >= floor and int(match[1]) <= now_ms + 999 and int(match[2]) == map_id
-                            and match[5] == account and int(match[3]) <= 65535):
-                        name = match[4].decode('ascii', 'replace')
-                        if name != character.CHARACTER:
-                            seen.append((int(match[1]), name, map_id))
+                output = owned['process'].output
+                start, end = max(0, scanned.get(map_id, 0) - 256), len(output)
+                if end <= scanned.get(map_id, 0):
+                    continue
+                for match in CONSOLE_READY.finditer(bytes(output[start:end])):
+                    if int(match[2]) == map_id and match[5] == account and int(match[3]) <= 65535:
+                        entry = (int(match[1]), match[4].decode('ascii', 'replace'), map_id)
+                        if entry not in found:
+                            found.append(entry)
+                scanned[map_id] = end
             except (KeyError, AttributeError, TypeError, ValueError):
                 continue
+        del found[:-16]
+        seen = [entry for entry in found if floor <= entry[0] <= now_ms + 999 and entry[1] != character.CHARACTER]
         now = time.monotonic()
-        if not seen and now >= getattr(self, 'switch_names_next', 0):
-            # Zone servers without the console line: the stock entity log, read twice a minute here.
+        if not seen and not found and now >= getattr(self, 'switch_names_next', 0):
+            # Zone servers without the console line (none of them has printed one): the stock entity
+            # log, read twice a minute here.
             self.switch_names_next = now + 30
             for map_id, owned in self.maps.items():
                 if owned.get('ready') is True and supported(map_id):
