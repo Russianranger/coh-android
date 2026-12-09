@@ -96,6 +96,13 @@ class SessionBudget:
         self.last_now, self.last_utc_ms = now, now_utc_ms
 
     def identity(self, proof):
+        # 14.0.4: another saved hero entered from the game's character list and the session follows it
+        # (character_zoning.switch_hero counts each in the proof's hero_switches). A count above the one
+        # this budget has seen takes the proof's hero as the session's; without it the hero is the one
+        # that connected, as before (CI switch probe 48258689089 ended here at the first switch).
+        seen = getattr(self, 'hero_switches', 0)
+        count = proof.get('hero_switches', 0) if isinstance(proof, dict) else 0
+        switched = type(count) is int and seen < count <= 32
         require(isinstance(proof, dict) and proof.get('session_id') == self.session_id
                 and type(proof.get('client_pid')) is int and proof['client_pid'] == self.client_pid
                 # 0.13.87: any hero of the account, the same one in all three places.
@@ -114,7 +121,7 @@ class SessionBudget:
                 and (proof['map_id'] != 5 or proof.get('monorail_enabled') is True
                      or self.supported_maps == STATIC_ZONES)
                 and valid_name(proof.get('name'))
-                and proof.get('name') == (self.expected_name or self.name or proof.get('name'))
+                and (switched or proof.get('name') == (self.expected_name or self.name or proof.get('name')))
                 and proof.get('account') == 'COHLOCAL'
                 and all(proof.get(key) is True for key in ('connected_on_atlas', 'reopen_verified',
                     'existing_character_verified', 'preserved_existing_identity',
@@ -122,7 +129,11 @@ class SessionBudget:
                 'Reopen budget differs from the validated native character connection')
         self.map_id = proof['map_id']
         self.name = proof['name']
-        # 0.13.87: the session's hero is the one that connected; it does not change afterwards.
+        if switched:
+            self.hero_switches, self.expected_name = count, None
+            self.character_id = proof['character_id']
+        # 0.13.87: the session's hero is the one that connected; it does not change afterwards
+        # (14.0.4: but by a counted switch, above).
         require(getattr(self, 'character_id', proof['character_id']) == proof['character_id'],
                 'Reopen budget differs from the validated native character connection')
         self.character_id = proof['character_id']

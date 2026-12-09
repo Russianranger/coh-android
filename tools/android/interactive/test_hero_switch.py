@@ -183,6 +183,34 @@ class GuestSwitch(unittest.TestCase):
             self.poll()
 
 
+class SessionBudgetFollows(unittest.TestCase):
+    """CI switch probe 48258689089: the first switch ended the session at the budget, which held the first hero's name."""
+    def proof(self, **changes):
+        value = {'session_id': SESSION, 'client_pid': 720, 'character_id': 1, 'before_character_id': 1, 'baseline_character_id': 1,
+                 'map_id': 1, 'stock_travel': True, 'zoning_enabled': True, 'name': 'THORHERO', 'account': 'COHLOCAL',
+                 'connected_on_atlas': True, 'reopen_verified': True, 'existing_character_verified': True,
+                 'preserved_existing_identity': True, 'native_client_ready_observed': True}
+        value.update(changes)
+        return value
+
+    def test_a_counted_switch_changes_the_budgets_hero_and_nothing_else_does(self):
+        import character_session_budget as budget
+        other = dict(character_id=2, before_character_id=2, baseline_character_id=2, name='HEROTWO')
+        item = budget.SessionBudget(SESSION, 720, 10.0, 20.0, supported_maps=budget.STATIC_ZONES, manual=True, name='THORHERO')
+        item.identity(self.proof())
+        self.assertEqual((item.name, item.character_id), ('THORHERO', 1))
+        for wrong in (other, dict(other, hero_switches=0), dict(other, hero_switches=33), dict(other, hero_switches='1')):
+            with self.assertRaisesRegex(Exception, 'Reopen budget differs'):
+                item.identity(self.proof(**wrong))
+        item.identity(self.proof(hero_switches=1, **other))
+        self.assertEqual((item.name, item.character_id, item.hero_switches), ('HEROTWO', 2, 1))
+        item.identity(self.proof(hero_switches=1, **other))                       # the same hero, later
+        with self.assertRaisesRegex(Exception, 'Reopen budget differs'):
+            item.identity(self.proof(hero_switches=1))                            # back without a new switch
+        item.identity(self.proof(hero_switches=2))
+        self.assertEqual((item.name, item.character_id, item.hero_switches), ('THORHERO', 1, 2))
+
+
 class Wiring(unittest.TestCase):
     def test_the_client_lets_another_saved_hero_in_and_still_refuses_making_and_deleting(self):
         series = (ROOT / 'armport/patches/series').read_text().split()
