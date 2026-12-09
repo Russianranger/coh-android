@@ -70,6 +70,9 @@ class SinglePlayerUnlock(unittest.TestCase):
         classes = set()
         for path in sorted((defs / 'classes').glob('*.def')):
             classes.update(code.lower() for code in re.findall(r'(?i)\b([a-z0-9]{8}) ProductOwned\?', path.read_text(errors='replace')))
+        if not sets and not classes:
+            # Build 48244085378: the CI job's checkout has the folders without these files.
+            self.skipTest('the game definitions are not checked out here')
         self.assertGreaterEqual(len(sets), 25)
         self.assertGreaterEqual(len(classes), 5)
         self.assertTrue(all(code[:4] in ('ctps', 'ctpp') for code in sets), sorted(sets))
