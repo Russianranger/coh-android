@@ -623,6 +623,93 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 14.0.4 (119): another saved hero from the character list in the same launch; creation power sets always open; the arranger's powers by set
+
+**Owner, 2026-12-08 23:39 CST.** "Vendor price free, Atlas Park and Mercy Island for location. Start with 1 and 2
+and 4 in the same release. You may start development" (1: another hero from the character list; 2: creation power
+sets; 4: powers by set; the vendor, 3, is next and not in this version). The question about shorter CI was not
+answered: the full chain ran.
+
+**1. Another saved hero (client patch 0147, guest `character_zoning.switch_hero`, app `hero_switched`).**
+- Client (`uiLogin.c`): `ARMPORT_HERO_SWITCH=1` beside `ARMPORT_ONE_HERO=1`. `armportOtherHero` lets a saved
+  hero enter after another has played ("ArmPort heroes: another saved hero enters") unless the creator was opened
+  in this launch (`armportMadeHero`, set in `createCharacterAndStuff`); the refusals at the creator and at delete
+  stay (new text when the switch is on); `armportRememberLaunchHero` names the hero that was in the world last.
+- Guest: `COH_HERO_SWITCH=1` (the app for the ARM64 client with the game's own travel; CI's host with stock
+  travel). `_poll_stock_logs` asks `_poll_hero_switch` first: a `ARMPORT_CLIENT_READY_V1` line of another name of
+  the account on an owned ready zone server, later than the last arrival (each console is read once, from where
+  the last poll ended; servers without the line: the entity log, twice a minute, only while no server has printed
+  one). `switch_hero`: pending returns of the hero left are settled; the inventory must be the baseline's heroes
+  and the name one of them; the hero left is read with `validate_character_rows` against its baseline (identity,
+  powers and costume complete, `LoginCount` = before + logins of this session); rows not there yet or a
+  `DiagnosticError` are asked for again for `HERO_SWITCH_SAVE_SECONDS` (20) and then reported
+  (`from_rows_verified` false, `from_rows_problem`), never a failure of the session;
+  `LocalCharacterReopenServer.capture_baseline(switch_to=...)` reads every hero again and
+  `use_hero_baseline(..., chosen=True, switched=True)` binds ID, name and rows; `hero_login_counts` keeps each
+  hero's count before its next login (a count read one higher, because the zone saved the hero since it entered,
+  is replaced by the known one); the entry's console record becomes `client_ready_evidence`
+  (`stock_zone_binding` binds the app's logout to it), `client_ready_observed_utc_ms` now, `logins_in_session` 1,
+  `character_id`; in another zone `_stock_arrival` (an arrival like a trip's: the app's map follows).
+  Report: `character_reopen.heroes.switches[]`, `switch_policy`, `hero_switches`; event `hero_switched`.
+  Not followed: a hero made in this launch (`created_in_session`; the client refuses the next one), more than 32
+  switches.
+- App (`ClientRuntime`): `hero_switched` after the connection rewrites the kept connection record's
+  `character_id`, `name` and `map_id` (the acceptance binds the save to it), `characterName`, lifecycle
+  `hero_switched character_id= from= map_id= left_saved=`; relocation and logout requests take
+  `sessionCharacterId()`.
+- Zones: the DbServer asks for the hero's static map and the supervisor starts it like a trip's destination; no
+  hero is put anywhere else (the Atlas Park rule).
+
+**2. Creation power sets (client patch 0136 and server patch 0002, identical on `Common/account/AccountData.c`).**
+`ARMPORT_CREATION_SETS=1`: `AccountHasStoreProduct` answers true for 34 codes named in the patch (after the
+Primalist's `ctatprim`, which keeps its own switch): the 28 `SetAccountProduct` / `SetAccountRequires` codes of
+`upstream/i24/data/defs/powers/*.powersets` (23 `ctps*`, 5 `ctpp*`) and the 6 archetype `ProductCode`s (`ctat*`).
+A test compares the list with those files where they are checked out and checks that no power, badge or reward
+table asks for a listed code. **The first build (`4c6bba69c`) answered by prefix and was wrong**: other `ctps*`
+codes gate store travel powers (`inherent_inherent.powers` `BuyRequires`: hover board, magic carpet, void skiff,
+coyote, cheetah, panther, team transporter, frisbee), ten badges and a reward table, so the map server gave
+those to every hero; the client then stopped for about 250 s some 18 s after entry, sent nothing (frames over
+5 s: `control_state.mapserver_responding` 0, `game.c:360`), typed commands were lost and the server dropped the
+link after 100 s (`svrTickCheckDisconnect`, 400 unacknowledged reliable packets). Fixed in `2390bf03f`. Always
+set for the client; for zone servers where the admitted MapServer has the unlock patch. Contract digest
+`2fbc20a3…`; host check evidence regenerated (`tools/regen_host_checks.py` of the scratchpad). Auth bits are unchanged (still with "Unlock all content").
+
+**3. Powers by set (client patch 0148, app).** State line `pset NAME` before the first listed power of a set;
+160 powers (96). `CpHudState.powers()` rows `{name, key, set}`, `powerSets`, `powersOf`, `powerRows`,
+`powerRowOf`; `CpHudView.drawEdit` shows one row of `powerRows` with the set's name, `showPowerSet`;
+`CpHudEditor`: "Power set…" in the bar, the block menu's "A power of this hero…" by set.
+
+**CI.** `switch` probe (heroes + return): `SwitchInteraction` in the first-hero session: quit to the list, the
+other slot, Play, wait `hero_switched` 1, quit again, own slot, Play, wait `hero_switched` 2, then the reopen's
+stuck, logout and save for hero 1; `switch_probe_validate` (`HERO_SWITCH_V1`). The plain return probe no longer
+asks for the other hero.
+
+| Run | What | Result |
+| --- | --- | --- |
+| 48244374121 | build at `9dccd5d44` | success; switch probe 48258689089: creation, reopen, second hero passed; first-hero failed "Reopen budget differs from the validated native character connection" (fixed: `SessionBudget.identity` follows a counted switch, `171e1700e`) |
+| 48266523813 | switch probe, side branch `x86/probe-1404` at `171e1700e`, stock servers | both switches and the stuck recovery passed; host "Stuck recovery preceded the zone travel round trip" (fixed: the switch session uses `ReopenEvents`, `4c6bba69c`) |
+| 48278045448 | build at `4c6bba69c` (creation sets by prefix: wrong) | success. Nine runs from it, seven failed: switch 48292991239 and 48303779765 (creation: typed `/quittologin` no effect), 48296601086 (first-hero reopen: `[Disconnect:TickCheck]` 100 s after `ResumeCharacter`, client "Lost connection to server"), 48308576907 (second hero: typed logout no effect); mission 48325510020 (reopen: TickCheck 100 s after resume); runtime 48343048152 and 48351047852 (reopen: typed `/stuck` no effect; client `ARMPORT_FRAME_RATE_V1 fps=0.04 frames=11` and `12 seconds=268`, `ARMPORT_WORKER_V1 cpu_user_ms=273450` and `272570`, after 18 s at 2.3 to 2.5 FPS). Passed: switch 48315882795, mission 48335519130. Nothing published |
+| 48360627772 | build at `2390bf03f` (34 codes named) | success |
+| 48381793996 | switch probe, trusted servers | success, first try. `HERO_SWITCH_V1`: THORHERO to HEROTWO (left rows verified, `LoginCount` 4; other before 1), HEROTWO to THORHERO (left rows verified, `LoginCount` 2), client `other_hero_entered` 2, `other_hero_refused` 0, final `LoginCount` 5 |
+| 48391409725 | mission on the spare, `controller` | success, first try. `CONTROLLER_FOLLOW_V1` `52b1bea4` to `d78d26c9` in 0.204 s, answers 6, chat 1 / 0; `SCREEN_LAUNCH_V1` 1280x720 box [160,0,1119,719]; `SCREEN_DIALOG_V1` welcome answered, shown, gone; `MISSION_FINISHED_V1` arrival 8.865 s after map 915's server left; `RELOG_PROBE_V1` logins 2, `LoginCount` 1 to 3; `account_unlock.applied` [`ARMPORT_CREATION_SETS`], client `creation_sets` true |
+| 48398358843 | trusted (APK source) | success, first try; zone 372.1 s / 20.2 s |
+| 48405253896 | APK, published (full release, latest) | 94,102,104 bytes, sha256 `5693d6fdc9782f6422772c0ef095f09f67b5d1f8511e7dda99814a7e88af5bbd`, signer unchanged, downloaded and hashed; 54 guest files equal the commit; 17 of 106 entries differ from 14.0.3; `CityOfHeroes.exe` has "ArmPort heroes: another saved hero enters", `pset `, `ARMPORT_CREATION_SETS` and the code list (no `ctpshove`); `MapServer.exe` has the list; the dex `hero_switched` and "Power set" |
+
+**The stall, as far as it is understood.** With frames longer than 5 s `commCheckConnection` answers
+not responsive every frame (`timerCpuSeconds() - comm_link.lastRecvTime > 5`), `game.c` then sends no
+input packet (typed server commands ride in it) and no acknowledgement; the map server drops a client with
+400 unacknowledged reliable packets (`svrTickCheckDisconnect`). What the client computed for those four
+minutes was not measured; the grants are the only difference between the two builds and the failures stopped
+with them. The same mechanism would lose input on a device whenever the game stalls for more than 5 s.
+Run 48170235092 (14.0.3, typed logout without effect) had no such stall in its log and stays unexplained.
+
+Not shown: anything on a device; a formerly locked set chosen at creation (CI's heroes use open sets); the
+`pset` lines read by CI (the state file is read, its sets are not reported; the app's grouping runs on a
+desktop JDK); the arranger (no Android code in CI); a second hero in another zone (both CI heroes are in
+Atlas Park); heroes that got the travel powers from the unpublished build exist only in CI.
+Open: the vendor for veteran rewards and costume powers (free, Atlas Park and Mercy Island) is next; the
+CI shortcuts offered on 2026-12-08 are not chosen; as in "14.0.3 (118)" otherwise. Sheet: `THOR-TEST-14.0.4.md`.
+
 ## 14.0.3 (118): the game follows the controller's bind file by itself; the app types nothing and waits for its word
 
 **Owner, 2026-12-08 13:36 CST, 14.0.2 on the Thor.** "The resolution is working, no issues there.
