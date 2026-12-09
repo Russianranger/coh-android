@@ -66,6 +66,8 @@ final class CpHudEditor implements CpHudView.EditListener {
         add(row,"Fainter",()->opacity(-OPACITY_STEP));add(row,"Stronger",()->opacity(OPACITY_STEP));
         themeButton=add(row,"",()->{draft.theme=CpScheme.THEMES.get((CpScheme.THEMES.indexOf(draft.theme)+1)%CpScheme.THEMES.size());hud.rebuildEdit();labels();});
         add(row,"HUD to the middle",()->{draft.place(0,0);hud.rebuildEdit();});
+        // 14.0.4: the row of powers shows one power set at a time; this jumps to one.
+        add(row,"Power set…",this::choosePowerSet);
         keys=new TextView(activity);keys.setTextColor(Color.rgb(201,209,220));keys.setTextSize(12);keys.setPadding(16,0,16,0);row.addView(keys);
         add(row,"Cancel",this::close);
         add(row,"Save",this::save);
@@ -123,10 +125,17 @@ final class CpHudEditor implements CpHudView.EditListener {
             switch(which){
                 case 0:pick(button,set,"A tray slot",ids(0));break;
                 case 1:{
-                    List<String> ids=new ArrayList<>();
-                    for(String[] power:host.state().powers())if(CpAction.nameProblem(power[0])==null)ids.add("power:"+power[0]);
-                    if(ids.isEmpty())Toast.makeText(activity,"The game lists a hero's powers once that hero is in the world. Until then, use \"A power by name\".",Toast.LENGTH_LONG).show();
-                    else pick(button,set,"A power of this hero",ids);
+                    // 14.0.4: by power set when the game names the sets (client patch 0149) and there is more than one.
+                    final CpHudState game=host.state();
+                    final List<String> sets=game.powerSets();
+                    if(game.powers().isEmpty())Toast.makeText(activity,"The game lists a hero's powers once that hero is in the world. Until then, use \"A power by name\".",Toast.LENGTH_LONG).show();
+                    else if(sets.size()<2)pickPower(button,set,"A power of this hero",game.powers());
+                    else{
+                        String[] names=new String[sets.size()];
+                        for(int i=0;i<names.length;i++)names[i]=(sets.get(i).isEmpty()?"Other powers":sets.get(i))+" ("+game.powersOf(sets.get(i)).size()+")";
+                        new AlertDialog.Builder(activity).setTitle("A power of this hero: which set?").setItems(names,(d,index)->
+                            pickPower(button,set,sets.get(index).isEmpty()?"Other powers":sets.get(index),game.powersOf(sets.get(index)))).setNegativeButton("Cancel",null).show();
+                    }
                     break;
                 }
                 case 2:pick(button,set,"Another action",ids(1));break;
@@ -136,6 +145,21 @@ final class CpHudEditor implements CpHudView.EditListener {
                 default:assign(button,set,null);
             }
         }).setNegativeButton("Cancel",null).show();
+    }
+    private void choosePowerSet(){
+        final CpHudState game=host.state();
+        final List<String> sets=game.powerSets();
+        if(sets.isEmpty()){Toast.makeText(activity,"The game lists a hero's powers once that hero is in the world.",Toast.LENGTH_LONG).show();return;}
+        String[] names=new String[sets.size()];
+        for(int i=0;i<names.length;i++)names[i]=(sets.get(i).isEmpty()?"Other powers":sets.get(i))+" ("+game.powersOf(sets.get(i)).size()+")";
+        new AlertDialog.Builder(activity).setTitle("Show the powers of which set?").setItems(names,(d,index)->hud.showPowerSet(sets.get(index)))
+            .setNegativeButton("Cancel",null).show();
+    }
+    private void pickPower(String button,int set,String title,List<String[]> powers){
+        List<String> ids=new ArrayList<>();
+        for(String[] power:powers)if(CpAction.nameProblem(power[0])==null)ids.add("power:"+power[0]);
+        if(ids.isEmpty())Toast.makeText(activity,"None of these powers has a name a bind can carry; use \"A power by name\".",Toast.LENGTH_LONG).show();
+        else pick(button,set,title,ids);
     }
     private static String where(String button,int set){return (set==0?"":CpScheme.setLabel(set)+" + ")+CpInput.buttonLabel(button);}
     /** kind 0: the thirty tray slots; 1: every other action that is not a ring; 2: the rings. */

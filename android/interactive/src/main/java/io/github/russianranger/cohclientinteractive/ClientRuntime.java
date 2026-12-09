@@ -102,6 +102,13 @@ public final class ClientRuntime {
     private volatile JSONObject characterSavedEvent, characterConnectedEvent;
     /** The character's own name (0.13.62: any name), from the guest's first verified event. */
     private volatile String characterName;
+    // 14.0.4: the saved hero the player entered with from the game's character list after the first one played
+    // (the guest's hero_switched); -1 while the session's hero is the one that connected first.
+    private volatile long switchedCharacterId = -1;
+    /** The hero the session follows: the kept connection names it (hero_switched rewrites its hero). */
+    private long sessionCharacterId() {
+        return characterConnectedEvent.optLong("character_id", -1);
+    }
     private String who() { String name = characterName; return name == null ? "your character" : name; }
     /** One name per session: the guest binds the character to its SQL row. */
     private boolean sameCharacter(JSONObject event) {
@@ -1554,6 +1561,9 @@ public final class ClientRuntime {
                     // 14.0.2: only the ARM64 client's launcher takes a size (the x86 fallback's passes 800x600).
                     "COH_CLIENT_SCREEN="+("arm64".equals(clientArchitecture(context))?clientScreen(context):"800x600"),
                     "COH_EXTERNAL_MAPS="+(stockTravelRequested?"1":"0"), "COH_STOCK_TRAVEL="+(stockTravelRequested?"1":"0"),
+                    // 14.0.4: another saved hero may enter from the game's character list; the session follows it
+                    // (client patch 0147, the guest's switch_hero; needs the game's own zone travel).
+                    "COH_HERO_SWITCH="+(stockTravelRequested&&"arm64".equals(clientArchitecture(context))?"1":"0"),
                     "/usr/bin/python3", "/opt/coh/" + (reopen ? "character_reopen_diagnostic.py" : "character_creation_diagnostic.py"), "--state", "/state", "--assets", "/opt/coh",
                     "--pg-bin", "/opt/coh/pgsql/bin", "--wine", "/opt/wine/bin/wine", "--wineserver", "/opt/wine/bin/wineserver",
                     "--execution-platform", "android", "--session-id", session, "--profile", "android-local-login",
@@ -2343,7 +2353,7 @@ public final class ClientRuntime {
                 || saveLogoutRequested || characterSavedEvent != null) return false;
         final String relocationSession = session;
         final long relocationClientPid = observedClientPid;
-        final long relocationCharacterId = characterConnectedEvent.optLong("character_id", -1);
+        final long relocationCharacterId = sessionCharacterId();
         if (!queueInput(relocationSession, (active, epoch) -> {
             active.sendReturnToSafeGround(epoch);
             try {
@@ -2385,7 +2395,7 @@ public final class ClientRuntime {
         if(!canRequestSaveLogout())return false;
         final String logoutSession = session;
         final long logoutClientPid = observedClientPid;
-        final long logoutCharacterId = characterConnectedEvent.optLong("character_id", -1);
+        final long logoutCharacterId = sessionCharacterId();
         if (!queueInput(logoutSession, (active, epoch) -> {
             if ((reopenedHero() && !sessionBudget.canSave(SystemClock.uptimeMillis())) || !taskSaveReady()) {
                 saveLogoutRequested = false;
@@ -2775,7 +2785,7 @@ public final class ClientRuntime {
         if(event.startsWith("operation_") || event.startsWith("character_") || event.startsWith("zoning_")
                 || event.startsWith("ordinary_character_") || event.startsWith("interaction_finish")
                 || event.startsWith("activity_visible=") || event.startsWith("local_login_observed")
-                || event.startsWith("session_hero ") || event.startsWith("initial_zone_")
+                || event.startsWith("session_hero ") || event.startsWith("hero_switched ") || event.startsWith("initial_zone_")
                 || event.startsWith("trim_memory "))checkpoint();
     }
     private static final ClientReports.IdentityReader REPORT_IDENTITIES=file->{
@@ -2972,6 +2982,28 @@ public final class ClientRuntime {
                             characterName = event.optString("name");
                             recordLifecycle("session_hero character_id=" + event.optLong("character_id", -1)
                                 + " created=" + event.optBoolean("created_in_session", false));
+                        }
+                        if (reopen && "hero_switched".equals(event.optString("type")) && session.equals(event.optString("session_id"))
+                                && ClientAcceptance.characterName(event.optString("name", null)) && event.optLong("character_id", -1) > 0
+                                && "COHLOCAL".equals(event.optString("account"))
+                                && characterConnectedEvent != null && !cancelled && !finished && !producerCompleted) {
+                            // 14.0.4: the hero went to the game's character list and the player entered with another saved
+                            // hero. The guest follows that hero from here (its save check, its zone); so do the app's
+                            // name and the hero its Save character / log out is sent for.
+                            // The app's acceptance binds the save to the hero of the connection it kept: that record
+                            // names the hero that plays now (the guest proved its entry; its other fields stay).
+                            JSONObject followed = new JSONObject(characterConnectedEvent.toString());
+                            followed.put("character_id", event.optLong("character_id", -1));
+                            followed.put("name", event.optString("name"));
+                            if (event.optInt("map_id", -1) > 0) followed.put("map_id", event.optInt("map_id", -1));
+                            characterConnectedEvent = followed;
+                            characterName = event.optString("name");
+                            switchedCharacterId = event.optLong("character_id", -1);
+                            recordLifecycle("hero_switched character_id=" + switchedCharacterId
+                                + " from=" + event.optLong("from_character_id", -1)
+                                + " map_id=" + event.optInt("map_id", -1)
+                                + " left_saved=" + event.optBoolean("from_rows_verified", false));
+                            notifyInputState();
                         }
                         if ("character_initial_zone".equals(event.optString("type")) && session.equals(event.optString("session_id"))
                                 && characterConnectedEvent == null && !cancelled && !finished && !producerCompleted) {

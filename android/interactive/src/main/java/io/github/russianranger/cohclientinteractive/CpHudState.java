@@ -101,6 +101,8 @@ public final class CpHudState {
                     case "chat":if(f.length==2)chat=f[1].equals("1");break;
                     case "icon":if(f.length==4)icons.add(f);break;
                     case "power":case "insp":{String[] n=lines[i].split(" ",3);if(n.length==3)named.add(n);}break;
+                    // 14.0.4 (client patch 0149): the power set of the "power" lines that follow.
+                    case "pset":{String[] n=lines[i].split(" ",2);if(n.length==2)named.add(new String[]{"pset","",n[1]});}break;
                     default:break;
                 }
             }catch(NumberFormatException ignored){return null;}
@@ -124,10 +126,12 @@ public final class CpHudState {
                 if(ok(kind,slot)&&state.names[kind][slot]!=null&&CpIconStore.validKey(f[3]))state.icons[kind][slot]=f[3];
             }catch(NumberFormatException ignored){}
         }
+        String powerSet="";
         for(String[] n:named){
             String name=n[2].trim();
+            if(n[0].equals("pset")){powerSet=name.length()>64?name.substring(0,64):name;continue;}
             if(!CpIconStore.validKey(n[1])||name.isEmpty()||name.length()>64)continue;
-            if(n[0].equals("power")&&state.powerIcons.put(name.toLowerCase(Locale.ROOT),n[1])==null&&state.powerList.size()<256)state.powerList.add(new String[]{name,n[1]});
+            if(n[0].equals("power")&&state.powerIcons.put(name.toLowerCase(Locale.ROOT),n[1])==null&&state.powerList.size()<256)state.powerList.add(new String[]{name,n[1],powerSet});
             else if(n[0].equals("insp"))state.inspIcons.put(name.toLowerCase(Locale.ROOT),n[1]);
         }
         return state;
@@ -147,8 +151,45 @@ public final class CpHudState {
         if(action.inspirationName()!=null)return inspIcons.get(action.inspirationName().toLowerCase(Locale.ROOT));
         return null;
     }
-    /** 14.0.1: the hero's click and toggle powers, {display name, picture key} each (the editor offers them). */
+    /**
+     * 14.0.1: the hero's click and toggle powers (the editor offers them), {display name, picture key, power set} each;
+     * the set is "" from a game that does not name it (before client patch 0149).
+     */
     public List<String[]> powers(){return Collections.unmodifiableList(powerList);}
+    /**
+     * 14.0.4 (owner, 2026-12-08: "There should be a way to change the powers to drag and drop based on power
+     * set"): the names of the sets the listed powers belong to, in the game's order, each once.
+     */
+    public List<String> powerSets(){
+        List<String> sets=new ArrayList<>();
+        for(String[] power:powerList)if(!sets.contains(power[2]))sets.add(power[2]);
+        return sets;
+    }
+    /** The powers of one set, in the game's order. */
+    public List<String[]> powersOf(String set){
+        List<String[]> out=new ArrayList<>();
+        for(String[] power:powerList)if(power[2].equals(set))out.add(power);
+        return out;
+    }
+    /**
+     * The arranger's rows of powers: every row holds powers of one set only, perRow at most, a set after
+     * the other in the game's order (a set with more powers takes several rows).
+     */
+    public List<List<String[]>> powerRows(int perRow){
+        List<List<String[]>> rows=new ArrayList<>();
+        int size=Math.max(1,perRow);
+        for(String set:powerSets()){
+            List<String[]> powers=powersOf(set);
+            for(int from=0;from<powers.size();from+=size)rows.add(new ArrayList<>(powers.subList(from,Math.min(powers.size(),from+size))));
+        }
+        return rows;
+    }
+    /** The first row of a set in powerRows(perRow), 0 for an unknown set. */
+    public int powerRowOf(String set,int perRow){
+        List<List<String[]>> rows=powerRows(perRow);
+        for(int i=0;i<rows.size();i++)if(rows.get(i).get(0)[2].equals(set))return i;
+        return 0;
+    }
     /** Every picture key the file names. */
     public Set<String> iconKeys(){
         Set<String> keys=new LinkedHashSet<>();

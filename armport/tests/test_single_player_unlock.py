@@ -36,13 +36,44 @@ class SinglePlayerUnlock(unittest.TestCase):
         self.assertIn('return armport_switch("ARMPORT_UNLOCK_ALL", &state);', text)
         self.assertIn('return armport_switch("ARMPORT_PRIMALIST", &state);', text)
         self.assertEqual(text.count('getenv('), 1)
-        # Every other added statement is behind one of the two switches.
+        self.assertIn('return armport_switch("ARMPORT_CREATION_SETS", &state);', text)       # 14.0.4
+        # Every other added statement is behind one of the switches.
         guards = [line.strip() for line in lines if line.strip().startswith('if (')]
         self.assertEqual(sorted(set(guards) - {'if (*state < 0)'}), sorted([
             'if (node && armport_unlock_all())', 'if (nodeName && armport_unlock_all())',
             'if (tier && armport_unlock_all())', 'if (tierName && armport_unlock_all())',
             'if (level && armport_unlock_all())', 'if (levelName && armport_unlock_all())',
-            'if (armport_unlock_all())', 'if (skuIdEquals(sku_id, skuIdFromString("ctatprim")))']))
+            'if (armport_unlock_all())', 'if (skuIdEquals(sku_id, skuIdFromString("ctatprim")))',
+            'if (armport_creation_sets())',
+            'if (strnicmp(code, "ctps", 4) == 0 || strnicmp(code, "ctpp", 4) == 0 || strnicmp(code, "ctat", 4) == 0)']))
+
+    def test_the_creation_switch_owns_the_power_set_and_archetype_products_and_no_others(self):
+        """14.0.4 (owner, 2026-12-08: "Powersets at character creation should always be unlocked").
+
+        The products are told by their codes. Read from the game's own definitions: every product a
+        power set names begins "ctps" or "ctpp", every product an archetype asks for begins "ctat",
+        and the Primalist's (ctatprim) is answered before this switch is looked at.
+        """
+        import re
+        text = CLIENT.read_text()
+        primalist = text.index('+    if (skuIdEquals(sku_id, skuIdFromString("ctatprim")))')
+        everything = text.index('+    if (armport_unlock_all())\n+        return true;', primalist)
+        creation = text.index('+    if (armport_creation_sets())', everything)
+        self.assertLess(creation, text.index(' AccountGetStoreProductCount( invSet, sku_id, false ) > 0', creation))
+        self.assertIn('const char *code = sku_id.c;', text)
+        defs = ROOT / 'upstream/i24/data/defs'
+        if not defs.is_dir():
+            self.skipTest('the game definitions are not checked out here')
+        sets = set()
+        for path in sorted((defs / 'powers').glob('*.powersets')):
+            sets.update(code.lower() for code in re.findall(r'(?im)^\s*SetAccountProduct\s+"?([A-Za-z0-9]{8})"?', path.read_text(errors='replace')))
+        classes = set()
+        for path in sorted((defs / 'classes').glob('*.def')):
+            classes.update(code.lower() for code in re.findall(r'(?i)\b([a-z0-9]{8}) ProductOwned\?', path.read_text(errors='replace')))
+        self.assertGreaterEqual(len(sets), 25)
+        self.assertGreaterEqual(len(classes), 5)
+        self.assertTrue(all(code[:4] in ('ctps', 'ctpp') for code in sets), sorted(sets))
+        self.assertTrue(all(code[:4] == 'ctat' for code in classes), sorted(classes))
 
     def test_the_primalist_product_follows_its_own_switch_only(self):
         text = CLIENT.read_text()

@@ -88,7 +88,9 @@ final class CpHudView extends View {
     private CpScheme.Draft draft;
     private CpScheme editScheme;
     private EditListener editListener;
-    private int editSet,palettePage,palettePages=1;
+    private int editSet,palettePage,palettePages=1,palettePerRow=1;
+    /** 14.0.4: the arranger shows the first row of this power set (the game's name for it). */
+    public void showPowerSet(String set){palettePage=state.powerRowOf(set,palettePerRow);invalidate();}
     private final List<Spot> blocks=new ArrayList<>(),palette=new ArrayList<>();
     private Spot dragFrom,dragOver;
     private float downX,downY,dragX,dragY,moveFromX,moveFromY;
@@ -256,12 +258,18 @@ final class CpHudView extends View {
         if(!powers.isEmpty()){
             float r=24*unit,step=58*unit,left=84*unit,usable=getWidth()-2*left;
             int perPage=Math.max(1,(int)(usable/step));
-            palettePages=Math.max(1,(powers.size()+perPage-1)/perPage);
+            // 14.0.4: one power set at a time (a long set over several rows); the arrows go through them,
+            // and the arranger's "Power set" button jumps to one (showPowerSet).
+            palettePerRow=perPage;
+            List<List<String[]>> rows=state.powerRows(perPage);
+            palettePages=Math.max(1,rows.size());
             if(palettePage>=palettePages)palettePage=palettePages-1;
-            float y=176*unit,start=getWidth()/2f-(Math.min(perPage,powers.size()-palettePage*perPage)-1)*step/2f;
-            canvas.drawText("This hero's powers: drag one onto a block"+(palettePages>1?" ("+(palettePage+1)+" of "+palettePages+")":""),getWidth()/2f,138*unit,text);
-            for(int i=palettePage*perPage,n=0;i<powers.size()&&n<perPage;i++,n++){
-                String[] power=powers.get(i);float cx=start+n*step;
+            List<String[]> row=rows.get(palettePage);
+            String setName=row.get(0)[2];
+            float y=176*unit,start=getWidth()/2f-(row.size()-1)*step/2f;
+            canvas.drawText((setName.isEmpty()?"This hero's powers":setName)+": drag a power onto a block"+(palettePages>1?" ("+(palettePage+1)+" of "+palettePages+")":""),getWidth()/2f,138*unit,text);
+            for(int n=0;n<row.size();n++){
+                String[] power=row.get(n);float cx=start+n*step;
                 Bitmap own=pictures.get(power[1]);
                 if(own!=null)drawPicture(canvas,own,cx,y,r,255);
                 else{fill.setColor(CpAction.POWER);canvas.drawCircle(cx,y,r,fill);

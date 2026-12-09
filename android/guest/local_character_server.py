@@ -4007,11 +4007,24 @@ class LocalCharacterServer(login.LocalLoginServer):
         environment.pop('ARMPORT_TRUSTED_BINS', None)
         environment.pop(PHYSX_CACHE_VARIABLE, None)
         environment.pop(DEFER_ZONE_LOADS_VARIABLE, None)
-        for name in ('ARMPORT_UNLOCK_ALL', 'ARMPORT_PRIMALIST'):
+        for name in ('ARMPORT_UNLOCK_ALL', 'ARMPORT_PRIMALIST', 'ARMPORT_CREATION_SETS'):
             environment.pop(name, None)
         unlock = {'format': 1, 'unlock_all_requested': os.environ.get('COH_UNLOCK_ALL') == '1',
                   'primalist_active': bool(getattr(self, 'primalist', False)),
                   'applied': [], 'reason': None, 'scope': 'zone_servers'}
+        # 14.0.4 (owner, 2026-12-08: "Powersets at character creation should always be unlocked"): the
+        # products that open a power set, a power pool or an archetype are owned whenever the server
+        # has the switch (the same patch as the two above); the game client gets the same word.
+        try:
+            if 'armport_server_metrics' in self.map_package:
+                import armport_server_metrics_contract as unlock_contract
+                if unlock_contract.account_unlock_available():
+                    environment['ARMPORT_CREATION_SETS'] = '1'; unlock['applied'].append('ARMPORT_CREATION_SETS')
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, base.DiagnosticError) as error:
+            # Never a reason to stop a start: a server without the switch keeps these locks.
+            if isinstance(error, base.Cancelled):
+                raise
+            unlock['creation_sets_error'] = type(error).__name__
         emulation = apply_server_emulation(environment)
         deferred = {'format': 1, 'requested': defer_zone_loads_requested(), 'applied': False,
                     'environment_variable': DEFER_ZONE_LOADS_VARIABLE, 'scope': 'zone_servers_only',
@@ -4916,7 +4929,12 @@ class LocalCharacterReopenServer(LocalCharacterServer):
                 'current_reader_repair_only': True, 'other_categories_changed': False,
                 'native_dbserver_manifest_sha256': self.manual_atlas_startup['manifest_sha256']}
 
-    def capture_baseline(self):
+    def capture_baseline(self, *, switch_to=None, entered_map_id=None):
+        """Read every saved hero before the client can log in; the one played last is expected.
+
+        switch_to (14.0.4): read them all again while the client is at the game's character
+        list between two heroes, and make that saved hero the session's (switch_hero).
+        """
         self.baseline = self.inventory()
         heroes = [row for row in self.baseline if row.get('authname') == ACCOUNT]
         require(heroes and heroes == self.baseline and len({row.get('authid') for row in heroes}) == 1
@@ -4952,6 +4970,13 @@ class LocalCharacterReopenServer(LocalCharacterServer):
                 entry['boosts'] = self.sql_rows('boosts', BOOST_FIELDS, ('containerid', 'subid'),
                                                 'containerid=' + str(identifier))
             self.hero_baselines[identifier] = entry
+        if switch_to is not None:
+            require(switch_to in self.hero_baselines, 'The hero that entered is not a saved hero of this account; '
+                                                      'preserve all data and export the report')
+            record = self.creation_report.setdefault('heroes', {'format': 1})
+            record.update(count=len(heroes), order=order, sql_game_mutations_performed=False)
+            self.use_hero_baseline(switch_to, chosen=True, switched=True, entered_map_id=entered_map_id)
+            return
         # Every saved hero is read before the client can log in; the one played last is expected.
         self.creation_report['heroes'] = {'format': 1, 'count': len(heroes), 'order': order,
             'expected_character_id': order[0], 'chosen_character_id': None, 'choice': None,
@@ -5026,15 +5051,17 @@ class LocalCharacterReopenServer(LocalCharacterServer):
                 'Existing character position snapshot differs')
         return values[0]
 
-    def use_hero_baseline(self, identifier, *, chosen=False, entered_map_id=None):
+    def use_hero_baseline(self, identifier, *, chosen=False, switched=False, entered_map_id=None):
         """Make one saved hero the session's: its ID, name and the rows read before login.
 
         chosen: the player entered with another hero than the launch expected. That is only
         possible before the first connection, and nothing about the first hero was changed.
+        switched (14.0.4): the session's hero went to the game's character list and the player
+        entered with this one; its rows were read again after the first hero's logout (switch_hero).
         """
         entry = self.hero_baselines[identifier]
         identity, rows, snapshot, count = entry['identity'], entry['rows'], entry['snapshot'], entry['login_count']
-        require(not chosen or not self.creation_report.get('connected_on_atlas'),
+        require(not chosen or switched or not self.creation_report.get('connected_on_atlas'),
                 'The hero cannot change after it entered the game; preserve all data and export the report')
         self.CHARACTER_ID = identifier
         if chosen:

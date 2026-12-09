@@ -1,8 +1,8 @@
 diff --git a/Common/account/AccountData.c b/Common/account/AccountData.c
-index 8e70e7f..703bdf5 100644
+index 8e70e7f..dd34788 100644
 --- a/Common/account/AccountData.c
 +++ b/Common/account/AccountData.c
-@@ -27,6 +27,36 @@
+@@ -27,6 +27,42 @@
  #include "auth/authUserData.h"
  #endif
  
@@ -36,10 +36,16 @@ index 8e70e7f..703bdf5 100644
 +    return armport_switch("ARMPORT_PRIMALIST", &state);
 +}
 +
++int armport_creation_sets(void)
++{
++    static int state = -1;
++    return armport_switch("ARMPORT_CREATION_SETS", &state);
++}
++
  // If you modify these functions, Please remember to modify:
  //            passAccountServerInventoryDB in QueueServer_Passthrough.c
  //            accountInventoryRelayToClient in accountservercomm.c
-@@ -269,6 +299,9 @@ int accountLoyaltyRewardHasThisNode(U8 *loyalty, LoyaltyRewardNode *node)
+@@ -269,6 +305,9 @@ int accountLoyaltyRewardHasThisNode(U8 *loyalty, LoyaltyRewardNode *node)
      int bit;
      int index;
  
@@ -49,7 +55,7 @@ index 8e70e7f..703bdf5 100644
      if (!loyalty || !node || node->index >= LOYALTY_BITS)
          return false;
  
-@@ -281,6 +314,9 @@ bool accountLoyaltyRewardHasNode(U8 *loyalty, const char *nodeName)
+@@ -281,6 +320,9 @@ bool accountLoyaltyRewardHasNode(U8 *loyalty, const char *nodeName)
  {
      LoyaltyRewardNode *node;
  
@@ -59,7 +65,7 @@ index 8e70e7f..703bdf5 100644
      if (!loyalty || !nodeName)
          return false;
  
-@@ -296,6 +332,9 @@ int accountLoyaltyRewardMasteredThisTier(U8 *loyalty, LoyaltyRewardTier *tier)
+@@ -296,6 +338,9 @@ int accountLoyaltyRewardMasteredThisTier(U8 *loyalty, LoyaltyRewardTier *tier)
  {
      int i, count = 0;
  
@@ -69,7 +75,7 @@ index 8e70e7f..703bdf5 100644
      if (!loyalty || !tier)
          return false;
  
-@@ -323,6 +362,9 @@ int accountLoyaltyRewardMasteredTier(U8 *loyalty, const char *tierName)
+@@ -323,6 +368,9 @@ int accountLoyaltyRewardMasteredTier(U8 *loyalty, const char *tierName)
  {
      LoyaltyRewardTier *tier;
  
@@ -79,7 +85,7 @@ index 8e70e7f..703bdf5 100644
      if (!loyalty || !tierName)
          return false;
  
-@@ -339,6 +381,9 @@ int accountLoyaltyRewardUnlockedThisTier(U8 *loyalty, LoyaltyRewardTier *tier)
+@@ -339,6 +387,9 @@ int accountLoyaltyRewardUnlockedThisTier(U8 *loyalty, LoyaltyRewardTier *tier)
  {
      LoyaltyRewardTier *previousTier;
  
@@ -89,7 +95,7 @@ index 8e70e7f..703bdf5 100644
      if (!loyalty || !tier)
          return false;
  
-@@ -356,6 +401,9 @@ int accountLoyaltyRewardUnlockedTier(U8 *loyalty, const char *tierName)
+@@ -356,6 +407,9 @@ int accountLoyaltyRewardUnlockedTier(U8 *loyalty, const char *tierName)
  {
      LoyaltyRewardTier *tier;
  
@@ -99,7 +105,7 @@ index 8e70e7f..703bdf5 100644
      if (!loyalty || !tierName)
          return false;
  
-@@ -369,6 +417,9 @@ int accountLoyaltyRewardUnlockedTier(U8 *loyalty, const char *tierName)
+@@ -369,6 +423,9 @@ int accountLoyaltyRewardUnlockedTier(U8 *loyalty, const char *tierName)
  
  int accountLoyaltyRewardHasThisLevel(int pointEarned, LoyaltyRewardLevel *level)
  {
@@ -109,7 +115,7 @@ index 8e70e7f..703bdf5 100644
      if (pointEarned <= 0 || !level)
          return false;
  
-@@ -382,6 +433,9 @@ int accountLoyaltyRewardHasLevel(int pointEarned, const char *levelName)
+@@ -382,6 +439,9 @@ int accountLoyaltyRewardHasLevel(int pointEarned, const char *levelName)
  {
      LoyaltyRewardLevel *level;
  
@@ -119,7 +125,7 @@ index 8e70e7f..703bdf5 100644
      if (pointEarned <= 0 || !levelName)
          return false;
  
-@@ -439,6 +493,8 @@ int accountLoyaltyRewardGetNodesBought(U8 *loyalty)
+@@ -439,6 +499,8 @@ int accountLoyaltyRewardGetNodesBought(U8 *loyalty)
  
  int AccountIsVIP(AccountInventorySet* invSet, U32 accountStatusFlags)
  {
@@ -128,7 +134,7 @@ index 8e70e7f..703bdf5 100644
      return accountStatusFlags & ( ACCOUNT_STATUS_FLAG_IS_VIP | ACCOUNT_STATUS_FLAG_DEBUG_VIP );
  }
  
-@@ -562,6 +618,11 @@ S64 accountLoyaltyRewardGetInfluenceCap(int pointEarned, AccountInventorySet* in
+@@ -562,6 +624,23 @@ S64 accountLoyaltyRewardGetInfluenceCap(int pointEarned, AccountInventorySet* in
  
  bool AccountHasStoreProduct(AccountInventorySet* invSet, SkuId sku_id)
  {
@@ -137,6 +143,18 @@ index 8e70e7f..703bdf5 100644
 +        return armport_primalist() != 0;
 +    if (armport_unlock_all())
 +        return true;
++    // ArmPort 14.0.4 (owner, 2026-12-08: "Powersets at character creation should always be unlocked"):
++    // with ARMPORT_CREATION_SETS=1 the products that open a power set or an archetype are owned,
++    // and nothing else is. In the game's data (defs/powers/*.powersets SetAccountProduct, defs/classes
++    // StoreRequires) these are the codes that begin "ctps" (primary and secondary sets), "ctpp"
++    // (power pools) and "ctat" (archetypes); veteran rewards, costume pieces and the other store
++    // products keep following ARMPORT_UNLOCK_ALL.
++    if (armport_creation_sets())
++    {
++        const char *code = sku_id.c;    // eight characters, no terminator
++        if (strnicmp(code, "ctps", 4) == 0 || strnicmp(code, "ctpp", 4) == 0 || strnicmp(code, "ctat", 4) == 0)
++            return true;
++    }
      return ( AccountGetStoreProductCount( invSet, sku_id, false ) > 0 );
  }
  

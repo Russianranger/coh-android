@@ -602,6 +602,50 @@ def heroes_probe_validate(report, *, created):
             'created_in_session': proof.get('created_in_session') is True, 'map_id': proof.get('map_id')}
 
 
+def switch_probe_validate(report):
+    """14.0.4: the first hero, the other saved hero from the character list, the first hero again, and its save.
+
+    The guest has proved the final save itself (the session ended with it). Required here: two
+    switches in order (1 to the second hero, back to 1), each hero that was left read as saved
+    with one login more than before; the first hero's final LoginCount two above the one before
+    the launch (one login before the switch, one after), with the second login counted from the
+    count it was left with; the client let the other hero in and refused nobody.
+    """
+    proof = report.get('character_reopen') if isinstance(report, dict) else None
+    require(isinstance(proof, dict) and report.get('passed') is True and proof.get('verified') is True,
+            'Switch probe: the session did not end with a verified save')
+    heroes = proof.get('heroes') if isinstance(proof.get('heroes'), dict) else {}
+    rows = [row for row in heroes.get('switches', []) if isinstance(row, dict)]
+    one = report.get('one_hero_per_launch') if isinstance(report.get('one_hero_per_launch'), dict) else {}
+    client = one.get('client') if isinstance(one.get('client'), dict) else {}
+    print('HERO_SWITCH_V1 ' + json.dumps({'switches': rows[:4], 'character_id': proof.get('character_id'), 'name': proof.get('name'),
+          'logins_in_session': proof.get('logins_in_session'), 'before_login_count': proof.get('before_login_count'),
+          'login_count': proof.get('login_count'), 'policy': heroes.get('switch_policy'), 'client': client},
+          sort_keys=True)[:1800], flush=True)
+    require(len(rows) == 2 and heroes.get('switch_policy') == 'another_saved_hero_entered_from_the_character_list_v1'
+            and rows[0].get('from_character_id') == 1 and type(rows[0].get('to_character_id')) is int
+            and rows[0]['to_character_id'] > 1 and rows[0].get('to_name') == SECOND_HERO
+            and rows[1].get('from_character_id') == rows[0]['to_character_id'] and rows[1].get('to_character_id') == 1,
+            'Switch probe: the guest did not follow the other hero and then the first one: ' + json.dumps(rows[:3])[:500])
+    for row in rows:
+        require(row.get('from_rows_verified') is True and row.get('from_logins_in_session') == 1
+                and type(row.get('from_before_login_count')) is int
+                and row.get('from_login_count') == row['from_before_login_count'] + 1,
+                'Switch probe: a hero that was left was not read as saved with one more login: ' + json.dumps(row)[:400])
+    require(proof.get('character_id') == 1 and proof.get('baseline_character_id') == 1 and proof.get('logins_in_session') == 1
+            and proof.get('hero_switches') == 2 and heroes.get('choice') == 'switched_in_the_character_list'
+            and proof.get('before_login_count') == rows[0]['from_login_count'] == rows[1].get('to_before_login_count')
+            and proof.get('login_count') == rows[0]['from_before_login_count'] + 2,
+            'Switch probe: the first hero\'s save does not count its two logins: '
+            + json.dumps({key: proof.get(key) for key in ('character_id', 'baseline_character_id', 'logins_in_session',
+                                                           'hero_switches', 'before_login_count', 'login_count')})[:400])
+    require(client.get('hero_switch_on', 0) >= 1 and client.get('other_hero_entered', 0) >= 1
+            and client.get('other_hero_refused', 0) == 0,
+            'Switch probe: the character list did not let the other saved hero in: ' + json.dumps(client)[:300])
+    return {'character_id': proof['character_id'], 'name': proof.get('name'), 'heroes': heroes,
+            'created_in_session': False, 'map_id': proof.get('map_id')}
+
+
 PRIMALIST_STEPS = (('preposition_select_melee_playstyle', 'preposition_select_ranged_playstyle'),
                    ('select_melee_playstyle', 'select_ranged_playstyle'),
                    ('clear_cursor_before_select_primalist', None),
@@ -2523,6 +2567,9 @@ def main():
         if stock_travel_requested():
             require(args.external_maps_dbserver is not None, 'Stock travel needs the external-maps DbServer')
             command.insert(command.index('/usr/bin/python3'), 'COH_STOCK_TRAVEL=1')
+            # 14.0.4: as the app (ClientRuntime): another saved hero may enter from the character list
+            # and the session follows it (client patch 0147, character_zoning.switch_hero).
+            command.insert(command.index('/usr/bin/python3'), 'COH_HERO_SWITCH=1')
         if early_zone_requested():
             require(stock_travel_requested(), "The early zone start needs the game's own zone travel")
             command.insert(command.index('/usr/bin/python3'), 'COH_EARLY_ZONE=1')
@@ -2630,20 +2677,26 @@ def main():
                 # The driver's checks follow one name: the new hero's while it is made.
                 character.CHARACTER = SECOND_HERO if made else first_hero
                 SecondHeroInteraction.FIRST_HERO = first_hero
-                # 0.13.99, with the relog probe: back at the character list the script asks for the
-                # other hero first (the second slot), which the list must refuse.
+                # 14.0.4, with the relog probe ("switch"): from the character list the script enters with
+                # the other hero (the second slot), then with the first one again; the guest must follow both
+                # (until 14.0.3 the list had to refuse the other hero).
                 reopen.ReopenInteraction.OTHER_HERO_SLOT = None if made else SECOND_SLOT
+                switching = not made and not account and reopen.probe_requested(reopen.RELOG_PROBE_ENV)
                 try:
                     probe_report = run_session(probe_command, args.work, args.evidence / label, args.proot,
                                                session, runtime_manifest, client_manifest, deadline,
                                                reopening=True, second_hero=made, heroes=1 if made else 2,
                                                custom=(DeleteHeroInteraction, reopen.ReopenEvents)
-                                               if account and not made else None)
+                                               if account and not made else
+                                               (reopen.SwitchInteraction, reopen.StockTravelReopenEvents)
+                                               if switching else None)
                 finally:
                     character.CHARACTER = first_hero
                     reopen.ReopenInteraction.OTHER_HERO_SLOT = None
                 if account and not made:
                     summary[label] = account_probe_validate(probe_report, label=label)
+                elif switching:
+                    summary[label] = switch_probe_validate(probe_report)
                 else:
                     summary[label] = heroes_probe_validate(probe_report, created=made)
                     if account:

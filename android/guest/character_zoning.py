@@ -551,6 +551,21 @@ MISSION_RETURN_SECONDS = 300
 # itself (client patch 0141, ARMPORT_ONE_HERO=1). More returns than this are not followed.
 MAX_LOGINS = 64
 REENTRY_LOGOUT_SECONDS = 150
+# 14.0.4 (owner, 2026-12-08, 14.0.3 on the Thor: "we need the ability to log out to character screen
+# and play a different character, I'm still blocked there"). With COH_HERO_SWITCH=1 (set for the
+# ARM64 client beside ARMPORT_HERO_SWITCH, client patch 0147) the session follows another SAVED
+# hero that enters from the game's character list after the first one played (switch_hero): the
+# hero that was left is read as the game saved it (identity, powers and costume complete, and its
+# LoginCount risen by the logins of this session; not the full save proof of a logout the app
+# asked for, which needs that request), every saved hero is read again as at a launch, and the
+# hero that entered becomes the session's: its ID and name, its saved rows as the baseline of the
+# final save check, its zone as the occupied one. Its zone is started by the game's own request
+# like a trip's destination, so no hero is put anywhere but where it was saved. Not followed: a
+# hero made in this launch (the client refuses the next one, patch 0147).
+HERO_SWITCH_ENV = 'COH_HERO_SWITCH'
+HERO_SWITCH_POLICY = 'another_saved_hero_entered_from_the_character_list_v1'
+HERO_SWITCH_SAVE_SECONDS = 20
+MAX_HERO_SWITCHES = 32
 MISSION_REPORT_ROWS = 16
 # 0.13.95, test option: a supergroup's base. The DbServer asks for it like a mission map
 # (mapxfer.c startInstancedMap): a non-static container named "Base(supergroupid=N,userid=0)" with
@@ -1474,7 +1489,10 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
             hero_count=len(getattr(self, 'hero_baselines', None) or [None]))
         self.persist_startup_observation()
 
-    def use_hero_baseline(self, identifier, *, chosen=False, entered_map_id=None):
+    def use_hero_baseline(self, identifier, *, chosen=False, switched=False, entered_map_id=None):
+        if switched:
+            # 14.0.4: the zone is settled by switch_hero (an arrival like a trip's); the launch's records stay.
+            return super().use_hero_baseline(identifier, chosen=True, switched=True)
         if chosen:
             self.enter_chosen_zone(entered_map_id)
         entry = super().use_hero_baseline(identifier, chosen=chosen)
@@ -4023,6 +4041,8 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         if self.stock_last_arrival_ms is None:
             self.stock_last_arrival_ms = self.creation_report.get('client_ready_observed_utc_ms') or now_ms
         logs = self.current_logs()
+        if self._poll_hero_switch(logs, now_ms):
+            return None
         begun = stock_transfers_begun(logs, self.active_map_id, self.stock_last_arrival_ms, now_ms)
         known = {(row['utc_ms'], row['to_map_id']) for row in stock['transfers_begun']}
         for row in begun:
@@ -4056,6 +4076,148 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                                                'resume_utc_ms': record['utc_ms'], 'log_route': record['log_route'],
                                                'line_sha256': record['line_sha256']})
         return record
+
+    def _other_hero_resume(self, logs, now_ms):
+        """(utc_ms, name, map_id) of the newest resume line of another hero of the account since the last arrival, or None."""
+        floor = (getattr(self, 'stock_last_arrival_ms', None) or 0) + 1
+        account, seen = character.ACCOUNT.encode(), []
+        for map_id, owned in self.maps.items():
+            if owned.get('ready') is not True:
+                continue
+            try:
+                for match in CONSOLE_READY.finditer(bytes(owned['process'].output)):
+                    if (int(match[1]) >= floor and int(match[1]) <= now_ms + 999 and int(match[2]) == map_id
+                            and match[5] == account and int(match[3]) <= 65535):
+                        name = match[4].decode('ascii', 'replace')
+                        if name != character.CHARACTER:
+                            seen.append((int(match[1]), name, map_id))
+            except (KeyError, AttributeError, TypeError, ValueError):
+                continue
+        now = time.monotonic()
+        if not seen and now >= getattr(self, 'switch_names_next', 0):
+            # Zone servers without the console line: the stock entity log, read twice a minute here.
+            self.switch_names_next = now + 30
+            for map_id, owned in self.maps.items():
+                if owned.get('ready') is True and supported(map_id):
+                    try:
+                        seen.extend((now_ms, name, map_id) for name in entity_ready_names(logs, map_id, floor, now_ms)
+                                    if name != character.CHARACTER)
+                    except (base.DiagnosticError, OSError, KeyError, AttributeError, TypeError, ValueError) as error:
+                        if isinstance(error, base.Cancelled):
+                            raise
+        return max(seen) if seen else None
+
+    def _poll_hero_switch(self, logs, now_ms):
+        """Another saved hero entered from the game's character list: the session follows it. True when it did."""
+        if (os.environ.get(HERO_SWITCH_ENV) != '1' or getattr(self, 'hero_baselines', None) is None
+                or getattr(self, 'created_in_session', False) or self.pending is not None):
+            return False
+        entered = self._other_hero_resume(logs, now_ms)
+        if entered is None:
+            self.switch_waiting = None
+            return False
+        return self.switch_hero(entered[1], entered[2], entered[0], logs, now_ms)
+
+    def switch_hero(self, name, map_id, resume_ms, logs, now_ms):
+        """See HERO_SWITCH_ENV. Returns False while the hero that was left is not yet committed (asked again next poll)."""
+        left_id, left_name, left_map = self.CHARACTER_ID, character.CHARACTER, self.active_map_id
+        record = self.creation_report.setdefault('heroes', {'format': 1})
+        switches = record.setdefault('switches', [])
+        require(character.valid_character_name(name) and len(switches) < MAX_HERO_SWITCHES,
+                'More heroes entered in one launch than a session follows (%d); use Save character / log out, '
+                'then Finish and Play' % MAX_HERO_SWITCHES)
+        # Returns of the hero that was left, still waiting for their logout line, are counted first.
+        self._poll_reentry(logs, now_ms)
+        self._settle_resumes(logs, now_ms, settle=True)
+        inventory = self.inventory()
+        target = [row for row in inventory if row.get('name') == name and row.get('authname') == character.ACCOUNT]
+        require(len(target) == 1 and target[0].get('containerid') in self.hero_baselines
+                and target[0]['containerid'] != left_id and len(inventory) == len(self.baseline),
+                'The hero that entered the game is not a saved hero of this launch; preserve all data and export the report')
+        target_id = target[0]['containerid']
+        before, logins = self.baseline_snapshot, self.creation_report.get('logins_in_session', 1)
+        waiting = getattr(self, 'switch_waiting', None)
+        if waiting is None or waiting['name'] != name:
+            waiting = self.switch_waiting = {'name': name, 'since': time.monotonic()}
+        # The DbServer writes the hero's logout to SQL a moment after the list shows: rows that are not
+        # there yet (or still carry the old LoginCount) are asked for again, for HERO_SWITCH_SAVE_SECONDS.
+        # A hero that was left is never a reason to end the session of the one that plays: the result
+        # is reported (from_rows_verified).
+        saved, problem = None, None
+        try:
+            saved = character.validate_character_rows(self.character_rows(left_id), self.baseline, inventory,
+                self.schema['expected_attributes'], self.auth_id, existing_identity=before['identity'],
+                expected_login_count=before['login_count'] + logins)
+        except base.Cancelled:
+            raise
+        except base.DiagnosticError as error:
+            problem = str(error)[:200]
+        if saved is None and time.monotonic() - waiting['since'] < HERO_SWITCH_SAVE_SECONDS:
+            return False
+        self.switch_waiting = None
+        # The LoginCount each hero had before its next login, as far as this session knows it: the
+        # hero that entered is read while it is already in the world, and a save of its zone in that
+        # moment would show its new count as if it were the old one.
+        counts = self.__dict__.setdefault('hero_login_counts',
+                                          {key: value['login_count'] for key, value in self.hero_baselines.items()})
+        counts[left_id] = saved['login_count'] if saved is not None else before['login_count'] + logins
+        known = counts.get(target_id)
+        row = {'from_character_id': left_id, 'from_name': left_name, 'from_map_id': left_map,
+               'from_logins_in_session': logins, 'from_before_login_count': before['login_count'],
+               'from_rows_verified': saved is not None,
+               'from_rows_scope': 'identity_powers_costume_and_login_count_as_saved_by_the_games_own_logout',
+               'to_character_id': target_id, 'to_name': name, 'to_map_id': map_id, 'resume_utc_ms': resume_ms,
+               'observed_utc_ms': now_ms}
+        if saved is not None:
+            row['from_login_count'] = saved['login_count']
+        elif problem is not None:
+            row['from_rows_problem'] = problem
+        # Every saved hero as it is now, like at a launch; the hero that entered becomes the session's.
+        character.LocalCharacterReopenServer.capture_baseline(self, switch_to=target_id, entered_map_id=map_id)
+        read = self.baseline_snapshot['login_count']
+        if type(known) is int and read == known + 1:
+            # Already saved once since it entered: the count before this login is the known one.
+            self.baseline_snapshot = dict(self.baseline_snapshot, login_count=known)
+            self.creation_report['before_login_count'] = known
+            self.creation_report['baseline']['login_count'] = known
+            row['to_login_count_read_after_a_save'] = True
+        for key, value in self.hero_baselines.items():
+            counts.setdefault(key, value['login_count'])
+        counts[target_id] = self.baseline_snapshot['login_count']
+        row['to_before_login_count'] = self.baseline_snapshot['login_count']
+        # The entry of this hero is the session's ready record from here on (the save check binds the
+        # logout the app asks for to it: local_character_server.stock_zone_binding).
+        ready = None
+        try:
+            ready = console_ready(self.maps[map_id]['process'].output, map_id, resume_ms, now_ms)
+            if ready is None and supported(map_id):
+                ready = stock_ready(logs, map_id, (getattr(self, 'stock_last_arrival_ms', None) or 0) + 1, now_ms)
+        except base.Cancelled:
+            raise
+        except (base.DiagnosticError, OSError, KeyError, AttributeError, TypeError, ValueError):
+            ready = None
+        require(ready is not None, 'The entry of the hero that was chosen could not be read again; preserve data and export')
+        self.creation_report.update(character_id=target_id, logins_in_session=1, hero_switches=len(switches) + 1,
+            client_ready_evidence=ready, client_ready_observed_utc=base.utc(),
+            client_ready_observed_utc_ms=max(now_ms, ready['utc_ms']))
+        self.resumes_pending = []
+        self._at_list_check = None
+        self.stock_own_line_due = None
+        self.mission_server_left = None
+        if map_id != self.active_map_id:
+            require(map_id in self.maps and self.maps[map_id].get('ready') is True,
+                    'The hero entered a zone this session did not start; preserve data and export')
+            self._stock_arrival(map_id, {'source': 'zone_console', 'map_id': map_id, 'resume_utc_ms': resume_ms,
+                                         'log_route': CONSOLE_READY_ROUTE, 'hero_switch': True})
+        self.stock_last_arrival_ms = max(self.stock_last_arrival_ms or 0, resume_ms)
+        self.maps[self.active_map_id]['last_occupied'] = time.monotonic()
+        switches.append(row)
+        record.update(switch_policy=HERO_SWITCH_POLICY, chosen_character_id=target_id, choice='switched_in_the_character_list')
+        self.ctx.event('hero_switched', format=1, session_id=self.owner.args.session_id,
+                       character_id=target_id, name=character.CHARACTER, account=character.ACCOUNT,
+                       map_id=self.active_map_id, from_character_id=left_id, from_rows_verified=saved is not None,
+                       switches=len(switches))
+        return True
 
     def _poll_reentry(self, logs, now_ms):
         """A resume line of the session's hero on the zone it is already in, later than the last arrival there.

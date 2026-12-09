@@ -87,8 +87,8 @@ def function(text, head):
 class ClientPatch(unittest.TestCase):
     def test_series_and_what_the_client_does(self):
         series = (ROOT / 'armport/patches/series').read_text().split()
-        self.assertEqual(series[-1], PATCH.name)
-        self.assertEqual(series[-2], '0145-armport-screen-size-owned-by-the-launcher.patch')
+        self.assertEqual(series[145], PATCH.name)       # the 146th patch; later ones follow it
+        self.assertEqual(series[144], '0145-armport-screen-size-owned-by-the-launcher.patch')
         text = after(PATCH)
         self.assertEqual(re.findall(r'^\+\+\+ b/(\S+)', PATCH.read_text(errors='replace'), re.M), ['Game/src/UI/uiTray.c'])
         # At the hero's entry the file is summed and loaded; afterwards, every second poll, loaded again when its sum changed.

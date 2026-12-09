@@ -122,8 +122,13 @@ BINDS_FOLLOW_SECONDS = 30
 FOLLOW_CHORDS = (('moved_ctrl_f5', 'CTRL+F5', 0xffe3, 0xffc2), ('old_ctrl_f3', 'CTRL+F3', 0xffe3, 0xffc0))
 # 0.13.99, COH_RELOG_PROBE=1: the hero goes to the game's character list ("/quittocharacterselect",
 # the Quit menu's "Quit to character select") and comes back. The guest must count one more login
-# and the save check must pass with it. With two heroes (the heroes probe sets OTHER_HERO_SLOT)
-# the script first asks to enter with the other one, which the list must refuse (patch 0141).
+# and the save check must pass with it.
+# 14.0.4 (client patch 0147, the guest's switch_hero; owner, 2026-12-08: "we need the ability to log
+# out to character screen and play a different character"): with two heroes (the heroes probe sets
+# OTHER_HERO_SLOT and runs SwitchInteraction) the script enters with the other hero from the list,
+# waits for the guest to follow it (hero_switched), goes to the list again and enters with the
+# first hero, which the guest must follow back; the first hero is then saved as in any reopen.
+# Until 14.0.3 the list had to refuse the other hero (patch 0141).
 RELOG_PROBE_ENV = 'COH_RELOG_PROBE'
 QUIT_TO_LIST = '/quittocharacterselect'
 LOGOUT_TIMER_SECONDS = 40
@@ -206,21 +211,31 @@ def screen_ask_actions():
             ('move', (600, 100), 'pointer_back_after_screen_size')]
 
 
-def relog_probe_actions():
+def relog_probe_actions(switch=False):
     actions = [('key', 0xff0d, 'open_quit_chat'), ('command', QUIT_TO_LIST, 'type_quit_to_character_list'),
                ('key', 0xff0d, 'submit_quit_to_character_list'), ('pause', LOGOUT_TIMER_SECONDS, 'wait_logout_timer'),
-               ('move', (600, 100), 'clear_cursor_before_character_list'),
-               ('other_hero', 'select', 'select_other_hero'), ('pause', 2, 'settle_other_hero'),
-               ('other_hero', 'play', 'play_other_hero'), ('pause', 3, 'settle_one_hero_message'),
-               ('other_hero', 'dismiss', 'dismiss_one_hero_message'), ('pause', 2, 'settle_after_message'),
-               # The other hero stays selected, and an unselected row's name is too faint to read
-               # (run 47088145838: 21 attempts): the hero's own slot is clicked before its name is read.
-               ('other_hero', 'own_slot', 'select_own_slot_again'), ('pause', 2, 'settle_own_slot'),
-               ('ocr_move', (character.CHARACTER, CHARACTER_REGION), 'preposition_existing_character_again'),
-               ('ocr_click', None, 'select_existing_character_again')]
+               ('move', (600, 100), 'clear_cursor_before_character_list')]
+    if switch:
+        # 14.0.4: the other saved hero enters and is followed; then the list again.
+        actions += [('other_hero', 'select', 'select_other_hero'), ('pause', 2, 'settle_other_hero'),
+                    ('other_hero', 'play', 'play_other_hero'),
+                    ('switched', 1, 'wait_other_hero_entered'), ('pause', 8, 'settle_other_hero_in_the_world'),
+                    ('move', (600, 100), 'clear_cursor_after_other_hero'),
+                    ('optional_ocr_move', None, 'check_reentry_help_other_hero'),
+                    ('optional_ocr_click', None, 'dismiss_reentry_help_other_hero'),
+                    ('key', 0xff0d, 'open_second_quit_chat'), ('command', QUIT_TO_LIST, 'type_second_quit_to_character_list'),
+                    ('key', 0xff0d, 'submit_second_quit_to_character_list'),
+                    ('pause', LOGOUT_TIMER_SECONDS, 'wait_second_logout_timer'),
+                    ('move', (600, 100), 'clear_cursor_before_character_list_again')]
+    # The other hero may be the selected one, and an unselected row's name is too faint to read
+    # (run 47088145838: 21 attempts): the hero's own slot is clicked before its name is read.
+    actions += [('other_hero', 'own_slot', 'select_own_slot_again'), ('pause', 2, 'settle_own_slot'),
+                ('ocr_move', (character.CHARACTER, CHARACTER_REGION), 'preposition_existing_character_again'),
+                ('ocr_click', None, 'select_existing_character_again')]
     actions += character.click_steps('play_existing_character_again', 757, 579)
     # The zone may greet the returning hero with a help window again; it would take the next command.
-    return actions + [('reentered', None, 'wait_hero_reentered'), ('pause', 5, 'settle_after_reentry'),
+    return actions + [('switched', 2, 'wait_first_hero_entered') if switch else ('reentered', None, 'wait_hero_reentered'),
+                      ('pause', 5, 'settle_after_reentry'),
                       ('move', (600, 100), 'clear_cursor_after_reentry'),
                       ('optional_ocr_move', None, 'check_reentry_help'),
                       ('optional_ocr_click', None, 'dismiss_reentry_help')]
@@ -265,7 +280,7 @@ def stock_travel_actions():
     return actions
 
 
-def reopen_actions(stock_travel=False):
+def reopen_actions(stock_travel=False, switch=False):
     actions = [('login', None, 'wait_existing_character_list'),
         ('move', (600, 100), 'clear_cursor_before_existing_character'),
         ('ocr_move', (character.CHARACTER, CHARACTER_REGION), 'preposition_existing_character'),
@@ -284,7 +299,7 @@ def reopen_actions(stock_travel=False):
     if stock_travel:
         actions += stock_travel_actions()
     if probe_requested(RELOG_PROBE_ENV):
-        actions += relog_probe_actions()
+        actions += relog_probe_actions(switch)
     actions += [('key', 0xff0d, 'open_stuck_chat'), ('command', '/stuck', 'type_ordinary_stuck'),
         ('key', 0xff0d, 'submit_ordinary_stuck'),
         ('relocated', None, 'wait_world_after_stuck'),
@@ -338,7 +353,8 @@ class ReopenInteraction(character.CharacterInteraction):
         self.look_beat = 0
         if probe_requested(RELOG_PROBE_ENV):
             self.result['relog_probe'] = {'other_hero_asked': False, 'message_checks': [], 'reentries': [],
-                                          'help_checks': []}
+                                          'help_checks': [], 'switches': []}
+        self.switch_wait_started = None
 
     # The second slot of the character list when the account holds another hero (set by the heroes probe).
     OTHER_HERO_SLOT = None
@@ -477,7 +493,7 @@ class ReopenInteraction(character.CharacterInteraction):
             return True
         if kind == 'other_hero':
             if self.OTHER_HERO_SLOT is None:
-                return True                     # one hero in the account: nothing to refuse
+                return True                     # one hero in the account: its own slot is the selected one
             if value == 'select':
                 host.pointer_click(connection, *self.OTHER_HERO_SLOT)
                 self.result['relog_probe']['other_hero_asked'] = True
@@ -490,6 +506,9 @@ class ReopenInteraction(character.CharacterInteraction):
             return True
         if kind == 'reentered':
             self.result['relog_probe']['reentries'].append(dict(events.reentries[-1], frame_sequence=sequence))
+            return True
+        if kind == 'switched':
+            self.result['relog_probe']['switches'].append(dict(events.switches[value - 1], frame_sequence=sequence))
             return True
         return False
 
@@ -561,6 +580,15 @@ class ReopenInteraction(character.CharacterInteraction):
                 require(now - self.reentry_wait_started < REENTRY_SECONDS,
                         'The hero did not come back from the character list within %d seconds' % REENTRY_SECONDS)
                 return True
+        elif kind == 'switched':
+            # 14.0.4: the guest follows the hero that entered from the character list (hero_switched).
+            if self.switch_wait_started is None:
+                self.switch_wait_started = now
+            if len(getattr(events, 'switches', [])) < value:
+                require(now - self.switch_wait_started < REENTRY_SECONDS,
+                        'The guest did not follow the hero that entered from the character list within %d seconds' % REENTRY_SECONDS)
+                return True
+            self.switch_wait_started = None
         elif kind == 'other_hero' and value == 'dismiss' and self.OTHER_HERO_SLOT is not None:
             # The list must have answered with its message: find its OK button.
             if now - self.message_ocr_at < 2:
@@ -721,8 +749,21 @@ class ReopenEvents(character.CharacterEvents):
         super().__init__(path, session)
         self.relocated_generation = 0
         self.reentries = []
+        self.switches = []
 
     def consume(self, event):
+        if event.get('session_id') == self.session and event.get('type') == 'hero_switched':
+            # 14.0.4: another saved hero entered from the game's character list and the guest follows it.
+            require(self.active and self.connected_generation == 1 and self.saved_generation == 0
+                    and event.get('account') == 'COHLOCAL' and type(event.get('character_id')) is int
+                    and event['character_id'] > 0 and type(event.get('from_character_id')) is int
+                    and event['from_character_id'] != event['character_id'] and type(event.get('map_id')) is int
+                    and type(event.get('name')) is str and 3 <= len(event['name']) <= 20
+                    and event.get('switches') == len(self.switches) + 1,
+                    'The hero switch is foreign or out of order')
+            self.switches.append({key: event.get(key) for key in ('character_id', 'name', 'map_id', 'from_character_id',
+                                                                  'from_rows_verified', 'switches')})
+            return
         if event.get('session_id') == self.session and event.get('type') == 'hero_reentered':
             # 0.13.99: the session's hero came back from the game's character list.
             require(self.active and self.connected_generation == 1 and self.saved_generation == 0
@@ -752,6 +793,11 @@ class ReopenEvents(character.CharacterEvents):
             elif event.get('type') == 'character_saved':
                 require(self.relocated_generation == 1, 'Reopened character save preceded stable native relocation')
         super().consume(event)
+
+
+class SwitchInteraction(StockTravelReopenInteraction):
+    """14.0.4: the first hero, the other saved hero from the character list, and the first hero again (no trips)."""
+    ACTIONS = character.CharacterInteraction.LOGIN_ACTIONS + reopen_actions(switch=True)
 
 
 class StockTravelReopenEvents(ReopenEvents):

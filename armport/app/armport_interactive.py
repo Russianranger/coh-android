@@ -488,7 +488,10 @@ CONTROLLER_ICON_LINE = re.compile(rb'ARMPORT_HUD_ICON_V1 key=[a-z0-9_-]{1,40} wi
 CONTROLLER_LOOK_LINE = re.compile(rb'ARMPORT_STICK_LOOK_V1 on=0 why=([a-z]{1,12}) frames=(\d{1,9}) yaw=(-?\d{1,7}) pitch=(-?\d{1,7})')
 ONE_HERO_LINES = {'switch_on': b'ArmPort heroes: one hero per launch on',
                   'hero_remembered': b'ArmPort heroes: this launch plays one hero from here on',
-                  'other_hero_refused': b'ArmPort heroes: another hero was refused'}
+                  'other_hero_refused': b'ArmPort heroes: another hero was refused',
+                  # 14.0.4, patch 0147
+                  'hero_switch_on': b'ArmPort heroes: another saved hero after the first on',
+                  'other_hero_entered': b'ArmPort heroes: another saved hero enters'}
 
 
 def client_line_counts(captured, lines):
@@ -761,6 +764,10 @@ class ArmPortClient:
             environment['ARMPORT_UNLOCK_ALL'] = '1'
         if unlock['primalist_active']:
             environment['ARMPORT_PRIMALIST'] = '1'
+        # 14.0.4, patch 0136 (extended): the products that open a power set, a power pool or an archetype are
+        # always owned (the zone servers get the same word: local_character_server).
+        environment['ARMPORT_CREATION_SETS'] = '1'
+        unlock['creation_sets'] = True
         self.ctx.report['client_account_unlock'] = unlock
         # Patch 0137 (0.13.94): the launcher's own login and quick login. The salt and the key
         # go to the client only; the report says what was asked, never those two values.
@@ -787,6 +794,10 @@ class ArmPortClient:
         # 0.13.99, client patch 0141: after a hero has been in the world, the game's character list
         # lets only that hero enter again in this launch (the session follows one hero).
         environment['ARMPORT_ONE_HERO'] = '1'
+        # 14.0.4, client patch 0147: another saved hero may enter after the first; the session follows it
+        # (character_zoning.switch_hero, which reads the same word).
+        if os.environ.get('COH_HERO_SWITCH') == '1':
+            environment['ARMPORT_HERO_SWITCH'] = '1'
         # 14.0.1: the game's screen size the app chose; the launcher passes it as -screen W H
         # (android/native/client-launcher.c), and the X display was started at the same size.
         width, height = base.client_screen()

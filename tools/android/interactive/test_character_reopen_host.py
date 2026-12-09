@@ -3,6 +3,7 @@ import base64
 import copy
 import hashlib
 import importlib.util
+import os
 import json
 import io
 from pathlib import Path
@@ -656,12 +657,11 @@ class CharacterReopenHostTests(unittest.TestCase):
                     self.assertEqual((result['other_hero_asked'], result['message_checks']), (False, []))
                     self.assertEqual(clicks, [(200, 72), (757, 579)])                 # the hero, then Play
                 else:
-                    # The other hero's slot, Play, the message's OK; then the hero and Play.
-                    self.assertTrue(result['other_hero_asked'])
-                    self.assertEqual([check['found'] for check in result['message_checks']], [False, True])
-                    # Run 47088145838: with the other hero still selected the hero's name was not
-                    # read; its own slot is clicked first (the second (200, 72)), then its read name.
-                    self.assertEqual(clicks, [(200, 112), (757, 579), (400, 330), (200, 72), (200, 72), (757, 579)])
+                    # 14.0.4: the plain return asks for nobody else (the switch has its own script). With another
+                    # hero in the account the hero's own slot is clicked first (run 47088145838: with the other
+                    # hero selected its name was not read), then its read name, then Play.
+                    self.assertEqual((result['other_hero_asked'], result['message_checks']), (False, []))
+                    self.assertEqual(clicks, [(200, 72), (200, 72), (757, 579)])
                     self.assertLess(names.index('select_own_slot_again'), names.index('preposition_existing_character_again'))
                     self.assertEqual(reopen.ReopenInteraction.HERO_SLOT, (200, 72))
         # A hero that does not come back is a failure with a bound.
@@ -671,6 +671,37 @@ class CharacterReopenHostTests(unittest.TestCase):
             self.assertTrue(script.probe_wait(frame, proof, 1, 10.0))
             with self.assertRaisesRegex(ValueError, 'did not come back from the character list within 900 seconds'):
                 script.probe_wait(frame, proof, 2, 10.0 + reopen.REENTRY_SECONDS)
+
+    def test_the_switch_script_enters_with_the_other_hero_and_comes_back(self):
+        """14.0.4 (owner, 2026-12-08: "we need the ability to log out to character screen and play a different character")."""
+        with mock.patch.dict(os.environ, {reopen.RELOG_PROBE_ENV: '1'}):
+            names = [action[2] for action in reopen.reopen_actions(switch=True)]
+            plain = [action[2] for action in reopen.reopen_actions()]
+        order = ['type_quit_to_character_list', 'wait_logout_timer', 'select_other_hero', 'play_other_hero',
+                 'wait_other_hero_entered', 'type_second_quit_to_character_list', 'wait_second_logout_timer',
+                 'select_own_slot_again', 'preposition_existing_character_again', 'play_existing_character_again',
+                 'wait_first_hero_entered', 'open_stuck_chat', 'type_ordinary_logout', 'wait_committed_save']
+        places = [next(index for index, name in enumerate(names) if name.startswith(step)) for step in order]
+        self.assertEqual(places, sorted(places))
+        self.assertNotIn('wait_hero_reentered', names)
+        self.assertNotIn('select_other_hero', plain)
+        self.assertNotIn('dismiss_one_hero_message', names + plain)
+        self.assertTrue(issubclass(reopen.SwitchInteraction, reopen.StockTravelReopenInteraction))
+        # The guest's events, in order; the script waits for each with a bound.
+        with tempfile.TemporaryDirectory() as temporary:
+            proof = reopen.ReopenEvents(Path(temporary) / 'events.log', SESSION)
+            proof.active, proof.connected_generation, proof.saved_generation = True, 1, 0
+            proof.client_pid, proof.character_id = PID, 1
+            event = {'type': 'hero_switched', 'session_id': SESSION, 'character_id': 2, 'name': 'HEROTWO', 'account': 'COHLOCAL',
+                     'map_id': 1, 'from_character_id': 1, 'from_rows_verified': True, 'switches': 1}
+            for wrong in (dict(event, switches=2), dict(event, character_id=1), dict(event, account='OTHER'), dict(event, name='x')):
+                with self.assertRaisesRegex(ValueError, 'foreign or out of order'):
+                    proof.consume(wrong)
+            proof.consume(event)
+            proof.consume(dict(event, character_id=1, name='THORHERO', from_character_id=2, switches=2))
+            self.assertEqual([(row['from_character_id'], row['character_id']) for row in proof.switches], [(1, 2), (2, 1)])
+            proof.consume(dict(event, session_id='0' * 32, switches=9))           # another session's: not this one's
+            self.assertEqual(len(proof.switches), 2)
 
     def test_the_guests_return_event_is_counted_in_order(self):
         with tempfile.TemporaryDirectory() as temporary:
