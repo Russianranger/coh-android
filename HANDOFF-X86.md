@@ -630,6 +630,12 @@ When attempting to edit the consoleport ui, the movement worka, but after saving
 mess up, the mouse doesnt engage mouse look, the chat box continuously gets typed into, its like
 thw controls shift".
 
+**Owner, 2026-12-08 22:53 CST, 14.0.3 on the Thor.** "The fix seemed to have worked." No export of a 14.0.3
+session came with it (the two files attached are the 14.0.2 exports again, same sha256), so which of the
+sheet's steps were tried (second save, B on an open chat line) is not known. The owner also asked which
+implemented features still lack a Thor test, and for shorter CI and less release paperwork; no development
+until answered.
+
 **Export 20261208-193224 (14.0.2, Prima on Atlas Park, 1280x720).** `client_screen` 1280x720,
 `created` 1280x720, the game's X window 1280x720; 58 to 67 frames a second delivered in the
 world; 192.4 s from Play to the world. Lifecycle, counted from the hero's connection: 62.6 s
