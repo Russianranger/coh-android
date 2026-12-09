@@ -244,7 +244,9 @@ class Wiring(unittest.TestCase):
         self.assertIn("environment['ARMPORT_CREATION_SETS'] = '1'; unlock['applied'].append('ARMPORT_CREATION_SETS')", server)
         host = (ROOT / 'armport/app/interactive_host.py').read_text()
         self.assertIn("command.insert(command.index('/usr/bin/python3'), 'COH_HERO_SWITCH=1')", host)
-        self.assertIn('(reopen.SwitchInteraction, reopen.StockTravelReopenEvents)', host)
+        # Probe 48266523813: both switches and the stuck recovery passed; the travel events class then asked for
+        # the round trip this script does not make. The plain reopen's events follow the switch script.
+        self.assertIn('(reopen.SwitchInteraction, reopen.ReopenEvents)', host)
         runtime = (JAVA / 'ClientRuntime.java').read_text()
         self.assertIn('"COH_HERO_SWITCH="+(stockTravelRequested&&"arm64".equals(clientArchitecture(context))?"1":"0"),', runtime)
         self.assertIn('if (reopen && "hero_switched".equals(event.optString("type")) && session.equals(event.optString("session_id"))', runtime)

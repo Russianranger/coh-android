@@ -2688,7 +2688,7 @@ def main():
                                                reopening=True, second_hero=made, heroes=1 if made else 2,
                                                custom=(DeleteHeroInteraction, reopen.ReopenEvents)
                                                if account and not made else
-                                               (reopen.SwitchInteraction, reopen.StockTravelReopenEvents)
+                                               (reopen.SwitchInteraction, reopen.ReopenEvents)
                                                if switching else None)
                 finally:
                     character.CHARACTER = first_hero
