@@ -45,7 +45,7 @@ class SinglePlayerUnlock(unittest.TestCase):
             'if (level && armport_unlock_all())', 'if (levelName && armport_unlock_all())',
             'if (armport_unlock_all())', 'if (skuIdEquals(sku_id, skuIdFromString("ctatprim")))',
             'if (armport_creation_sets())',
-            'if (strnicmp(code, "ctps", 4) == 0 || strnicmp(code, "ctpp", 4) == 0 || strnicmp(code, "ctat", 4) == 0)']))
+            'if (strnicmp(code, codes + n, 8) == 0)']))
 
     def test_the_creation_switch_owns_the_power_set_and_archetype_products_and_no_others(self):
         """14.0.4 (owner, 2026-12-08: "Powersets at character creation should always be unlocked").
@@ -61,22 +61,39 @@ class SinglePlayerUnlock(unittest.TestCase):
         creation = text.index('+    if (armport_creation_sets())', everything)
         self.assertLess(creation, text.index(' AccountGetStoreProductCount( invSet, sku_id, false ) > 0', creation))
         self.assertIn('const char *code = sku_id.c;', text)
+        # 14.0.4, second build: the codes are named one by one. A prefix ("ctps") also opened store
+        # travel powers, badges and reward tables on the map server (runs 48343048152, 48351047852).
+        self.assertNotIn('strnicmp(code, "ctps", 4)', text)
+        block = text[creation:text.index(' AccountGetStoreProductCount( invSet, sku_id, false ) > 0', creation)]
+        listed = re.findall(r'"([a-z0-9]{8})"', block.split('static const char codes[] =')[1].split(';')[0])
+        self.assertEqual(len(listed), len(set(listed)))
+        self.assertEqual(len(listed), 34)
+        self.assertIn('for (n = 0; n + 8 < (int)sizeof(codes); n += 8)', block)
+        self.assertNotIn('ctatprim', listed)
         defs = ROOT / 'upstream/i24/data/defs'
         if not defs.is_dir():
             self.skipTest('the game definitions are not checked out here')
         sets = set()
         for path in sorted((defs / 'powers').glob('*.powersets')):
-            sets.update(code.lower() for code in re.findall(r'(?im)^\s*SetAccountProduct\s+"?([A-Za-z0-9]{8})"?', path.read_text(errors='replace')))
+            for line in re.findall(r'(?im)^\s*SetAccount(?:Product|Requires)\s+(.*)$', path.read_text(errors='replace')):
+                sets.update(code.lower() for code in re.findall(r'(?i)\b(ct[a-z0-9]{6})\b(?: ProductOwned\?|"?\s*$)', line))
         classes = set()
         for path in sorted((defs / 'classes').glob('*.def')):
             classes.update(code.lower() for code in re.findall(r'(?i)\b([a-z0-9]{8}) ProductOwned\?', path.read_text(errors='replace')))
         if not sets and not classes:
             # Build 48244085378: the CI job's checkout has the folders without these files.
             self.skipTest('the game definitions are not checked out here')
-        self.assertGreaterEqual(len(sets), 25)
-        self.assertGreaterEqual(len(classes), 5)
-        self.assertTrue(all(code[:4] in ('ctps', 'ctpp') for code in sets), sorted(sets))
-        self.assertTrue(all(code[:4] == 'ctat' for code in classes), sorted(classes))
+        classes.discard('ctatprim')     # its own switch
+        self.assertEqual(sorted(sets | classes), sorted(listed))
+        # No listed code opens anything but a power set or an archetype: none is asked for by a
+        # power, a badge or a reward table.
+        others = set()
+        for folder, pattern in (('powers', '*.powers'), ('badges', '*.def'), ('reward', '*')):
+            for path in sorted((defs / folder).glob(pattern)):
+                if path.is_file():
+                    others.update(code.lower() for code in re.findall(r'(?i)\b(ct[a-z0-9]{6})"? +ProductOwned', path.read_text(errors='replace')))
+        self.assertGreaterEqual(len(others), 10)
+        self.assertEqual(sorted(others & set(listed)), [])
 
     def test_the_primalist_product_follows_its_own_switch_only(self):
         text = CLIENT.read_text()

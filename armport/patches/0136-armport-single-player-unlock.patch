@@ -1,5 +1,5 @@
 diff --git a/Common/account/AccountData.c b/Common/account/AccountData.c
-index 8e70e7f..dd34788 100644
+index 8e70e7f..ccca561 100644
 --- a/Common/account/AccountData.c
 +++ b/Common/account/AccountData.c
 @@ -27,6 +27,42 @@
@@ -134,7 +134,7 @@ index 8e70e7f..dd34788 100644
      return accountStatusFlags & ( ACCOUNT_STATUS_FLAG_IS_VIP | ACCOUNT_STATUS_FLAG_DEBUG_VIP );
  }
  
-@@ -562,6 +624,23 @@ S64 accountLoyaltyRewardGetInfluenceCap(int pointEarned, AccountInventorySet* in
+@@ -562,6 +624,34 @@ S64 accountLoyaltyRewardGetInfluenceCap(int pointEarned, AccountInventorySet* in
  
  bool AccountHasStoreProduct(AccountInventorySet* invSet, SkuId sku_id)
  {
@@ -145,15 +145,26 @@ index 8e70e7f..dd34788 100644
 +        return true;
 +    // ArmPort 14.0.4 (owner, 2026-12-08: "Powersets at character creation should always be unlocked"):
 +    // with ARMPORT_CREATION_SETS=1 the products that open a power set or an archetype are owned,
-+    // and nothing else is. In the game's data (defs/powers/*.powersets SetAccountProduct, defs/classes
-+    // StoreRequires) these are the codes that begin "ctps" (primary and secondary sets), "ctpp"
-+    // (power pools) and "ctat" (archetypes); veteran rewards, costume pieces and the other store
++    // and nothing else is. They are named one by one: every SetAccountProduct / SetAccountRequires
++    // code of defs/powers/*.powersets and every ProductCode of defs/classes/*.def. Other codes that
++    // begin "ctps" open store travel powers (inherent_inherent.powers BuyRequires), badges and
++    // reward tables; a first build that answered by prefix made the map server grant those to
++    // every hero (CI runs 48343048152 and 48351047852: the client stopped for about 250 s when a
++    // hero had been in the world for 18 s). Veteran rewards, costume pieces and the other store
 +    // products keep following ARMPORT_UNLOCK_ALL.
 +    if (armport_creation_sets())
 +    {
++        static const char codes[] =
++            "ctppexpe" "ctppgadg" "ctpppsio" "ctppsorc" "ctpputbe" "ctps2pst" "ctpsbeam" "ctpsbema"
++            "ctpsbiar" "ctpsbrwl" "ctpsdaaf" "ctpsdaas" "ctpsdaco" "ctpsdsum" "ctpselco" "ctpskinm"
++            "ctpsmaas" "ctpsmama" "ctpsnaaf" "ctpspsme" "ctpsrade" "ctpsrame" "ctpssame" "ctpsstaf"
++            "ctpstiwp" "ctpstman" "ctpswabl" "ctpswico"
++            "ctatcont" "ctatmmnd" "ctatpeac" "ctatsold" "ctatveat" "ctatwars";
 +        const char *code = sku_id.c;    // eight characters, no terminator
-+        if (strnicmp(code, "ctps", 4) == 0 || strnicmp(code, "ctpp", 4) == 0 || strnicmp(code, "ctat", 4) == 0)
-+            return true;
++        int n;
++        for (n = 0; n + 8 < (int)sizeof(codes); n += 8)
++            if (strnicmp(code, codes + n, 8) == 0)
++                return true;
 +    }
      return ( AccountGetStoreProductCount( invSet, sku_id, false ) > 0 );
  }

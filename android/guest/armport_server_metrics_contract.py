@@ -60,8 +60,8 @@ SINGLE_PLAYER_SOURCES = ('MapServer/src/gameComm/NpcNames.c', 'MapServer/src/pla
 # the one local account owns every store product and loyalty reward and is a VIP (counts of
 # consumable products unchanged). ARMPORT_PRIMALIST=1: the Primalist archetype's product is owned.
 # 14.0.4: the same patch also reads ARMPORT_CREATION_SETS=1: the products that open a power set, a power
-# pool or an archetype (codes beginning ctps, ctpp, ctat) are owned; nothing else is.
-UNLOCK_PATCH = 'dd01506f9bae3605a36d4ee95d9f4f87d7d3556109562f56cead925cde7d2933'
+# pool or an archetype (34 codes named in the patch) are owned; nothing else is.
+UNLOCK_PATCH = '2fbc20a306324e3a40b7a71c476a25c6b075b1576e1f540c6e81de75cb726010'
 UNLOCK_SOURCES = ('Common/account/AccountData.c',)
 UNLOCK_ALL_ENV, PRIMALIST_ENV = 'ARMPORT_UNLOCK_ALL', 'ARMPORT_PRIMALIST'
 # 0.13.92 (patches/mapserver-single-player/0003): always on. A player still flagged "entering a
