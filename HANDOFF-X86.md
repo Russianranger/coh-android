@@ -636,6 +636,23 @@ sheet's steps were tried (second save, B on an open chat line) is not known. The
 implemented features still lack a Thor test, and for shorter CI and less release paperwork; no development
 until answered.
 
+**Owner, 2026-12-08 23:34 CST, 14.0.3 on the Thor (exports 20261209-052118 setup, -052137, -052846; screenshot of
+the character list with "This launch is playing Prima ..." over Ralakar).** "Still no development, just analysis
+for now with some things to keep in mind for the next step. For powers, there is A LOT that get unlocked with
+veteran rewards. There should be a way to change the powers to drag and drop based on power set. Also for
+veteran rewards, these should be offered from a specific vendor in game. The homecoming server made a VIP vendor
+that you could purchase them from. We should do the same for the costume powers and such. Powersets at character
+creation should always be unlocked. Also we need the ability to log out to character screen and play a different
+character, I'm still blocked there. Otherwise it's looking better."
+Exports: -052137 (hero 2, 1280x720, 60 FPS median): `binds_files` [`f500ddad`, 0 reloads], [`06c33e1f`, 1 reload]
+(a Save, followed by the game; no `load_binds` in the lifecycle), `look_on` 7 after it; `one_hero_per_launch`
+`other_hero_refused` 1 (the screenshot); ended "Actual CoH client exited" (the game's own Quit, known).
+-052846 (hero 1): `binds_files` [`06c33e1f`, 0] (the saved layout loaded at entry), `look_on` 5; ended the same
+way. Both carry `observation_failures` "Cache inventory: Linked private cache directory refused" (not looked
+into). Asked for next, nothing built: (1) power picking grouped by power set; (2) veteran and costume powers from
+an in-game vendor instead of all at once; (3) creation power sets always unlocked; (4) another hero from the
+character list in the same launch (lift the 0.13.100 refusal).
+
 **Export 20261208-193224 (14.0.2, Prima on Atlas Park, 1280x720).** `client_screen` 1280x720,
 `created` 1280x720, the game's X window 1280x720; 58 to 67 frames a second delivered in the
 world; 192.4 s from Play to the world. Lifecycle, counted from the hero's connection: 62.6 s
