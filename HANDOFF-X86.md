@@ -623,6 +623,68 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 14.0.5 (120): a second hero in another zone, a layout per hero, three rows of powers, tap names
+
+Owner, 2026-12-09 22:58 CST, 14.0.4 on the Thor (exports 20261210-045418 setup, -045439 session): "I tried
+logging into a second character, but it crashed right when the zone loaded. Also - we need a way to setup
+control templates per character. The current setup means it has to be reconfigured every time there is a
+character change. The power set categories work, although I would like powers to be displayed up to 3 rows,
+and that tapping on a power or existing control puts a message showing what the power name or action is".
+
+**The export.** Launch with hero 1 saved in Mercy Island (71), 52-55 FPS. 04:52:29 character list; client
+"ArmPort heroes: another saved hero enters"; stock travel started map 1 (ready 68.1 s); 04:53:44 the client
+connected to it and was loading. Guest failure: "The game started Mercy Island for Prima, who is saved in
+Atlas Park; nothing was moved; export this report". `heroes.switches` empty, `other_hero_entered` 1.
+
+**Cause.** `switch_hero` calls `capture_baseline(switch_to=, entered_map_id=)` before `_stock_arrival`, so
+`active_map_id` is still the zone of the hero that was left; `use_hero_baseline(chosen, switched)` called
+`character_position(activate=False)`, which requires `same_zone(active_map_id, saved zone)`. The zoning
+override dropped `entered_map_id` for a switch. CI's two heroes are both in Atlas Park; the unit test of
+"another zone" replaced `capture_baseline`. I had listed this case as not shown.
+
+**Fix (guest).** `character_position(..., entered_map_id=None)`: the comparison uses the entered zone when
+given; `use_hero_baseline` passes it for a switch (both classes). Test
+`test_the_saved_zone_of_the_hero_that_entered_is_compared_with_the_zone_it_entered` runs the real check with
+active 71, saved 1, entered 1 (accepted), without it and with entered 71 (refused).
+
+**App.**
+- `CpHeroSchemes` (new, no Android classes): `consoleport.json` is the default layout;
+  `consoleport-hero-ID.json` a hero's own (ID: the game's database id from the state file's `game` line);
+  `consoleport-heroes.txt` keeps names for labels only. `load(hero)`: own, else default, else built-in; a
+  refused file stays and the default is used.
+- `CpController`: `schemeHero`/`schemeOwn`; `refresh` calls `useHero(heroId)` when the game names another
+  hero than the one whose layout is in use and no editor is open; `applyScheme` configures the input,
+  rewrites the bind file and sets the next launch's entry look (the game follows the file by patch 0146;
+  `CpFollow` holds the commands until it does). `saveScheme(next, alsoDefault)` saves for
+  `saveHero()` (the hero in the world, else the default). `Host.heroName()` from
+  `ClientRuntime.currentHeroName()` (set where `characterName` is).
+- `CpHudEditor`: Save with a hero asks "For NAME only" / "For NAME, and as the default…"; "Copy from…".
+- `CpHudState.powerPages(perRow, rowsPerPage)`, `powerPageOf`; `CpHudView.PALETTE_ROWS` 3, rows 70 units
+  apart from y 176, each under its set's name, page count under the right arrow.
+- `CpHudView`: `editInfo` drawn in a plate in place of the hint line; a tap on a power: "NAME · SET · drag
+  it onto a block"; a tap on a block: `describe` (alone, LT, RT, LT + RT, the set shown in brackets) and
+  `chosenButton`; a tap on the chosen block calls `blockTapped` (the menu). This changes 14.0.4, where the
+  first tap opened the menu.
+- `build_thor_apk.ADDED_JAVA_SOURCES` lists `CpHeroSchemes.java`.
+
+| Run | What | Result |
+| --- | --- | --- |
+| 48478278267 | build at `6f337222c` | success |
+| 48490510480 | switch probe, trusted servers | success, first try. `HERO_SWITCH_V1`: THORHERO to HEROTWO and back, left rows verified twice (`LoginCount` 4 and 2), `other_hero_entered` 2, refused 0, final `LoginCount` 5 |
+| 48497268281 | mission on the spare, `controller` | success, first try. Bind file `52b1bea4` to `d78d26c9` followed, answers 6, chat 1 / 0; `SCREEN_LAUNCH_V1` 1280x720 box [160,0,1119,719]; mission 915 finished, arrival 8.531 s after its server left; `RELOG_PROBE_V1` logins 2, `LoginCount` 1 to 3 |
+| 48502720397 | trusted (APK source) | success, first try; zone 369.2 s / 20.3 s |
+| 48508479768 | APK, published (full release, latest) | 94,106,200 bytes, sha256 `3f76b4b89ea1372e447e1cf1e041336ee78184fa66457b9819437b4c92758e0d`, signer unchanged, downloaded and hashed; 54 guest files equal the commit; 14 of 106 entries differ from 14.0.4; the dex has `CpHeroSchemes`, `consoleport-hero-`, "Copy from", "drag it onto a block"; `character_zoning.py` in it has the entered-zone comparison |
+
+Not shown: anything on a device; a switch between two zones as a played session (CI has none; a CI probe
+that moves one hero to another zone before the switch would close this); `CpController.useHero` and
+`saveScheme` running (source assertions; `CpHeroSchemes`, the pages, the tap words and the arranger's Save
+and Copy run on a desktop JDK); the game following the bind file at a switch (the mechanism of Save,
+confirmed on the Thor in 14.0.3). Known limits: a layout is kept by database id (a new hero in a deleted
+hero's slot id would use its file); the entry look is per launch (from the layout used last); a name saved
+within seconds of a switch can be the previous hero's (labels only).
+Open: the vendor for veteran rewards and costume powers; the CI shortcuts are not chosen; as in
+"14.0.4 (119)" otherwise. Sheet: `THOR-TEST-14.0.5.md`.
+
 ## 14.0.4 (119): another saved hero from the character list in the same launch; creation power sets always open; the arranger's powers by set
 
 **Owner, 2026-12-08 23:39 CST.** "Vendor price free, Atlas Park and Mercy Island for location. Start with 1 and 2
