@@ -75,22 +75,43 @@ final class CpHudView extends View {
 
     // ---- arrange mode (CpHudEditor) --------------------------------------------------------------
     interface EditListener {
-        /** A tap on a block: the editor shows its menu. */
+        /** A second tap on the block that is chosen: the editor shows its menu. */
         void blockTapped(String button,int set);
         /** The draft changed by a drag (an exchange, a power dropped, the HUD moved). */
         void draftChanged();
     }
     /** A block or a power in the row, where it was last drawn (view pixels). */
     private static final class Spot {
-        final String button,power,key;final float cx,cy,r;
-        Spot(String button,String power,String key,float cx,float cy,float r){this.button=button;this.power=power;this.key=key;this.cx=cx;this.cy=cy;this.r=r;}
+        final String button,power,key,set;final float cx,cy,r;
+        Spot(String button,String power,String key,String set,float cx,float cy,float r){this.button=button;this.power=power;this.key=key;this.set=set;this.cx=cx;this.cy=cy;this.r=r;}
     }
     private CpScheme.Draft draft;
     private CpScheme editScheme;
     private EditListener editListener;
     private int editSet,palettePage,palettePages=1,palettePerRow=1;
-    /** 14.0.4: the arranger shows the first row of this power set (the game's name for it). */
-    public void showPowerSet(String set){palettePage=state.powerRowOf(set,palettePerRow);invalidate();}
+    /** 14.0.5: the arranger shows up to this many rows of the hero's powers at a time. */
+    static final int PALETTE_ROWS=3;
+    /** 14.0.4: the arranger shows the page with the first row of this power set (the game's name for it). */
+    public void showPowerSet(String set){palettePage=state.powerPageOf(set,palettePerRow,PALETTE_ROWS);invalidate();}
+    /**
+     * 14.0.5 (owner, 2026-12-09: "tapping on a power or existing control puts a message showing what the
+     * power name or action is"): what was tapped last, in words, shown in place of the hint line; the block
+     * that is chosen (a second tap on it opens its menu).
+     */
+    private String editInfo;
+    private String chosenButton;
+    String editInfo(){return editInfo;}
+    String chosenButton(){return chosenButton;}
+    /** A block in words: what it does with no trigger and with each trigger set. */
+    static String describe(CpScheme scheme,String button,int shown){
+        StringBuilder out=new StringBuilder(CpInput.buttonLabel(button)).append(" · ");
+        for(int set=0;set<CpScheme.SETS.size();set++){
+            CpAction action=CpAction.find(scheme.action(button,set));
+            if(set>0)out.append("   ");
+            out.append(set==shown?"[":"").append(set==0?"alone":CpScheme.setLabel(set)).append(": ").append(action==null?"nothing":action.label).append(set==shown?"]":"");
+        }
+        return out.toString();
+    }
     private final List<Spot> blocks=new ArrayList<>(),palette=new ArrayList<>();
     private Spot dragFrom,dragOver;
     private float downX,downY,dragX,dragY,moveFromX,moveFromY;
@@ -99,11 +120,11 @@ final class CpHudView extends View {
 
     boolean editing(){return draft!=null;}
     void beginEdit(CpScheme.Draft next,EditListener listener){
-        draft=next;editListener=listener;editSet=0;palettePage=0;dragFrom=null;dragOver=null;dragging=false;movingHud=false;
+        draft=next;editListener=listener;editSet=0;palettePage=0;editInfo=null;chosenButton=null;dragFrom=null;dragOver=null;dragging=false;movingHud=false;
         setClickable(true);rebuildEdit();
     }
-    void endEdit(){draft=null;editScheme=null;editListener=null;blocks.clear();palette.clear();setClickable(false);invalidate();}
-    void setEditSet(int set){editSet=Math.max(0,Math.min(3,set));invalidate();}
+    void endEdit(){draft=null;editScheme=null;editListener=null;editInfo=null;chosenButton=null;blocks.clear();palette.clear();setClickable(false);invalidate();}
+    void setEditSet(int set){editSet=Math.max(0,Math.min(3,set));if(chosenButton!=null&&editScheme!=null)editInfo=describe(editScheme,chosenButton,editSet);invalidate();}
     int editSet(){return editSet;}
     /** After the editor changed the draft (a menu choice, size, opacity, colours). */
     void rebuildEdit(){
@@ -147,11 +168,21 @@ final class CpHudView extends View {
                         if(dragFrom.power!=null)draft.buttons.get(target.button).set(editSet,"power:"+dragFrom.power);
                         else if(!target.button.equals(dragFrom.button))draft.swap(dragFrom.button,editSet,target.button,editSet);
                         rebuildEdit();if(editListener!=null)editListener.draftChanged();
+                        // What the block does now, in words.
+                        chosenButton=target.button;if(editScheme!=null)editInfo=describe(editScheme,target.button,editSet);
                     }
                 }else if(movingHud){if(editListener!=null)editListener.draftChanged();}
                 else if(pageR>0&&Math.hypot(x-pageLeftX,y-pageY)<=pageR*1.4f){palettePage=Math.max(0,palettePage-1);}
                 else if(pageR>0&&Math.hypot(x-pageRightX,y-pageY)<=pageR*1.4f){palettePage=Math.min(palettePages-1,palettePage+1);}
-                else if(dragFrom!=null&&dragFrom.button!=null&&editListener!=null)editListener.blockTapped(dragFrom.button,editSet);
+                else if(dragFrom!=null&&dragFrom.power!=null){
+                    // A tap on one of the hero's powers names it.
+                    chosenButton=null;
+                    editInfo=dragFrom.power+(dragFrom.set==null||dragFrom.set.isEmpty()?"":" · "+dragFrom.set)+" · drag it onto a block";
+                }else if(dragFrom!=null&&dragFrom.button!=null){
+                    // The first tap on a block says what it does; a tap on the block that is chosen opens its menu.
+                    if(dragFrom.button.equals(chosenButton)&&editListener!=null)editListener.blockTapped(dragFrom.button,editSet);
+                    else{chosenButton=dragFrom.button;if(editScheme!=null)editInfo=describe(editScheme,dragFrom.button,editSet);}
+                }else{chosenButton=null;editInfo=null;}
                 dragFrom=null;dragOver=null;dragging=false;movingHud=false;invalidate();return true;
             case MotionEvent.ACTION_CANCEL:
                 if(movingHud){draft.place(moveFromX,moveFromY);rebuildEdit();}
@@ -251,57 +282,76 @@ final class CpHudView extends View {
         fill.setShader(null);fill.setStyle(Paint.Style.FILL);fill.setColor(0x73000000);canvas.drawRect(0,0,getWidth(),getHeight(),fill);
         float unit=Math.min(getWidth()/1280f,getHeight()/720f);
         text.setTextAlign(Paint.Align.CENTER);text.setColor(0xffe9edf3);text.setTextSize(15*unit);text.setShadowLayer(2*unit,0,unit,0xff000000);
-        canvas.drawText("Tap a block for its menu · drag a block onto another to exchange them · drag anywhere else to move the HUD",getWidth()/2f,112*unit,text);
+        if(editInfo==null)canvas.drawText("Tap a power or a block for its name · tap the block again for its menu · drag a block onto another to exchange them · drag anywhere else to move the HUD",getWidth()/2f,112*unit,text);
         // The hero's powers, as the game lists them (none without a hero in the world).
         palette.clear();pageR=0;
         List<String[]> powers=state.powers();
         if(!powers.isEmpty()){
-            float r=24*unit,step=58*unit,left=84*unit,usable=getWidth()-2*left;
+            float r=24*unit,step=58*unit,left=84*unit,usable=getWidth()-2*left,rowStep=70*unit;
             int perPage=Math.max(1,(int)(usable/step));
-            // 14.0.4: one power set at a time (a long set over several rows); the arrows go through them,
-            // and the arranger's "Power set" button jumps to one (showPowerSet).
+            // 14.0.4: a row holds powers of one power set. 14.0.5: up to PALETTE_ROWS rows at a time, each
+            // under its set's name; the arrows go through the pages, and the arranger's "Power set" button
+            // jumps to the page of a set (showPowerSet).
             palettePerRow=perPage;
-            List<List<String[]>> rows=state.powerRows(perPage);
-            palettePages=Math.max(1,rows.size());
+            List<List<List<String[]>>> pages=state.powerPages(perPage,PALETTE_ROWS);
+            palettePages=Math.max(1,pages.size());
             if(palettePage>=palettePages)palettePage=palettePages-1;
-            List<String[]> row=rows.get(palettePage);
-            String setName=row.get(0)[2];
-            float y=176*unit,start=getWidth()/2f-(row.size()-1)*step/2f;
-            canvas.drawText((setName.isEmpty()?"This hero's powers":setName)+": drag a power onto a block"+(palettePages>1?" ("+(palettePage+1)+" of "+palettePages+")":""),getWidth()/2f,138*unit,text);
-            for(int n=0;n<row.size();n++){
-                String[] power=row.get(n);float cx=start+n*step;
-                Bitmap own=pictures.get(power[1]);
-                if(own!=null)drawPicture(canvas,own,cx,y,r,255);
-                else{fill.setColor(CpAction.POWER);canvas.drawCircle(cx,y,r,fill);
-                    text.setTextSize(r*.8f);canvas.drawText(power[0].substring(0,1).toUpperCase(Locale.ROOT),cx,y+r*.28f,text);text.setTextSize(15*unit);}
-                stroke.setPathEffect(null);stroke.setStrokeWidth(2*unit);stroke.setColor(0x99ffffff);canvas.drawCircle(cx,y,r,stroke);
-                palette.add(new Spot(null,power[0],power[1],cx,y,r));
+            List<List<String[]>> shown=pages.get(palettePage);
+            float first=176*unit;
+            for(int line=0;line<shown.size();line++){
+                List<String[]> row=shown.get(line);
+                String setName=row.get(0)[2];
+                float y=first+line*rowStep,start=getWidth()/2f-(row.size()-1)*step/2f;
+                text.setTextSize(13*unit);text.setColor(0xffc9d1dc);
+                canvas.drawText(setName.isEmpty()?"This hero's powers":setName,getWidth()/2f,y-32*unit,text);
+                text.setTextSize(15*unit);text.setColor(0xffe9edf3);
+                for(int n=0;n<row.size();n++){
+                    String[] power=row.get(n);float cx=start+n*step;
+                    Bitmap own=pictures.get(power[1]);
+                    if(own!=null)drawPicture(canvas,own,cx,y,r,255);
+                    else{fill.setColor(CpAction.POWER);canvas.drawCircle(cx,y,r,fill);
+                        text.setTextSize(r*.8f);canvas.drawText(power[0].substring(0,1).toUpperCase(Locale.ROOT),cx,y+r*.28f,text);text.setTextSize(15*unit);}
+                    stroke.setPathEffect(null);stroke.setStrokeWidth(2*unit);stroke.setColor(0x99ffffff);canvas.drawCircle(cx,y,r,stroke);
+                    palette.add(new Spot(null,power[0],power[1],setName,cx,y,r));
+                }
             }
             if(palettePages>1){
-                pageR=18*unit;pageLeftX=40*unit;pageRightX=getWidth()-40*unit;pageY=y;
+                pageR=18*unit;pageLeftX=40*unit;pageRightX=getWidth()-40*unit;pageY=first+(shown.size()-1)*rowStep/2f;
                 for(int arrow=0;arrow<2;arrow++){
                     float cx=arrow==0?pageLeftX:pageRightX;
                     fill.setColor(0xd90a0d14);canvas.drawCircle(cx,pageY,pageR,fill);stroke.setColor(0xff8b95a5);canvas.drawCircle(cx,pageY,pageR,stroke);
                     text.setTextSize(22*unit);canvas.drawText(arrow==0?"<":">",cx,pageY+7*unit,text);text.setTextSize(15*unit);
                 }
+                text.setTextSize(12*unit);canvas.drawText((palettePage+1)+" of "+palettePages,pageRightX,pageY+pageR+16*unit,text);text.setTextSize(15*unit);
             }
         }else canvas.drawText("With a hero in the world, that hero's powers are listed here to drag onto a block",getWidth()/2f,138*unit,text);
+        if(editInfo!=null){
+            // What was tapped, in a plate where the hint line is.
+            text.setTextSize(16*unit);
+            float w=Math.min(getWidth()-24*unit,text.measureText(editInfo)+32*unit);
+            rect.set(getWidth()/2f-w/2,92*unit,getWidth()/2f+w/2,124*unit);
+            text.clearShadowLayer();
+            fill.setShader(null);fill.setStyle(Paint.Style.FILL);fill.setColor(0xf008090f);canvas.drawRoundRect(rect,14*unit,14*unit,fill);
+            stroke.setPathEffect(null);stroke.setStrokeWidth(1.5f*unit);stroke.setColor(0xffe0b85a);canvas.drawRoundRect(rect,14*unit,14*unit,stroke);
+            text.setColor(0xffffffff);canvas.drawText(editInfo,getWidth()/2f,114*unit,text);
+            text.setTextSize(15*unit);text.setColor(0xffe9edf3);
+        }
         text.clearShadowLayer();
         panel(canvas);
         blocks.clear();
         for(Object[] c:CLUSTERS){
             String b=(String)c[0];float cx=X((Integer)c[1]),cy=Y((Integer)c[2]);
-            boolean over=dragOver!=null&&b.equals(dragOver.button),from=dragging&&dragFrom!=null&&b.equals(dragFrom.button);
+            boolean over=dragOver!=null&&b.equals(dragOver.button)||!dragging&&b.equals(chosenButton),from=dragging&&dragFrom!=null&&b.equals(dragFrom.button);
             slot(canvas,scheme.action(b,editSet),cx,cy,30,over?0xffffffff:editSet>0?SET_COLORS[editSet]:mix(theme,0xffffffff,.55f),over?5:3,from?.35f:1f,over,30);
             glyph(canvas,b,cx,Y((Integer)c[2]+((Character)c[3]=='U'?28:-32)),24);
-            blocks.add(new Spot(b,null,null,cx,cy,30*s));
+            blocks.add(new Spot(b,null,null,null,cx,cy,30*s));
         }
         for(String[] small:SMALL){
             String b=small[0];float cx=X(Integer.parseInt(small[1])),cy=Y(684);
-            boolean over=dragOver!=null&&b.equals(dragOver.button),from=dragging&&dragFrom!=null&&b.equals(dragFrom.button);
+            boolean over=dragOver!=null&&b.equals(dragOver.button)||!dragging&&b.equals(chosenButton),from=dragging&&dragFrom!=null&&b.equals(dragFrom.button);
             slot(canvas,scheme.action(b,editSet),cx,cy,15,over?0xffffffff:SET_COLORS[editSet],over?4:2,from?.35f:.95f,over,16);
             glyph(canvas,b,cx,Y(707),14);
-            blocks.add(new Spot(b,null,null,cx,cy,22*s));
+            blocks.add(new Spot(b,null,null,null,cx,cy,22*s));
         }
         trigger(canvas,"L2","LT",498,editSet==1||editSet==3);trigger(canvas,"R2","RT",782,editSet==2||editSet==3);
         banner(canvas,"Arranging: "+(editSet==0?"no trigger held":"hold "+CpScheme.setLabel(editSet)),editSet==0?mix(theme,0xffffffff,.55f):SET_COLORS[editSet]);

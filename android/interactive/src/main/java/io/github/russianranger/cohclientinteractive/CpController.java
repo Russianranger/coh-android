@@ -40,6 +40,9 @@ import java.util.concurrent.*;
  *    a game nothing is typed, at entry or after Save: the commands wait (CpInput.setBindsReady) until the
  *    game names this scheme's file, and they rest while its chat line is open (setChatOpen). /bind_load
  *    is typed only for a game that does not say, or one that has not followed after CpFollow.GIVE_UP_MS.
+ *  - 14.0.5: a layout for each hero (CpHeroSchemes). When the game names another hero than the one whose
+ *    layout is in use, that hero's own layout is taken (else the default one), the bind file is written
+ *    again and the game follows it as after a Save. Save with a hero in the world saves for that hero.
  */
 final class CpController {
     interface Host {
@@ -56,6 +59,8 @@ final class CpController {
         void lookAim(float x,float y,int beat);
         /** 14.0.1: what the game does at a hero's entry in the next launch: 0 loads the binds, a speed also starts the mouse look. */
         void entryLook(int speed);
+        /** 14.0.5: what the app calls the hero that is playing, or null (for the list of layouts only). */
+        String heroName();
     }
     /** STALE_MS: the client writes its state at least every five seconds; an older file is one a client left behind. */
     static final long LOAD_RETRY_MS=5000,POLL_MS=150,STALE_MS=15000;
@@ -68,7 +73,11 @@ final class CpController {
     /** The session whose shared folder holds this scheme's bind file; the session/hero whose "binds" line was read. */
     private String bindsWrittenFor="",bindsSeenFor="";
     private final ControllerManager controller;
-    private final File schemeFile,socketDir;
+    private final File socketDir;
+    private final CpHeroSchemes schemes;
+    /** 14.0.5: the hero whose layout is in use (0: the default layout, for no hero in particular), and whether it is that hero's own. */
+    private int schemeHero;
+    private boolean schemeOwn;
     private final Host host;
     private final CpInput input;
     private final CpHudView hud;
@@ -98,7 +107,7 @@ final class CpController {
 
     CpController(Activity activity,FrameLayout root,int hudIndex,ControllerManager controller,ControllerInput.Sink sink,File filesDir,Host host){
         this.activity=activity;this.root=root;this.controller=controller;this.host=host;
-        schemeFile=new File(filesDir,CpScheme.FILE_NAME);socketDir=new File(filesDir,"s");
+        schemes=new CpHeroSchemes(filesDir);socketDir=new File(filesDir,"s");
         input=new CpInput(sink,this::changed,SystemClock::uptimeMillis);
         input.setLook(new CpInput.Look(){
             @Override public void parked(boolean parked){host.lookParked(parked);}
@@ -106,9 +115,8 @@ final class CpController {
         });
         hud=new CpHudView(activity);hud.bind(input);hud.setVisibility(View.GONE);
         root.addView(hud,hudIndex,new FrameLayout.LayoutParams(-1,-1));
-        CpScheme scheme=CpScheme.defaults();
-        try{CpScheme saved=CpScheme.load(schemeFile);if(saved!=null)scheme=saved;}
-        catch(IOException|RuntimeException failure){loadError="Saved ConsolePort bindings could not be loaded: "+failure.getMessage();}
+        CpHeroSchemes.Loaded loaded=schemes.load(0);
+        CpScheme scheme=loaded.scheme;loadError=loaded.problem;
         input.configure(scheme);
         host.entryLook(scheme.look?scheme.lookSpeed:0);
     }
@@ -131,13 +139,45 @@ final class CpController {
     }
     /** A finger came down on the game while the pointer was parked for mouse look. */
     void touched(){if(enabled)input.touched();}
-    /** Save from either editor: the file, the scheme in use, the bind file, and the next launch's entry look. */
-    private void saveScheme(CpScheme next)throws IOException{
-        next.save(schemeFile);input.configure(next);loadError="";
+    /** The hero a Save is for: the one the game says is in the world (0: none, the default layout is saved). */
+    private int saveHero(){return game.gameKnown&&game.inGame&&game.heroId>0?game.heroId:0;}
+    private String heroLabel(int hero){
+        String name=hero>0&&hero==heroId?host.heroName():null;
+        if(name==null||name.isEmpty())name=schemes.name(hero);
+        return name==null||name.isEmpty()?"this hero":name;
+    }
+    private void saveScheme(CpScheme next)throws IOException{saveScheme(next,false);}
+    /**
+     * Save from either editor: the file, the scheme in use, the bind file, and the next launch's entry look.
+     * 14.0.5: with a hero in the world the layout is saved for that hero (alsoDefault: and as the default
+     * layout, which heroes without their own use); without one, as the default layout.
+     */
+    private void saveScheme(CpScheme next,boolean alsoDefault)throws IOException{
+        int hero=saveHero();
+        schemes.save(hero,hero>0?host.heroName():null,next);
+        if(hero>0&&alsoDefault)schemes.save(0,null,next);
+        // The default saved while no hero is in the world: a hero with its own layout gets that again at entry.
+        schemeHero=hero;schemeOwn=hero>0;
+        applyScheme(next);loadError="";
+        Toast.makeText(activity,hero>0?"Controller layout saved for "+heroLabel(hero)+(alsoDefault?" and as the default layout.":"."):"Controller layout saved as the default layout.",Toast.LENGTH_SHORT).show();
+    }
+    /** The scheme in use, its bind file (the game follows it by itself, client patch 0146), and the next launch's entry look. */
+    private void applyScheme(CpScheme next){
+        input.configure(next);
         bindsDirty=true;nextLoadAttempt=0;bindsWrittenFor="";
         if(writeBinds())bindsWrittenFor=seenSession;
         host.entryLook(next.look?next.lookSpeed:0);
     }
+    /** 14.0.5: the game named this hero: its own layout if it has one, else the default layout. */
+    private void useHero(int hero){
+        CpHeroSchemes.Loaded loaded=schemes.load(hero);
+        schemeHero=hero;schemeOwn=loaded.own;
+        if(!loaded.problem.isEmpty())loadError=loaded.problem;
+        if(!loaded.scheme.toJson().equals(input.scheme().toJson()))applyScheme(loaded.scheme);
+    }
+    /** For a report or a test: the hero whose layout is in use and whether it is its own. */
+    int schemeHero(){return schemeHero;}
+    boolean schemeOwn(){return schemeOwn;}
     /** 14.0.1: arrange the HUD on the game (CpHudEditor). The buttons rest while it is open, like the dialog. */
     void showEditor(){
         if(dialogOpen||editor!=null)return;
@@ -145,7 +185,12 @@ final class CpController {
         dialogOpen=true;host.dialogOpened();
         try{
             editor=new CpHudEditor(activity,root,hud,new CpHudEditor.Host(){
-                @Override public void save(CpScheme next)throws IOException{saveScheme(next);}
+                @Override public void save(CpScheme next,boolean alsoDefault)throws IOException{saveScheme(next,alsoDefault);}
+                @Override public int hero(){return saveHero();}
+                @Override public String heroName(){return heroLabel(saveHero());}
+                @Override public boolean ownLayout(){int hero=saveHero();return hero>0&&schemes.hasOwn(hero);}
+                @Override public java.util.List<CpHeroSchemes.Entry> copies(){return schemes.others(saveHero());}
+                @Override public CpScheme copy(int hero){return schemes.load(hero).scheme;}
                 @Override public void closed(){editor=null;dialogOpen=false;hud.setAlpha(input.scheme().opacity);host.dialogClosed();}
                 @Override public CpHudState state(){return game;}
             });
@@ -178,6 +223,8 @@ final class CpController {
             seenSession=session;game=CpHudState.EMPTY;shownBytes=null;heroId=0;bindsSeenFor="";follow.reset();
             hud.clearPictures();picturesLoading.clear();pictureFailures.clear();input.lookReset();
         }
+        // 14.0.5: another hero than the one whose layout is in use: that hero's layout (not under an open editor).
+        if(enabled&&!dialogOpen&&heroId>0&&heroId!=schemeHero)useHero(heroId);
         // 14.0.1: the bind file is there before a hero is: the game loads it at the hero's entry (client patch 0144).
         if(enabled&&!session.isEmpty()&&!session.equals(bindsWrittenFor)&&writeBinds())bindsWrittenFor=session;
         boolean arranging=editor!=null;

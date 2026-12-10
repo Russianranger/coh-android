@@ -184,6 +184,20 @@ public final class CpHudState {
         }
         return rows;
     }
+    /**
+     * 14.0.5 (owner, 2026-12-09: "I would like powers to be displayed up to 3 rows"): the rows of
+     * powerRows(perRow), rowsPerPage at a time. A row still holds one set only, so a page shows up to that
+     * many sets, or one long set over several rows.
+     */
+    public List<List<List<String[]>>> powerPages(int perRow,int rowsPerPage){
+        List<List<String[]>> rows=powerRows(perRow);
+        List<List<List<String[]>>> pages=new ArrayList<>();
+        int size=Math.max(1,rowsPerPage);
+        for(int from=0;from<rows.size();from+=size)pages.add(new ArrayList<>(rows.subList(from,Math.min(rows.size(),from+size))));
+        return pages;
+    }
+    /** The page of powerPages that holds the first row of a set, 0 for an unknown set. */
+    public int powerPageOf(String set,int perRow,int rowsPerPage){return powerRowOf(set,perRow)/Math.max(1,rowsPerPage);}
     /** The first row of a set in powerRows(perRow), 0 for an unknown set. */
     public int powerRowOf(String set,int perRow){
         List<List<String[]>> rows=powerRows(perRow);

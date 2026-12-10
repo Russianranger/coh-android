@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[3]
 JAVA = ROOT / 'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive'
 MOCKUP = ROOT / 'integrations/consoleport/reference/consoleport_hud_mockup.dc.html'
 PACKAGE = 'io.github.russianranger.cohclientinteractive'
-CP_SOURCES = ('CpAction', 'CpBindFile', 'CpBindingsDialog', 'CpController', 'CpFollow', 'CpHudEditor', 'CpHudState', 'CpHudView', 'CpIcons',
+CP_SOURCES = ('CpAction', 'CpBindFile', 'CpBindingsDialog', 'CpController', 'CpFollow', 'CpHeroSchemes', 'CpHudEditor', 'CpHudState', 'CpHudView', 'CpIcons',
               'CpIconStore', 'CpInput', 'CpLook', 'CpScheme', 'CpSvgPath')
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(ROOT / 'tools/android/interactive'))
@@ -883,6 +883,75 @@ public final class CpDesktopTest {
         System.out.println("powersets ok");
     }
 
+    /** 14.0.5: a layout for each hero, and the arranger's pages of up to three rows of powers. */
+    static void heroLayouts()throws IOException{
+        File dir=java.nio.file.Files.createTempDirectory("cp-heroes").toFile();
+        CpHeroSchemes store=new CpHeroSchemes(dir);
+        // Nothing saved: the built-in layout for everyone, nobody's own.
+        CpHeroSchemes.Loaded none=store.load(3);
+        need(!none.own&&none.problem.isEmpty()&&none.scheme.toJson().equals(CpScheme.defaults().toJson())&&store.others(3).size()==1&&store.others(0).isEmpty(),"nothing saved");
+        // The layout saved before 14.0.5 is the default one: every hero starts from it.
+        CpScheme.Draft d=new CpScheme.Draft(CpScheme.defaults());d.buttons.get("A").set(0,"autorun");CpScheme common=d.build();
+        store.save(0,null,common);
+        need(new File(dir,"consoleport.json").isFile()&&!store.hasOwn(3)&&store.load(3).scheme.toJson().equals(common.toJson())&&!store.load(3).own,"the default layout");
+        // A layout saved with hero 3 in the world is that hero's; hero 4 and the default are as they were.
+        d.buttons.get("A").set(0,"follow");CpScheme third=d.build();
+        store.save(3,"Prima",third);
+        need(new File(dir,"consoleport-hero-3.json").isFile()&&store.hasOwn(3)&&store.load(3).own&&store.load(3).scheme.toJson().equals(third.toJson()),"hero 3's own");
+        need(store.load(4).scheme.toJson().equals(common.toJson())&&!store.load(4).own&&store.load(0).scheme.toJson().equals(common.toJson()),"the others keep the default");
+        d.buttons.get("A").set(0,"jump");d.opacity=.6f;store.save(4,"Ralakar",d.build());
+        need(store.load(3).scheme.toJson().equals(third.toJson())&&Math.abs(store.load(4).scheme.opacity-.6f)<1e-4,"each hero its own");
+        // What can be copied: the default, then the other heroes by id, with the names the app knew.
+        List<CpHeroSchemes.Entry> from3=store.others(3),from0=store.others(0);
+        need(from3.size()==2&&from3.get(0).hero==0&&from3.get(0).label.equals("The default layout")&&from3.get(1).hero==4&&from3.get(1).label.equals("Ralakar"),"copies for hero 3");
+        need(from0.size()==2&&from0.get(0).hero==3&&from0.get(0).label.equals("Prima")&&from0.get(1).hero==4,"copies for the default");
+        need("Prima".equals(store.name(3))&&store.name(9)==null,"names");
+        store.save(9,null,third);need(store.others(3).get(2).label.equals("Hero 9"),"a hero without a known name");
+        store.remember(3,"Prima Two");need("Prima Two".equals(new CpHeroSchemes(dir).name(3))&&"Ralakar".equals(store.name(4)),"a name is replaced, the others stay");
+        // Files that are not a hero's layout are not listed.
+        new File(dir,"consoleport-hero-x.json").createNewFile();new File(dir,"consoleport-hero-05.json").createNewFile();new File(dir,"consoleport-hero-0.json").createNewFile();
+        need(store.others(3).size()==3,"only whole ids: "+store.others(3).size());
+        // A file that cannot be read: the default is used, the reason is told, the file stays.
+        try(FileOutputStream out=new FileOutputStream(new File(dir,"consoleport-hero-4.json"))){out.write("{".getBytes(StandardCharsets.UTF_8));}
+        CpHeroSchemes.Loaded broken=store.load(4);
+        need(!broken.own&&broken.problem.startsWith("This hero's saved controller layout could not be loaded")&&broken.scheme.toJson().equals(common.toJson())&&new File(dir,"consoleport-hero-4.json").isFile(),"a refused file");
+        // The hero uses the default again.
+        store.forget(3);need(!store.hasOwn(3)&&store.load(3).scheme.toJson().equals(common.toJson()),"forgotten");
+
+        // Pages of up to three rows; a row is one set.
+        StringBuilder text=new StringBuilder("COHHUD 1\nseq 4\ngame 1 12\nui 0\n");
+        String[] sets={"Archery","Devices","Fitness","Flight","Inherent"};int[] counts={9,3,2,1,4};
+        for(int s=0;s<sets.length;s++){text.append("pset ").append(sets[s]).append("\n");for(int n=0;n<counts[s];n++)text.append("power p").append(s).append("_").append(n).append(" ").append(sets[s]).append(" ").append(n).append("\n");}
+        CpHudState state=CpHudState.parse(text.append("end\n").toString().getBytes(StandardCharsets.UTF_8));
+        List<List<List<String[]>>> pages=state.powerPages(4,3);
+        // Rows of 4: Archery 4+4+1, Devices 3, Fitness 2, Flight 1, Inherent 4 = seven rows, three pages.
+        need(state.powerRows(4).size()==7&&pages.size()==3&&pages.get(0).size()==3&&pages.get(1).size()==3&&pages.get(2).size()==1,"pages: "+pages.size());
+        need(pages.get(0).get(2).size()==1&&pages.get(0).get(2).get(0)[2].equals("Archery")&&pages.get(1).get(0).get(0)[2].equals("Devices")&&pages.get(1).get(2).get(0)[2].equals("Flight")
+                &&pages.get(2).get(0).size()==4&&pages.get(2).get(0).get(0)[2].equals("Inherent"),"what each page shows");
+        for(List<List<String[]>> page:pages)for(List<String[]> row:page)for(String[] power:row)need(power[2].equals(row.get(0)[2]),"one set a row");
+        need(state.powerPageOf("Archery",4,3)==0&&state.powerPageOf("Fitness",4,3)==1&&state.powerPageOf("Inherent",4,3)==2&&state.powerPageOf("Nowhere",4,3)==0,"the page of a set");
+        need(CpHudState.EMPTY.powerPages(4,3).isEmpty()&&state.powerPages(4,0).size()==7,"no powers: no pages; never fewer than a row a page");
+        // The view draws them: 20 powers a row on a 1280 wide view, so five rows and two pages; a tap on a power of the third row names it and its set.
+        android.app.Activity activity=new android.app.Activity();
+        CpHudView view=new CpHudView(activity);
+        CpInput in=new CpInput(new Record(),view::invalidate,new Clock());in.configure(CpScheme.defaults());view.bind(in);
+        view.setState(state);
+        view.beginEdit(new CpScheme.Draft(CpScheme.defaults()),new CpHudView.EditListener(){public void blockTapped(String button,int set){} public void draftChanged(){}});
+        view.onDraw(new android.graphics.Canvas());
+        int down=android.view.MotionEvent.ACTION_DOWN,up=android.view.MotionEvent.ACTION_UP;
+        // First page: Archery (9, one row), Devices, Fitness at y 176, 246, 316. Fitness has two powers, 58 apart about the middle.
+        view.onTouchEvent(new android.view.MotionEvent(down,640-29,316));view.onTouchEvent(new android.view.MotionEvent(up,640-29,316));
+        need("Fitness 0 · Fitness · drag it onto a block".equals(view.editInfo()),"third row: "+view.editInfo());
+        view.onTouchEvent(new android.view.MotionEvent(down,640-29,246));view.onTouchEvent(new android.view.MotionEvent(up,640-29,246));
+        need("Devices 0 · Devices · drag it onto a block".equals(view.editInfo())||"Devices 1 · Devices · drag it onto a block".equals(view.editInfo()),"second row: "+view.editInfo());
+        // The second page by its set: Flight and Inherent.
+        view.showPowerSet("Inherent");view.onDraw(new android.graphics.Canvas());
+        view.onTouchEvent(new android.view.MotionEvent(down,640,176));view.onTouchEvent(new android.view.MotionEvent(up,640,176));
+        need("Flight 0 · Flight · drag it onto a block".equals(view.editInfo()),"the next page: "+view.editInfo());
+        need(CpHudView.PALETTE_ROWS==3,"three rows");
+        System.out.println("herolayouts ok");
+    }
+
     /** 14.0.1: the arrange mode of the HUD (touch), its colours and its place, and the arranger's bar and menus. */
     static void arrange()throws IOException{
         Clock clock=new Clock();Record sink=new Record();
@@ -900,12 +969,27 @@ public final class CpDesktopTest {
         need(view.editing()&&view.isClickable(),"arranging: the view takes touch");
         view.onDraw(new android.graphics.Canvas());          // blocks are where they were drawn (1280x720: design units are pixels)
         int down=android.view.MotionEvent.ACTION_DOWN,move=android.view.MotionEvent.ACTION_MOVE,up=android.view.MotionEvent.ACTION_UP;
-        // A tap on A's block asks for its menu, in the set shown.
+        // 14.0.5: a tap on A's block says what A does (every set, the one shown in brackets); it asks for no menu yet.
+        need(view.editInfo()==null&&view.chosenButton()==null,"nothing tapped yet");
         need(view.onTouchEvent(new android.view.MotionEvent(down,938,640))&&view.onTouchEvent(new android.view.MotionEvent(up,939,641)),"touch taken");
+        need(taps.isEmpty()&&"A".equals(view.chosenButton()),"the first tap chooses: "+taps);
+        need(view.editInfo().equals("A · [alone: Jump]   LT: First tray · slot 1   RT: Second tray · slot 1   LT + RT: Third tray · slot 1"),"what A does: "+view.editInfo());
+        view.onDraw(new android.graphics.Canvas());          // the plate is drawn
+        // A tap on the block that is chosen asks for its menu, in the set shown.
+        view.onTouchEvent(new android.view.MotionEvent(down,938,640));view.onTouchEvent(new android.view.MotionEvent(up,939,641));
         need(taps.equals(Collections.singletonList("A/0"))&&changes[0]==0,"tap: "+taps);
+        // Another set shown: the words follow.
         view.setEditSet(1);view.onDraw(new android.graphics.Canvas());
+        need(view.editInfo().startsWith("A · alone: Jump   [LT: First tray · slot 1]"),"the set shown is marked: "+view.editInfo());
+        view.onTouchEvent(new android.view.MotionEvent(down,560,684));view.onTouchEvent(new android.view.MotionEvent(up,560,684));
+        need(taps.size()==1&&"L3".equals(view.chosenButton())&&view.editInfo().startsWith("L3 · alone: "),"another block is chosen first: "+view.editInfo());
         view.onTouchEvent(new android.view.MotionEvent(down,560,684));view.onTouchEvent(new android.view.MotionEvent(up,560,684));
         need(taps.get(1).equals("L3/1"),"a small block, with LT shown: "+taps);
+        // A tap on one of the hero's powers names it (two powers, 58 apart, at y 176); a tap on nothing clears the words.
+        view.onTouchEvent(new android.view.MotionEvent(down,640-29,176));view.onTouchEvent(new android.view.MotionEvent(up,640-29,176));
+        need("Fly · drag it onto a block".equals(view.editInfo())&&view.chosenButton()==null&&taps.size()==2,"a power's name: "+view.editInfo());
+        view.onTouchEvent(new android.view.MotionEvent(down,300,420));view.onTouchEvent(new android.view.MotionEvent(up,300,420));
+        need(view.editInfo()==null,"a tap beside everything: no words");
         // A drag from A onto Y exchanges the two in the set shown (LT: tray slots 1 and 4).
         view.onTouchEvent(new android.view.MotionEvent(down,938,640));view.onTouchEvent(new android.view.MotionEvent(move,938,600));view.onDraw(new android.graphics.Canvas());
         view.onTouchEvent(new android.view.MotionEvent(move,938,556));view.onTouchEvent(new android.view.MotionEvent(up,938,556));
@@ -919,11 +1003,14 @@ public final class CpDesktopTest {
         view.onTouchEvent(new android.view.MotionEvent(down,640+29,176));view.onTouchEvent(new android.view.MotionEvent(move,760,400));view.onDraw(new android.graphics.Canvas());
         view.onTouchEvent(new android.view.MotionEvent(move,872,600));view.onTouchEvent(new android.view.MotionEvent(up,872,600));
         need("power:Sprint".equals(draft.buttons.get("X").get(1))&&changes[0]==2,"a power dropped on X: "+draft.buttons.get("X"));
+        need("X".equals(view.chosenButton())&&view.editInfo().contains("[LT: Sprint]"),"the block says what it does now: "+view.editInfo());
         // A drag that starts on no block moves the whole HUD by the same part of the view.
         view.onTouchEvent(new android.view.MotionEvent(down,640,360));view.onTouchEvent(new android.view.MotionEvent(move,512,288));view.onTouchEvent(new android.view.MotionEvent(up,512,288));
         need(Math.abs(draft.x+.1f)<1e-4&&Math.abs(draft.y+.1f)<1e-4&&changes[0]==3,"moved: "+draft.x+" "+draft.y);
         // The blocks follow: A is now 128 to the left and 72 up, and a tap there finds it.
         view.onDraw(new android.graphics.Canvas());
+        view.onTouchEvent(new android.view.MotionEvent(down,938-128,640-72));view.onTouchEvent(new android.view.MotionEvent(up,938-128,640-72));
+        need(taps.size()==2&&"A".equals(view.chosenButton()),"the moved block is chosen");
         view.onTouchEvent(new android.view.MotionEvent(down,938-128,640-72));view.onTouchEvent(new android.view.MotionEvent(up,938-128,640-72));
         need(taps.get(2).equals("A/1"),"the moved block: "+taps);
         // A cancelled move goes back.
@@ -938,10 +1025,17 @@ public final class CpDesktopTest {
 
         // The arranger: its bar is added over the game, a tap's menu assigns a tray slot, Save writes the scheme.
         android.widget.FrameLayout root=new android.widget.FrameLayout(activity);
-        final CpScheme[] saved={null};final boolean[] closed={false};
+        final CpScheme[] saved={null};final boolean[] closed={false},savedDefault={false};final int[] hero={0};
+        final File layouts=java.nio.file.Files.createTempDirectory("cp-layouts").toFile();
+        final CpHeroSchemes store=new CpHeroSchemes(layouts);
         final CpHudState game=CpHudState.parse("COHHUD 1\nseq 2\ngame 1 3\nui 0\npower fly_fly Fly\npower bad|name Bad\nend\n".getBytes(StandardCharsets.UTF_8));
         CpHudEditor editor=new CpHudEditor(activity,root,view,new CpHudEditor.Host(){
-            public void save(CpScheme next){saved[0]=next;}
+            public void save(CpScheme next,boolean alsoDefault){saved[0]=next;savedDefault[0]=alsoDefault;}
+            public int hero(){return hero[0];}
+            public String heroName(){return "Prima";}
+            public boolean ownLayout(){return store.hasOwn(hero[0]);}
+            public List<CpHeroSchemes.Entry> copies(){return store.others(hero[0]);}
+            public CpScheme copy(int from){return store.load(from).scheme;}
             public void closed(){closed[0]=true;}
             public CpHudState state(){return game;}
         });
@@ -984,6 +1078,30 @@ public final class CpDesktopTest {
         android.widget.LinearLayout bar2=(android.widget.LinearLayout)((android.view.ViewGroup)root.children.get(0)).children.get(0);
         bar2.children.get(bar2.children.size()-2).performClick();
         need(saved[0]==null&&closed[0]&&root.children.isEmpty(),"Cancel");
+        // 14.0.5: with a hero in the world Save asks whom the layout is for; the default one can be taken as a start.
+        hero[0]=7;saved[0]=null;closed[0]=false;
+        CpScheme.Draft other=new CpScheme.Draft(CpScheme.defaults());other.buttons.get("A").set(0,"autorun");other.opacity=.5f;
+        store.save(0,null,other.build());
+        CpScheme.Draft third=new CpScheme.Draft(CpScheme.defaults());third.buttons.get("A").set(0,"follow");
+        store.save(9,"Ralakar",third.build());
+        editor.open(CpScheme.defaults());
+        android.widget.LinearLayout bar3=(android.widget.LinearLayout)((android.view.ViewGroup)root.children.get(0)).children.get(0);
+        List<String> labels3=new ArrayList<>();for(android.view.View child:bar3.children)labels3.add(((android.widget.TextView)child).getText().toString());
+        need(labels3.contains("Copy from…"),"bar: "+labels3);
+        bar3.children.get(labels3.indexOf("Copy from…")).performClick();
+        need(android.app.AlertDialog.lastItems.length==2&&android.app.AlertDialog.lastItems[0].equals("The default layout")&&android.app.AlertDialog.lastItems[1].equals("Ralakar's layout"),"layouts to copy");
+        android.app.AlertDialog.choose(1);
+        bar3.children.get(bar3.children.size()-1).performClick();
+        need(saved[0]==null&&android.app.AlertDialog.lastItems.length==2&&android.app.AlertDialog.lastItems[0].equals("For Prima only")
+                &&android.app.AlertDialog.lastItems[1].toString().startsWith("For Prima, and as the default"),"Save asks whom it is for");
+        android.app.AlertDialog.choose(0);
+        need(saved[0]!=null&&!savedDefault[0]&&closed[0]&&saved[0].action("A",0).equals("follow"),"the copied layout, saved for the hero only");
+        saved[0]=null;editor.open(CpScheme.defaults());
+        bar3=(android.widget.LinearLayout)((android.view.ViewGroup)root.children.get(0)).children.get(0);
+        bar3.children.get(labels3.indexOf("Copy from…")).performClick();android.app.AlertDialog.choose(0);
+        need(Math.abs(view.getAlpha()-.5f)<1e-4,"the copy shows at once");
+        bar3.children.get(bar3.children.size()-1).performClick();android.app.AlertDialog.choose(1);
+        need(saved[0]!=null&&savedDefault[0]&&saved[0].action("A",0).equals("autorun")&&Math.abs(saved[0].opacity-.5f)<1e-4,"saved for the hero and as the default");
         System.out.println("arrange ok");
     }
 
@@ -1206,6 +1324,7 @@ public final class CpDesktopTest {
         if(only.isEmpty()||only.equals("arrange"))arrange();
         if(only.isEmpty()||only.equals("follow"))follow();
         if(only.isEmpty()||only.equals("powersets"))powerSets();
+        if(only.isEmpty()||only.equals("herolayouts"))heroLayouts();
         if(only.equals("bindhash"))System.out.print(String.format("%08x",CpBindFile.generate(CpScheme.defaults()).hash()));
         if(only.equals("bindtext"))System.out.print(CpBindFile.generate(CpScheme.defaults()).text());
     }
@@ -1267,6 +1386,34 @@ class ConsolePortJava(unittest.TestCase):
     def test_commands_wait_for_the_games_word_on_the_bind_file_and_rest_while_the_chat_line_is_open(self): self.run_case('follow')
 
     def test_the_arrangers_powers_are_grouped_by_power_set(self): self.run_case('powersets')
+
+    def test_each_hero_has_its_own_layout_and_the_arranger_shows_three_rows_of_powers(self): self.run_case('herolayouts')
+
+    def test_the_controller_takes_the_layout_of_the_hero_the_game_names(self):
+        controller = (JAVA / 'CpController.java').read_text()
+        refresh = production_method(controller, 'void refresh(String session,')
+        # Another hero than the one whose layout is in use, and no editor open: that hero's layout, before the bind file is written.
+        take = refresh.index('if(enabled&&!dialogOpen&&heroId>0&&heroId!=schemeHero)useHero(heroId);')
+        self.assertLess(take, refresh.index('writeBinds()'))
+        use = production_method(controller, 'private void useHero(int hero)')
+        self.assertIn('CpHeroSchemes.Loaded loaded=schemes.load(hero);', use)
+        self.assertIn('schemeHero=hero;schemeOwn=loaded.own;', use)
+        self.assertIn('if(!loaded.scheme.toJson().equals(input.scheme().toJson()))applyScheme(loaded.scheme);', use)
+        apply = production_method(controller, 'private void applyScheme(CpScheme next)')
+        for part in ('input.configure(next);', 'bindsDirty=true;nextLoadAttempt=0;bindsWrittenFor="";', 'if(writeBinds())bindsWrittenFor=seenSession;',
+                     'host.entryLook(next.look?next.lookSpeed:0);'):
+            self.assertIn(part, apply)
+        save = production_method(controller, 'private void saveScheme(CpScheme next,boolean alsoDefault)')
+        self.assertIn('int hero=saveHero();', save)
+        self.assertIn('schemes.save(hero,hero>0?host.heroName():null,next);', save)
+        self.assertIn('if(hero>0&&alsoDefault)schemes.save(0,null,next);', save)
+        self.assertIn('schemeHero=hero;schemeOwn=hero>0;', save)
+        self.assertIn('private int saveHero(){return game.gameKnown&&game.inGame&&game.heroId>0?game.heroId:0;}', controller)
+        activity = (JAVA / 'ClientActivity.java').read_text()
+        self.assertIn('@Override public String heroName(){return ClientRuntime.currentHeroName();}', activity)
+        runtime = (JAVA / 'ClientRuntime.java').read_text()
+        self.assertEqual(runtime.count('characterName = heroName = event.optString("name");'), 4)
+        self.assertNotIn('characterName = event.optString("name");', runtime)
 
     def test_the_sum_of_the_bind_file_is_the_one_the_game_makes(self):
         """FNV-1a over the file's bytes, made here a third time; the C side is compiled in test_binds_follow_the_file."""
@@ -1490,7 +1637,7 @@ class ConsolePortWiring(unittest.TestCase):
 # The activity members the two extracted methods use, with ClientActivity's own signatures.
 HOST_ACTIVITY = r'''
 package io.github.russianranger.cohclientinteractive;
-final class ClientRuntime {static void setConsolePortEnabled(Object context,boolean enabled){} static void setConsolePortEntryLook(Object context,int speed){}}
+final class ClientRuntime {static void setConsolePortEnabled(Object context,boolean enabled){} static void setConsolePortEntryLook(Object context,int speed){} static String currentHeroName(){return null;}}
 final class ClientService {
     boolean canSendGameCommand(ClientCommands.Command command){return true;}
     boolean requestGameCommand(ClientCommands.Command command,String name){return true;}

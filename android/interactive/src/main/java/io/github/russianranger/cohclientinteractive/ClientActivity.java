@@ -1059,6 +1059,8 @@ public final class ClientActivity extends Activity {
         @Override public void lookAim(float x,float y,int beat){display.lookAim(x,y,beat);}
         // 14.0.1: the next launch's game loads the binds, and starts the mouse look at this speed, when a hero enters the world.
         @Override public void entryLook(int speed){ClientRuntime.setConsolePortEntryLook(ClientActivity.this,speed);}
+        // 14.0.5: the hero's name for the list of controller layouts (each hero has its own).
+        @Override public String heroName(){return ClientRuntime.currentHeroName();}
     };}
     private void showLayer(int index,String name){
         if(layerBanner==null||controller==null||controller.layerCount()<2)return;

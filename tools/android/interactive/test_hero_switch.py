@@ -150,6 +150,27 @@ class GuestSwitch(unittest.TestCase):
         self.assertEqual(self.events[-1][1]['map_id'], 29)
         self.server.maps[29]['ready'] = False
 
+    def test_the_saved_zone_of_the_hero_that_entered_is_compared_with_the_zone_it_entered(self):
+        # Thor, 14.0.4 (export 20261210-045439): Ralakar played in Mercy Island (71), Prima was chosen from
+        # the list and entered Atlas Park (1); the check compared Prima's saved zone with the zone still
+        # active (71) and ended the session. The real check, not the capture this class replaces.
+        server = object.__new__(zoning.LocalCharacterZoningServer)
+        server.CHARACTER_ID, server.active_map_id = 2, 71
+        row = {'containerid': 2, 'mapid': 1, 'staticmapid': 1, 'posx': 1.0, 'posy': 2.0, 'posz': 3.0}
+        with mock.patch.object(zoning, 'supported', lambda map_id: True):
+            position = server.character_position(allow_unassigned_active_map=True, value=dict(row), activate=False,
+                                                 entered_map_id=1)
+            self.assertEqual((position['staticmapid'], server.active_map_id), (1, 71))   # the arrival moves the zone
+            with self.assertRaisesRegex(Exception, 'The game started .* who is saved in'):
+                server.character_position(allow_unassigned_active_map=True, value=dict(row), activate=False)
+            with self.assertRaisesRegex(Exception, 'The game started .* who is saved in'):
+                server.character_position(allow_unassigned_active_map=True, value=dict(row), activate=False,
+                                          entered_map_id=71)
+        zone, base_class = (ROOT / 'android/guest/character_zoning.py').read_text(), (ROOT / 'android/guest/local_character_server.py').read_text()
+        self.assertIn('return super().use_hero_baseline(identifier, chosen=True, switched=True, entered_map_id=entered_map_id)', zone)
+        self.assertIn('activate=not chosen, entered_map_id=entered_map_id if switched else None)', base_class)
+        self.assertIn('self.use_hero_baseline(switch_to, chosen=True, switched=True, entered_map_id=entered_map_id)', base_class)
+
     def test_rows_not_written_yet_are_asked_for_again_and_never_end_the_session(self):
         self.server.maps[1]['process'].output += ready_line(T0 + 4000, 'HEROTWO')
         for answer in (None, ValueError('not a diagnostic')):
@@ -232,7 +253,8 @@ class Wiring(unittest.TestCase):
         state = (JAVA / 'CpHudState.java').read_text()
         self.assertIn('case "pset":{String[] n=lines[i].split(" ",2);if(n.length==2)named.add(new String[]{"pset","",n[1]});}break;', state)
         view = (JAVA / 'CpHudView.java').read_text()
-        self.assertIn('List<List<String[]>> rows=state.powerRows(perPage);', view)
+        # 14.0.5: up to three such rows a page.
+        self.assertIn('List<List<List<String[]>>> pages=state.powerPages(perPage,PALETTE_ROWS);', view)
         editor = (JAVA / 'CpHudEditor.java').read_text()
         self.assertIn('add(row,"Power set…",this::choosePowerSet);', editor)
 

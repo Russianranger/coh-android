@@ -1,7 +1,7 @@
 name: ArmPort Thor APK (M5 candidate)
 
 # User-authorized M5 development: build and sign COH Atlas
-# Gameplay 14.0.4, the 0.13.36 app plus the ARM64 client option, for the M5
+# Gameplay 14.0.5, the 0.13.36 app plus the ARM64 client option, for the M5
 # Thor play test. Uploads a workflow artifact; publish_release=true (only for a
 # user-approved candidate) also publishes it as a GitHub pre-release.
 on:
@@ -238,7 +238,7 @@ jobs:
               'target', 'status', 'source_commit', 'ndk_version', 'compiler', 'files', 'patches',
               'ioctl_command_filter_patch', 'corresponding_sources')}))
           EOF
-      - name: Build and sign COH Atlas Gameplay 14.0.4
+      - name: Build and sign COH Atlas Gameplay 14.0.5
         env: {COH_INTERACTIVE_KEYSTORE_PASSWORD: android}
         run: |
           mkdir -p out/thor
@@ -265,7 +265,7 @@ jobs:
             --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
             --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --keystore "$RUNNER_TEMP/coh-retained-signing/coh-client-interactive.jks" \
-            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-14.0.4.apk "${server_args[@]}"
+            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-14.0.5.apk "${server_args[@]}"
       - name: Remove retained signing material
         if: always()
         run: rm -rf "$RUNNER_TEMP/coh-retained-signing"
@@ -293,7 +293,7 @@ jobs:
           EOF
       - uses: actions/upload-artifact@v4
         with:
-          name: coh-atlas-gameplay-14.0.4-apk
+          name: coh-atlas-gameplay-14.0.5-apk
           path: out/thor/
           retention-days: 30
           if-no-files-found: error
@@ -308,25 +308,50 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: coh-atlas-gameplay-14.0.4-apk
+          name: coh-atlas-gameplay-14.0.5-apk
           path: apk
-      - name: Publish the 14.0.4 release
+      - name: Publish the 14.0.5 release
         env: {GH_TOKEN: '${{ github.token }}'}
         run: |
           set -euo pipefail
           cd apk
-          test -f COH-Atlas-Gameplay-14.0.4.apk
-          sha256sum COH-Atlas-Gameplay-14.0.4.apk > COH-Atlas-Gameplay-14.0.4.apk.sha256
+          test -f COH-Atlas-Gameplay-14.0.5.apk
+          sha256sum COH-Atlas-Gameplay-14.0.5.apk > COH-Atlas-Gameplay-14.0.5.apk.sha256
           # The pack this APK pins (its build report's record names the pack's release).
           pack=$(python3 -c "import json, sys; r = json.load(open('thor-apk-build-report.json')).get('navigation_map_pack'); print('https://github.com/' + sys.argv[1] + '/releases/tag/' + r['release_tag'] if r else 'its release (see the test sheet)')" "$GITHUB_REPOSITORY")
           cat > notes.md <<EOF
-          COH Atlas Gameplay 14.0.4 for the AYN Thor: single-player City of Heroes, client and servers on the device.
+          COH Atlas Gameplay 14.0.5 for the AYN Thor: single-player City of Heroes, client and servers on the device.
 
           Source ${GITHUB_SHA} on ${GITHUB_REF_NAME}; APK run ${GITHUB_RUN_ID}; qualified app runtime ${M4_RUN_ID}.
           In-place update over the installed app; it keeps app data, the saved hero and imported assets.
           The next release after 14.0.3 (Android version code 119 after 118), published as a full release like it.
 
-          New in 14.0.4 (owner, 2026-12-08, after 14.0.3 on the Thor: "The fix seemed to have worked";
+          New in 14.0.5 (owner, 2026-12-09, after 14.0.4 on the Thor: "I tried logging into a second
+          character, but it crashed right when the zone loaded"; "we need a way to setup control
+          templates per character"; "I would like powers to be displayed up to 3 rows, and that
+          tapping on a power or existing control puts a message showing what the power name or
+          action is"):
+          - Fixed: a second hero saved in another zone than the first. The game had started the
+            second hero's zone and the hero was entering it when the session's own check compared
+            that hero's saved zone with the zone of the hero that had been left, and ended the
+            session ("The game started Mercy Island for Prima, who is saved in Atlas Park").
+            Nothing was moved or changed. The check now uses the zone the hero entered.
+          - A controller layout for each hero. The layout saved so far is the default: a hero
+            without its own uses it. Save in the arranging screen (or the bindings dialog) with a
+            hero in the world saves for that hero; the arranging screen asks whether it should
+            also become the default. When another hero enters, its layout is taken and the game
+            follows it by itself. "Copy from…" in the arranging screen takes the default layout
+            or another hero's as a start. Layouts are kept by the hero's number in the saved
+            game; the mouse look setting at entry follows the layout used last.
+          - The arranging screen shows up to three rows of powers at a time, each row under its
+            power set's name.
+          - A tap on a power names it and its set. A tap on a block says what the button does
+            alone and with each trigger; a second tap on that block opens its menu.
+          - Not shown in CI: the arranging screen and the layouts (no Android code runs there;
+            their rules run on a desktop), and a second hero in another zone (CI's two heroes are
+            both in Atlas Park; the fix is covered by a test of the check itself).
+
+          From 14.0.4 (owner, 2026-12-08, after 14.0.3 on the Thor: "The fix seemed to have worked";
           "we need the ability to log out to character screen and play a different character, I'm
           still blocked there"; "Powersets at character creation should always be unlocked"; "There
           should be a way to change the powers to drag and drop based on power set"):
@@ -668,7 +693,7 @@ jobs:
           Unchanged: any character name the game accepts, one hero per saved game; every zone can
           start; at most two zone servers (three with the optional one); supergroup bases are not served; the full-window view, gear button
           and controller.
-          Test sheet: THOR-TEST-14.0.4.md.
+          Test sheet: THOR-TEST-14.0.5.md.
           EOF
           if [ "$SERVER_OPTION" = true ]; then
             echo "Servers: the CI-built MapServer with trusted prepared data by default (device-run in 0.13.69); unticking Fast server runs the 0.13.36 MapServer." >> notes.md
@@ -677,7 +702,7 @@ jobs:
           else
             echo "Servers: shipping MapServer, so the prepared server caches still load. The Fast server option has no effect in this build." >> notes.md
           fi
-          gh release create "coh-atlas-gameplay-v14.0.4" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --latest --title "COH Atlas Gameplay 14.0.4" --notes-file notes.md \
-            COH-Atlas-Gameplay-14.0.4.apk COH-Atlas-Gameplay-14.0.4.apk.sha256
-          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v14.0.4"
+          gh release create "coh-atlas-gameplay-v14.0.5" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --latest --title "COH Atlas Gameplay 14.0.5" --notes-file notes.md \
+            COH-Atlas-Gameplay-14.0.5.apk COH-Atlas-Gameplay-14.0.5.apk.sha256
+          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v14.0.5"

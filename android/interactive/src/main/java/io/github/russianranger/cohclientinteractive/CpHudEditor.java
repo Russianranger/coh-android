@@ -24,8 +24,8 @@ import java.util.Locale;
  * similar to how console port does it"; "repositioned ... villain red ... heroes blue ... an
  * opacity").
  *
- * The HUD view does the touching (CpHudView's arrange mode): a tap on a block asks for this
- * class's menu; drags exchange two blocks, put one of the hero's powers on a block, or move the
+ * The HUD view does the touching (CpHudView's arrange mode): a tap on a block names what it does and a
+ * second tap asks for this class's menu (14.0.5); drags exchange two blocks, put one of the hero's powers on a block, or move the
  * HUD. This class owns the bar across the top (which trigger set is shown, size, opacity,
  * colours, the place back to the middle, Cancel, Save) and the menus: a tray slot (first,
  * second or third tray, slot 1 to 10), one of this hero's powers (the game lists them, client
@@ -34,7 +34,16 @@ import java.util.Locale;
  */
 final class CpHudEditor implements CpHudView.EditListener {
     interface Host {
-        void save(CpScheme next) throws IOException;
+        /** alsoDefault: with a hero in the world, also as the default layout (heroes without their own use it). */
+        void save(CpScheme next,boolean alsoDefault) throws IOException;
+        /** 14.0.5: the hero in the world a Save is for (0: none, the default layout is saved), and its name. */
+        int hero();
+        String heroName();
+        /** That hero has a layout of its own (else it is using the default one). */
+        boolean ownLayout();
+        /** The other layouts this one can be copied from, and one of them. */
+        List<CpHeroSchemes.Entry> copies();
+        CpScheme copy(int hero);
         /** The editor is gone (saved or not): the HUD shows the saved scheme again. */
         void closed();
         /** The game's state as last read (the hero's powers for the menu). */
@@ -68,6 +77,8 @@ final class CpHudEditor implements CpHudView.EditListener {
         add(row,"HUD to the middle",()->{draft.place(0,0);hud.rebuildEdit();});
         // 14.0.4: the row of powers shows one power set at a time; this jumps to one.
         add(row,"Power set…",this::choosePowerSet);
+        // 14.0.5: each hero has its own layout; another hero's (or the default one) can be taken as a start.
+        add(row,"Copy from…",this::copyFrom);
         keys=new TextView(activity);keys.setTextColor(Color.rgb(201,209,220));keys.setTextSize(12);keys.setPadding(16,0,16,0);row.addView(keys);
         add(row,"Cancel",this::close);
         add(row,"Save",this::save);
@@ -105,13 +116,41 @@ final class CpHudEditor implements CpHudView.EditListener {
         host.closed();
     }
     private void save(){
+        // 14.0.5: with a hero in the world the layout is that hero's; it can also become the default one.
+        if(host.hero()<=0){save(false);return;}
+        String name=host.heroName();
+        new AlertDialog.Builder(activity).setTitle("Save this controller layout")
+            .setItems(new String[]{"For "+name+" only","For "+name+", and as the default for heroes without their own layout"},(dialog,which)->save(which==1))
+            .setNegativeButton("Cancel",null).show();
+    }
+    private void save(boolean alsoDefault){
         try{
             CpScheme next=draft.build();
             CpBindFile.Result binds=CpBindFile.generate(next);
-            host.save(next);
+            host.save(next,alsoDefault);
             if(!binds.unassigned.isEmpty())Toast.makeText(activity,binds.unassigned.size()+" commands have no spare key and will not work: remove some bindings",Toast.LENGTH_LONG).show();
             close();
         }catch(IOException|RuntimeException failure){Toast.makeText(activity,String.valueOf(failure.getMessage()),Toast.LENGTH_LONG).show();}
+    }
+    /** Another layout as the start of this one: nothing is saved until Save. */
+    private void copyFrom(){
+        final List<CpHeroSchemes.Entry> entries=host.copies();
+        if(entries.isEmpty()){Toast.makeText(activity,"There is no other saved layout yet. A hero gets its own when you save with that hero in the world.",Toast.LENGTH_LONG).show();return;}
+        String[] names=new String[entries.size()];
+        for(int i=0;i<names.length;i++)names[i]=entries.get(i).hero==0?entries.get(i).label:entries.get(i).label+"'s layout";
+        String title=host.hero()>0?host.heroName()+(host.ownLayout()?" has its own layout":" is using the default layout")+" · copy from":"Copy from";
+        new AlertDialog.Builder(activity).setTitle(title).setItems(names,(dialog,which)->{
+            if(!open)return;
+            try{
+                CpScheme.Draft copy=new CpScheme.Draft(host.copy(entries.get(which).hero));
+                // The draft object is the one the HUD edits: its contents are replaced.
+                draft.buttons.clear();draft.buttons.putAll(copy.buttons);draft.rings.clear();draft.rings.putAll(copy.rings);
+                draft.hud=copy.hud;draft.swap=copy.swap;draft.petals=copy.petals;draft.hold=copy.hold;draft.pointerWake=copy.pointerWake;
+                draft.scale=copy.scale;draft.opacity=copy.opacity;draft.look=copy.look;draft.lookSpeed=copy.lookSpeed;draft.x=copy.x;draft.y=copy.y;draft.theme=copy.theme;
+                hud.setAlpha(draft.opacity);hud.rebuildEdit();labels();refreshKeys();
+                Toast.makeText(activity,"Copied. Save keeps it.",Toast.LENGTH_SHORT).show();
+            }catch(RuntimeException failure){Toast.makeText(activity,String.valueOf(failure.getMessage()),Toast.LENGTH_LONG).show();}
+        }).setNegativeButton("Cancel",null).show();
     }
 
     // ---- CpHudView.EditListener ----------------------------------------------------------------

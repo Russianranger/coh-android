@@ -5071,7 +5071,7 @@ class LocalCharacterReopenServer(LocalCharacterServer):
             self.bind_session_character(identity)
         self.baseline_snapshot = snapshot
         position = self.character_position(allow_unassigned_active_map=True, value=dict(entry['saved_position']),
-                                           activate=not chosen)
+                                           activate=not chosen, entered_map_id=entered_map_id if switched else None)
         self.creation_report.update(existing_character_verified=True,
             before_character_id=identifier, baseline_character_id=identifier,
             baseline_character_count=len(self.baseline), baseline_identity_sha256=digest_json(self.baseline),
@@ -5240,8 +5240,9 @@ class LocalCharacterReopenServer(LocalCharacterServer):
         return {'reopen_verified': True, 'existing_character_verified': True,
                 'preserved_existing_identity': True, 'native_client_ready_observed': True}
 
-    def character_position(self, *, allow_unassigned_active_map=False, value=None, activate=True):
+    def character_position(self, *, allow_unassigned_active_map=False, value=None, activate=True, entered_map_id=None):
         # value: the row read before login (capture_baseline reads every saved hero's).
+        # entered_map_id: used by the zoning server (a hero chosen after another had played).
         value = self.saved_position_row(self.CHARACTER_ID) if value is None else value
         # Before login, MapId is an active assignment and may be SQL NULL.
         # StaticMapId retains the saved Atlas destination. Only the read-only

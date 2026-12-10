@@ -1492,7 +1492,9 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
     def use_hero_baseline(self, identifier, *, chosen=False, switched=False, entered_map_id=None):
         if switched:
             # 14.0.4: the zone is settled by switch_hero (an arrival like a trip's); the launch's records stay.
-            return super().use_hero_baseline(identifier, chosen=True, switched=True)
+            # 14.0.5: the hero's own zone goes with it (the check of its saved zone is against the zone it
+            # entered, not the one the hero that was left is in).
+            return super().use_hero_baseline(identifier, chosen=True, switched=True, entered_map_id=entered_map_id)
         if chosen:
             self.enter_chosen_zone(entered_map_id)
         entry = super().use_hero_baseline(identifier, chosen=chosen)
@@ -1987,9 +1989,13 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                 self._accept_delivery(value, now_ms)
                 self.pending['delivery']['native_station_departure'] = record
 
-    def character_position(self, *, allow_unassigned_active_map=False, value=None, activate=True):
+    def character_position(self, *, allow_unassigned_active_map=False, value=None, activate=True, entered_map_id=None):
         # value: the row read before login (capture_baseline reads every saved hero's). activate=False:
         # the player chose this hero in the game, which has already started and entered its zone.
+        # entered_map_id (14.0.5): the zone a hero chosen from the character list after another had played
+        # resumed on (switch_hero). Until then the session's active zone is still the one of the hero that
+        # was left: 14.0.4 compared the new hero's saved zone with that one and ended the session ("The
+        # game started Mercy Island for Prima, who is saved in Atlas Park", Thor export 20261210-045439).
         if value is None:
             values = self.sql_rows('ents', ('containerid', 'mapid', 'staticmapid', 'posx', 'posy', 'posz'),
                                    ('containerid',), 'containerid=' + str(self.CHARACTER_ID))
@@ -2019,8 +2025,9 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         require(value['staticmapid'] != 5 or getattr(self, 'monorail_qualified', False) is True,
                 'Saved Kings Row character requires the verified monorail/zone package')
         if allow_unassigned_active_map and not activate:
-            require(same_zone(self.active_map_id, value['staticmapid']),
-                    'The game started ' + zone_name(self.active_map_id) + ' for ' + character.character_label()
+            started = self.active_map_id if entered_map_id is None else entered_map_id
+            require(same_zone(started, value['staticmapid']),
+                    'The game started ' + zone_name(started) + ' for ' + character.character_label()
                     + ', who is saved in ' + zone_name(value['staticmapid']) + '; nothing was moved; export this report')
         elif allow_unassigned_active_map:
             self.active_map_id = value['staticmapid']

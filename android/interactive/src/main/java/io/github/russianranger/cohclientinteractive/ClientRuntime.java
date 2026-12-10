@@ -102,6 +102,9 @@ public final class ClientRuntime {
     private volatile JSONObject characterSavedEvent, characterConnectedEvent;
     /** The character's own name (0.13.62: any name), from the guest's first verified event. */
     private volatile String characterName;
+    /** 14.0.5: the name of the hero the newest session follows, for the controller's list of layouts (null: none yet). */
+    private static volatile String heroName;
+    static String currentHeroName() { return heroName; }
     // 14.0.4: the saved hero the player entered with from the game's character list after the first one played
     // (the guest's hero_switched); -1 while the session's hero is the one that connected first.
     private volatile long switchedCharacterId = -1;
@@ -2963,7 +2966,7 @@ public final class ClientRuntime {
                                 Boolean.TRUE.equals(manifest.opt("character_monorail_enabled")), stockTravelRequested)
                                 && characterConnectedEvent == null && !cancelled && !finished && !producerCompleted) {
                             String savedZone = zoneLabel(event);
-                            characterName = event.optString("name");
+                            characterName = heroName = event.optString("name");
                             stage("Saved destination verified", event.optBoolean("dynamic_start", false)
                                 ? who() + " is saved in " + savedZone + ". " + savedZone + " starts when you press"
                                   + " Enter Game, and no other zone starts first; the game screen can stay still for a few"
@@ -2979,7 +2982,7 @@ public final class ClientRuntime {
                                 && characterConnectedEvent == null && !cancelled && !finished && !producerCompleted) {
                             // 0.13.87: the player entered with another hero than the one played last, or made one in
                             // the character list. The guest has bound its checks to that hero; so does the app.
-                            characterName = event.optString("name");
+                            characterName = heroName = event.optString("name");
                             recordLifecycle("session_hero character_id=" + event.optLong("character_id", -1)
                                 + " created=" + event.optBoolean("created_in_session", false));
                         }
@@ -2997,7 +3000,7 @@ public final class ClientRuntime {
                             followed.put("name", event.optString("name"));
                             if (event.optInt("map_id", -1) > 0) followed.put("map_id", event.optInt("map_id", -1));
                             characterConnectedEvent = followed;
-                            characterName = event.optString("name");
+                            characterName = heroName = event.optString("name");
                             switchedCharacterId = event.optLong("character_id", -1);
                             recordLifecycle("hero_switched character_id=" + switchedCharacterId
                                 + " from=" + event.optLong("from_character_id", -1)
@@ -3035,7 +3038,7 @@ public final class ClientRuntime {
                                 sessionBudget.character(event.optLong("character_id", 1));
                                 zoning.character(event.optLong("character_id", 1));
                                 characterConnectedEvent = event;
-                                characterName = event.optString("name");
+                                characterName = heroName = event.optString("name");
                                 connectedObservedUptime = SystemClock.uptimeMillis();
                                 observeStartupWorldReady();
                                 connectedFrameWatermark = decodedFrames;
