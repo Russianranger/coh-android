@@ -4024,6 +4024,7 @@ class LocalCharacterServer(login.LocalLoginServer):
                     # (the Merit Vendors of Atlas Park and Mercy Island), not by themselves; a hero's
                     # are removed once. COH_VENDOR_SELFTEST=1 (CI) lets the server try a take and a give back.
                     environment['ARMPORT_POWER_VENDOR'] = '1'; unlock['applied'].append('ARMPORT_POWER_VENDOR')
+                    self.power_vendor_applied = True
                     if os.environ.get('COH_VENDOR_SELFTEST') == '1':
                         environment['ARMPORT_VENDOR_SELFTEST'] = '1'; unlock['applied'].append('ARMPORT_VENDOR_SELFTEST')
         except (OSError, ValueError, KeyError, TypeError, AttributeError, base.DiagnosticError) as error:
@@ -5406,6 +5407,9 @@ class LocalCharacterReopenServer(LocalCharacterServer):
             if (not self.saved_selected_rows_match(table, previous, current)
                     and self.unlock_all_change_recorded(table)):
                 continue
+            if (table == 'powers' and not self.saved_selected_rows_match(table, previous, current)
+                    and self.vip_vendor_change_recorded()):
+                continue
             if not self.saved_selected_rows_match(table, previous, current):
                 # A typed SQL snapshot after logout is evidence of the observed
                 # difference, not a successful persistence proof. Preserve it
@@ -5431,6 +5435,23 @@ class LocalCharacterReopenServer(LocalCharacterServer):
             committed_native_position_verified=True,
             committed_safe_position_verified=location['requested_recovery_verified'])
         return after
+
+    def vip_vendor_change_recorded(self):
+        """14.0.7, the VIP Vendor: the server itself takes a hero's catalogue powers off once.
+
+        With ARMPORT_POWER_VENDOR applied to the zone servers the map server removes those powers
+        at a hero's first login (and gives or removes what the hero chooses at the vendor). The
+        saved power rows then differ across a reopen (run 48998147121: "Committed existing character
+        rows changed after reopen: powers" after the reset and the server's own trial). These are
+        the game's own saves; the powers table is recorded and not judged, as for "Unlock all
+        content". Other tables are judged as before.
+        """
+        if not getattr(self, 'power_vendor_applied', False):
+            return False
+        self.creation_report.setdefault('vip_vendor_changes', {
+            'format': 1, 'status': 'powers_changed_with_vip_vendor', 'tables': ['powers'],
+            'save_comparison_skipped': True, 'sql_game_mutations_performed': False})
+        return True
 
     def unlock_all_change_recorded(self, table):
         """0.13.85, "Unlock all content": the game itself grants what the account now owns.

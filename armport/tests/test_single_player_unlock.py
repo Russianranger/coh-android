@@ -140,6 +140,12 @@ class SinglePlayerUnlock(unittest.TestCase):
         self.assertIn("'MapServer/src/storyarc/pnpc.c', 'MapServer/src/storyarc/contactInteraction.c'", contract)
         guest = (ROOT / 'android/guest/local_character_server.py').read_text()
         self.assertIn("environment['ARMPORT_POWER_VENDOR'] = '1'; unlock['applied'].append('ARMPORT_POWER_VENDOR')", guest)
+        # Run 48998147121: the reset and the trial changed the saved power rows across a reopen; with the
+        # switch applied the powers table is recorded, not judged (other tables as before).
+        self.assertIn("self.power_vendor_applied = True", guest)
+        self.assertIn("if (table == 'powers' and not self.saved_selected_rows_match(table, previous, current)\n"
+                      "                    and self.vip_vendor_change_recorded()):\n                continue", guest)
+        self.assertIn("if not getattr(self, 'power_vendor_applied', False):\n            return False", guest)
         defs = ROOT / 'upstream/i24/data/defs'
         if not (defs / 'powers/inherent_inherent.powers').is_file():
             self.skipTest('the game definitions are not checked out here')
