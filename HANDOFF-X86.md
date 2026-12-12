@@ -687,6 +687,68 @@ Not shown: anything on a device (no Android code runs in CI). Sheet: `THOR-TEST-
   whether the server revokes an auto-issued power whose `BuyRequires` fails or whether saved rows must be
   removed once. The vendor has to exist before the powers are taken away.
 
+### VIP Vendor: the plan (owner asked for research and a plan, 2026-12-12 07:56 CST; NOT approved, nothing built)
+
+Owner: "Other City of Heroes servers utilize the Merit Vendor which exists outside in Atlas Park by the
+statue (not too far from Ms Liberty) and rename her as the VIP Vendor."
+
+**Facts read from the source and data.**
+- The Merit Vendors are already placed: `StoreNPCs/Merit_Vendor_Atlas_Female.npc` and
+  `..._Atlas_Male.npc` in `maps/City_Zones/City_01_01/City_01_01_layer_PersistentNPC.txt`,
+  `V_StoreNPCs/Merit_Vendor_Mercy_Male.npc` in the Mercy Island map. Their `NPCDef`s
+  (`scripts.loc/contacts/storenpcs/merit_vendor_atlas_female.npc`) hold only `Model`, `AI PL_StandStill` and
+  `DisplayName "P1376590276"`: no store, no contact, no dialog. A click does nothing today.
+- `PNPCTouched` (`MapServer/src/storyarc/pnpc.c:319`) already builds a dialog in C for one case
+  (`ContactResponse`, `AddResponse(&response, text, link)`, `SERVER_CONTACT_DIALOG_OPEN`,
+  `ContactResponseSend`). It sets `storyInfo->interactEntityRef` to the NPC before anything else.
+- The answer comes back in `ContactDialogResponsePkt` (`storyarc/contactInteraction.c:115`): an integer link,
+  passed to `ContactGeneralInteract(player, interactTarget, link)`. A dialog holds 11 answers
+  (`MAX_CONTACT_RESPONSES`), 100 characters each, 20,000 of text.
+- A power is given with `character_AddRewardPower(pchar, basePower)` (`Common/entity/character_base.c:2178`),
+  which goes through `character_BuyPowerEx` and refuses a power whose `BuyRequires` fails
+  (`character_IsAllowedToHavePowerHypothetically`). Taken away with `character_RemoveBasePower`.
+- Nothing takes a power away because its `BuyRequires` fails later. Powers come by themselves in two
+  places: `character_BuyPowerSet` (powers free in a set, at creation) and `character_GrantAutoIssuePowers`
+  (login `dbcomm.c:1419`, level up, a few others), both only when the requirement passes.
+- `ProductOwned?` in a requirement is evaluated in `Common/entity/character_eval.c:1211`.
+- Three groups of powers: 40 costume powers (`Temporary_Powers.Temporary_Powers.Alt_*`, `AutoIssue`,
+  `BuyRequires CODE productOwned?`); 40 in `Inherent.Inherent` with `BuyRequires ... productOwned?` (prestige
+  travel and jump powers, pets, the store's travel powers, a few utilities); and about 30
+  `Inherent.Inherent.prestige_*` veteran powers without a requirement, given by reward tables
+  (`reward/tables.itemset`: Sands of Mu, Nemesis Staff, Blackwand, the axe, base teleport, team recall,
+  self resurrection, reveal, the sprints, eleven pets).
+
+**Design: server patch `patches/mapserver-single-player/0003-vip-vendor.patch`, switch `ARMPORT_POWER_VENDOR=1`.**
+No game data and no map changes; the client is not changed.
+1. *Catalogue*: a table in C of the full power names in five lists (costume powers, travel powers, pets,
+   veteran attacks and utilities, other), built from the three groups above; a test compares it with the
+   definitions, as for the creation sets. Names shown are the powers' own display names.
+2. *No more automatic grants*: in the `ProductOwned?` evaluation, a product code that a catalogue power's
+   `BuyRequires` names answers false, except while the vendor is giving that power (a flag set around the
+   call). Costume pieces, power sets and everything else that asks the account directly are untouched.
+3. *The vendor*: in `PNPCTouched`, an NPC whose definition is one of the three Merit Vendors opens the
+   vendor dialog. In `ContactDialogResponsePkt`, an answer while `interactEntityRef` is such an NPC goes to
+   the vendor code. Pages: the five lists; a list eight powers at a time with Next and Back; each line
+   "NAME: take" or "NAME: give back" by whether the hero has it; "Take all in this list", "Give back all in
+   this list"; Leave. Free. The NPC's name over its head becomes "VIP Vendor" (set where `pnpc.c` names it).
+4. *Existing heroes*: at the first login with the switch on, every catalogue power the hero has is removed
+   once, marked by a reward token on the hero (`ArmportVipVendorReset`), and a line is logged with the count.
+   The owner asked for the removal; it happens in the same release as the vendor.
+5. *Guest and app*: the guest sets the switch for zone servers when the admitted MapServer has the patch
+   (digest in `armport_server_metrics_contract.py`, host evidence regenerated), as for the creation sets.
+6. *CI*: the click itself needs a hero walked to the statue, which CI cannot do today. A server command for
+   tests only (`armport_vendor take|giveback NAME`, the same functions as the dialog) lets the reopen session
+   take one power and give it back; the guest reads the server's log lines and the saved power rows: the
+   reset count at first login, the power present after "take", gone after "give back", and still gone after
+   a relog (no automatic grant). The dialog over the NPC is then shown only on the Thor.
+
+**Risks to check while building.** (a) A requirement beside the product (level, `accesslevel`) refusing a
+grant: the dialog says so. (b) The minimap label stays "Merit Vendor" (a client string). (c) Whether the
+veteran powers are on heroes today at all is not known from the exports (rows hold ids, not names); the
+reset removes them if they are. (d) Tray slots and controller layouts that used a removed power go empty.
+(e) The two Atlas vendors and the Mercy one all become the VIP Vendor; no merit function is lost because
+they have none in this data.
+
 ## 14.0.5 (120): a second hero in another zone, a layout per hero, three rows of powers, tap names
 
 Owner, 2026-12-09 22:58 CST, 14.0.4 on the Thor (exports 20261210-045418 setup, -045439 session): "I tried
