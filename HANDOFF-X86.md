@@ -652,6 +652,16 @@ for this session; I cannot read the usage meter).
 - Tests: `ringedit` case in `test_consoleport_java.py` (rows, drops, refusals, exchange, emptying, the
   arranger's bar and clean-up, saved result).
 
+| Run | What | Result |
+| --- | --- | --- |
+| 48961675626 | build at `277719ba2` | success |
+| 48969708980 | switch probe, trusted servers | success, first try; both switches, left rows verified twice, `other_hero_entered` 2, final `LoginCount` 5 |
+| 48973700295 | mission on the spare, `controller` | success, first try |
+| 48977095571 | trusted (APK source) | success, first try; zone 378.9 s / 20.3 s |
+| 48980524902 | APK, published (full release, latest) | 94,106,200 bytes (the size of 14.0.5; another file), sha256 `b0c81ecc839ddce9b0e8e2143c70f1cc1539136b2b14d1d9d3b708c175a474af`, signer unchanged, downloaded and hashed; 54 guest files equal the commit; 12 of 106 entries differ from 14.0.5; the dex has "List: actions (tap for powers)", "Arranging: buttons (tap for a ring)", "this hero does not have it", `keepPowers` |
+
+Not shown: anything on a device (no Android code runs in CI). Sheet: `THOR-TEST-14.0.6.md`.
+
 **The vendor: what the data says (nothing built yet).**
 - The powers a hero has today come from `ARMPORT_UNLOCK_ALL` making every store product owned. Thor export
   20261210-045439, hero 2: 107 saved power rows, 42 in the Temporary_Powers category and about 65 Inherent.
