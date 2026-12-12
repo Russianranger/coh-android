@@ -123,9 +123,14 @@ class SinglePlayerUnlock(unittest.TestCase):
         self.assertIn('if (armportVendorAnswer(player, link))\n        return;', added)
         self.assertIn('armportVendorLogin(e);', added)
         login = added[added.index('void armportVendorLogin(Entity *e)'):]
-        self.assertLess(login.index('if (getRewardToken(e, "ArmportVipVendorReset"))\n        return;'), login.index('armportVendorGiveBack(e, i); removed++;'))
-        self.assertLess(login.index('armportVendorGiveBack(e, i); removed++;'), login.index('giveRewardToken(e, "ArmportVipVendorReset");'))
+        self.assertLess(login.index('if (getRewardToken(e, ARMPORT_VENDOR_TOKEN))\n        return;'), login.index('armportVendorGiveBack(e, i); removed++;'))
+        self.assertLess(login.index('armportVendorGiveBack(e, i); removed++;'), login.index('giveRewardToken(e, ARMPORT_VENDOR_TOKEN);'))
         self.assertIn('if (link != CONTACTLINK_BYE)\n            return 0;', added)
+        # Run 49011520752: an invented token name is not stored, so the removal ran at every login.
+        self.assertIn('#define ARMPORT_VENDOR_TOKEN "TestToken"', added)
+        tokens = ROOT / 'upstream/i24/data/defs/reward/rewardtokens.reward'
+        if tokens.is_file():
+            self.assertRegex(tokens.read_text(errors='replace'), r'RewardTable TestToken\s*\{\s*PermanentRewardToken Player\s*\}')
         # A dialog holds eleven answers: eight powers and three more lines.
         self.assertIn('#define ARMPORT_VENDOR_PAGE 8', added)
         table = added[added.index('static const ArmportVendorPower armport_vendor_powers[] = {'):added.index('#define ARMPORT_VENDOR_COUNT')]

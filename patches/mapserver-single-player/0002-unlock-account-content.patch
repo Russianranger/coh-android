@@ -238,7 +238,7 @@ index 99e3d4e..2abed36 100644
  }
  
 diff --git a/MapServer/src/storyarc/pnpc.c b/MapServer/src/storyarc/pnpc.c
-index bc79d86..1f917ba 100644
+index bc79d86..598d1f2 100644
 --- a/MapServer/src/storyarc/pnpc.c
 +++ b/MapServer/src/storyarc/pnpc.c
 @@ -12,6 +12,7 @@
@@ -261,7 +261,7 @@ index bc79d86..1f917ba 100644
  
          // hook up to contact
          if (def->contact)
-@@ -315,11 +321,400 @@ void PNPCReload()
+@@ -315,11 +321,405 @@ void PNPCReload()
      PNPCLoad();
  }
  
@@ -274,7 +274,7 @@ index bc79d86..1f917ba 100644
 +// of powers, eight a page, each line taking the power or giving it back. The powers are the
 +// store's costume, travel, pet and prestige powers and the veteran reward powers (the table
 +// below; a test compares it with the definitions). A hero's catalogue powers are removed once,
-+// at the first login with the switch on (reward token ArmportVipVendorReset).
++// at the first login with the switch on (reward token TestToken, see ARMPORT_VENDOR_TOKEN).
 +// ---------------------------------------------------------------------------------------------
 +#include "contactDialog.h"            // AddResponse
 +#include "contactInteraction.h"      // ContactResponseSend
@@ -403,6 +403,11 @@ index bc79d86..1f917ba 100644
 +};
 +#define ARMPORT_VENDOR_COUNT ((int)(sizeof(armport_vendor_powers) / sizeof(armport_vendor_powers[0])))
 +#define ARMPORT_VENDOR_LISTS 5
++// The mark of the one removal. A reward token is kept for a hero only when the data define it
++// (reward_GetTokenType); an invented name is silently not stored, and the removal and the trial ran
++// at every login (CI run 49011520752). TestToken is defined in reward/rewardtokens.reward as a
++// player token and nothing in the data gives or asks for it.
++#define ARMPORT_VENDOR_TOKEN "TestToken"
 +#define ARMPORT_VENDOR_PAGE 8
 +// Dialog links: far from the game's own (the last is CONTACTLINK_WEBSTORE).
 +#define ARMPORT_VENDOR_LINK_HOME   0x41500000
@@ -615,11 +620,11 @@ index bc79d86..1f917ba 100644
 +    if (!armport_power_vendor() || !e || !e->pchar || !e->pl || ENTTYPE(e) != ENTTYPE_PLAYER)
 +        return;
 +    for (i = 0; i < ARMPORT_VENDOR_COUNT; i++) known += armportVendorBase(i) != NULL;
-+    if (getRewardToken(e, "ArmportVipVendorReset"))
++    if (getRewardToken(e, ARMPORT_VENDOR_TOKEN))
 +        return;
 +    for (i = 0; i < ARMPORT_VENDOR_COUNT; i++)
 +        if (armportVendorHas(e, i)) { armportVendorGiveBack(e, i); removed++; }
-+    giveRewardToken(e, "ArmportVipVendorReset");
++    giveRewardToken(e, ARMPORT_VENDOR_TOKEN);
 +    LOG_ENT(e, LOG_ENTITY, LOG_LEVEL_IMPORTANT, 0, "ArmPort:VipVendor first login: %d catalogue powers removed (%d of %d known)", removed, known, ARMPORT_VENDOR_COUNT);
 +    printf("ARMPORT_VIP_VENDOR_V1 reset db_id=%d removed=%d known=%d catalogue=%d\n", e->db_id, removed, known, ARMPORT_VENDOR_COUNT);
 +    selftest = getenv("ARMPORT_VENDOR_SELFTEST");
