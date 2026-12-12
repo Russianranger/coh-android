@@ -32,6 +32,25 @@ public class InputHarness {
       check(ClientInput.map(Float.NaN,100,800,600,800,600,true)==null);
       check(ClientInput.map(100,100,800,600,5000,600,true)==null);
       check(ClientInput.map(1023.9f,767.9f,1024,768,1024,768,false).x==1023);
+      // 14.0.1: the game's screen may be any of the offered sizes; a touch maps onto each of them.
+      check(ClientInput.map(1919.9f,1079.9f,1920,1080,1920,1080,false).x==1919);
+      check(ClientInput.map(960,540,1920,1080,1280,720,false).x==640 && ClientInput.map(960,540,1920,1080,1280,720,false).y==360);
+      check(ClientInput.map(100,100,800,600,1921,600,true)==null && ClientInput.map(100,100,800,600,800,1201,true)==null);
+      check(ClientInput.SCREENS.length==6 && ClientInput.SCREENS[0][0]==800 && ClientInput.SCREENS[0][1]==600);
+      for(int[] size:ClientInput.SCREENS){
+        String name=size[0]+"x"+size[1];
+        check(ClientInput.screen(name).equals(name) && ClientInput.frameSize(size[0],size[1]));
+        check(ClientInput.map(size[0]-.5f,size[1]-.5f,size[0],size[1],size[0],size[1],false).x==size[0]-1);
+      }
+      for(String bad:new String[]{null,"","1280x721","1280X720","1280x720 ","640x480","2560x1440","800x600x1","x","1280"}){
+        check(ClientInput.screen(bad).equals("800x600"));
+        check(ClientInput.offeredScreen(bad)==null);           // 14.0.2: a size the game was asked for that the app does not offer
+      }
+      check("1280x720".equals(ClientInput.offeredScreen("1280x720")) && "800x600".equals(ClientInput.offeredScreen("800x600"))
+          && ClientInput.offeredScreen("1366x768")==null);
+      check(ClientInput.frameSize(320,200) && ClientInput.frameSize(1920,1200) && ClientInput.frameSize(1280,720));
+      check(!ClientInput.frameSize(319,200) && !ClientInput.frameSize(320,199) && !ClientInput.frameSize(1921,1200)
+          && !ClientInput.frameSize(1920,1201) && !ClientInput.frameSize(-1,-1) && !ClientInput.frameSize(1L<<40,600));
       check(ClientInput.axis(0.1f)==0 && ClientInput.axis(-0.18f)==0);
       check(ClientInput.axis(1)==1 && ClientInput.axis(-1)==-1 && ClientInput.axis(Float.NaN)==0);
       check(ClientInput.validText("COHINPUT") && !ClientInput.validText("login\n"));
@@ -146,11 +165,11 @@ public class InputHarness {
           ref[0].sendPerformanceCommand(name,ref[0].inputEpoch());
         } else if(mode.equals("reject_performance")) {
           int before=output.size(),rejected=0;
-          for(String name:new String[]{null,"","showfps","/maxfps 30","cap_60","CAP_30","cap_30\n"}) {
+          for(String name:new String[]{null,"","showfps","/maxfps 30","cap_120","CAP_60","cap_60\n","CAP_30","cap_30\n"}) {
             try{ref[0].sendPerformanceCommand(name,ref[0].inputEpoch());}
             catch(IOException expected){rejected++;}
           }
-          check(rejected==7&&output.size()==before);
+          check(rejected==9&&output.size()==before);
           long stale=ref[0].inputEpoch();ref[0].cancelPendingInput();
           try{ref[0].sendPerformanceCommand("cap_30",stale);throw new AssertionError();}
           catch(InteractiveRfbClient.InputCancelledException expected){}
@@ -166,6 +185,19 @@ public class InputHarness {
           pending.start();check(commandKeySent.await(1,java.util.concurrent.TimeUnit.SECONDS));
           ref[0].cancelPendingInput();pending.join(1000);check(!pending.isAlive()&&cancelled[0]);
           ref[0].releaseAllInputs();
+        } else if(mode.equals("game_command_create")) {
+          // 0.13.95, the Commands tab: one chat line, typed like the logout command.
+          ref[0].sendGameCommand("/sgcreate Thor 1-A",ref[0].inputEpoch());
+        } else if(mode.equals("game_command_base")) {
+          ref[0].sendGameCommand("/enterbase",ref[0].inputEpoch());ref[0].sendGameCommand("/exitbase",ref[0].inputEpoch());
+        } else if(mode.equals("game_command_refused")) {
+          for(String line:new String[]{null,"","/quit","/sgcreate","/sgcreate ","/sgcreate ab","/sgcreate  abc","/sgcreate abc ","/sgcreate a  bc",
+              "/sgcreate Thor;quit","/sgcreate Thor/x","/sgcreate \"Thor\"","/sgcreate 0123456789012345678901234567890123","/enterbase now",
+              "/exitbase 1","/ENTERBASE","enterbase","/mapmove 1","/sgcreate Thor\n/quit"}){
+            boolean refused=false;
+            try{ref[0].sendGameCommand(line,ref[0].inputEpoch());}catch(IOException expected){refused=expected.getMessage().equals("Game command is unavailable");}
+            check(refused);
+          }
         } else if(mode.equals("save_logout")) {
           long before=System.nanoTime();ref[0].sendSaveLogout(ref[0].inputEpoch());
           check(System.nanoTime()-before>=3_000_000_000L);
@@ -337,6 +369,22 @@ class InputTests(unittest.TestCase):
         self.assertEqual([struct.pack('>BBHI', 4, down, 0, key) for key in keys for down in (1, 0)],
                          messages[1:-1])
 
+    def chat_command_keys(self, *lines):
+        return [struct.pack('>BBHI', 4, down, 0, key) for line in lines
+                for key in [0xff0d] + list(map(ord, line)) + [0xff0d] for down in (1, 0)]
+
+    def test_commands_tab_create_supergroup_types_the_command_with_the_name_between_two_enters(self):
+        # 0.13.95 (owner, 2026-11-30): Enter, "/sgcreate <name>", Enter; capitals, a digit, a space and a hyphen as typed.
+        self.assertEqual(self.chat_command_keys('/sgcreate Thor 1-A'),
+                         self.messages(self.run_harness('game_command_create'))[1:-1])
+
+    def test_commands_tab_enter_base_and_exit_base_type_their_fixed_commands(self):
+        self.assertEqual(self.chat_command_keys('/enterbase', '/exitbase'),
+                         self.messages(self.run_harness('game_command_base'))[1:-1])
+
+    def test_commands_tab_transport_refuses_every_other_line_and_types_nothing(self):
+        self.assertEqual([], self.messages(self.run_harness('game_command_refused'))[1:-1])
+
     def test_sidebar_enter_sends_one_settled_pair_without_chat_or_text(self):
         self.assertEqual([struct.pack('>BBHI',4,down,0,0xff0d) for down in (1,0)],
                          self.messages(self.run_harness('enter'))[1:-1])
@@ -367,7 +415,7 @@ class InputTests(unittest.TestCase):
 
     def test_fixed_performance_commands_release_held_control_then_type_atomic_chat(self):
         control=[struct.pack('>BBHI',4,down,0,0xffe3) for down in (1,0)]
-        for name,command in [('show_fps','/showfps 1'),('cap_10','/maxfps 10'),('cap_30','/maxfps 30')]:
+        for name,command in [('show_fps','/showfps 1'),('cap_10','/maxfps 10'),('cap_30','/maxfps 30'),('cap_60','/maxfps 60')]:
             with self.subTest(name=name):
                 keys=[0xff0d]+list(map(ord,command))+[0xff0d]
                 expected=control+[struct.pack('>BBHI',4,down,0,key) for key in keys for down in (1,0)]
@@ -451,7 +499,64 @@ _decoder.HARNESS = _decoder.HARNESS.replace('io.github.russianranger.cohpresenta
 
 
 class InteractiveDecoderTests(_decoder.RfbDecoderTests):
-    pass
+    def test_rectangle_count_unknown_encoding_and_server_message_rejected(self):
+        """0.13.64: every U16 rectangle count is a valid update (Thor 0.13.63's fast camera turns
+        exceeded the presentation decoder's 1024); unknown encodings and messages still fail."""
+        init, update, rect = _decoder.init, _decoder.update, _decoder.rect
+        for suffix in [update(rect(0, 0, 1, 1, encoding=5)), b'\1', b'\xff']:
+            frames, end, _ = self.decode(init() + suffix)
+            self.assertEqual([], frames)
+            self.assertIn('IOException', end)
+        # 1025 rectangles over the 2x2 desktop: one frame, each pixel from its last rectangle.
+        frames, end, _ = self.decode(init() + update(*[rect(i % 2, (i // 2) % 2, 1, 1, [i]) for i in range(1025)]))
+        self.assertEqual([(1, 2, 2, [0xff000000 | 1024, 0xff000000 | 1021, 0xff000000 | 1022, 0xff000000 | 1023])], frames)
+        self.assertIn('EOFException', end)
+        # The same count without its rectangles publishes nothing.
+        frames, end, _ = self.decode(init() + update(count=1025))
+        self.assertEqual([], frames)
+        self.assertIn('EOFException', end)
+
+    # 14.0.1. Thor 0.13.100 (export 20261207-060612): the owner chose 1280x720 in the game's options, the
+    # display followed, and the session ended with "RFB framebuffer size exceeds bounds: 1280x720". The
+    # interactive receiver now takes any size up to 1920x1200, at the start and while the game runs.
+    def test_initial_dimensions_and_name_lengths_bounded_before_allocation(self):
+        init = _decoder.init
+        for stream in [init(0, 1), init(1, 0), init(1921, 1), init(1, 1201), init(65535, 65535),
+                       init(name=b'', name_length=4097), init(name=b'', name_length=0xffffffff)]:
+            with self.subTest(stream=stream[:24]):
+                frames, end, _ = self.decode(stream)
+                self.assertEqual([], frames)
+                self.assertIn('IOException', end)
+                self.assertNotIn('EOFException', end)
+        for width, height in ((1280, 720), (1920, 1080), (1920, 1200), (1025, 769)):
+            with self.subTest(size=(width, height)):
+                frames, end, _ = self.decode(init(width, height))
+                self.assertIn('EOFException', end)             # accepted: the stream simply ends after the handshake
+
+    def test_desktop_resize_bounds_and_position_rejected(self):
+        init, update, rect = _decoder.init, _decoder.update, _decoder.rect
+        for invalid in [rect(1, 0, 2, 2, encoding=-223), rect(0, 0, 0, 1, encoding=-223), rect(0, 0, 1921, 1, encoding=-223),
+                        rect(0, 0, 1, 1201, encoding=-223)]:
+            frames, end, _ = self.decode(init() + update(invalid))
+            self.assertEqual([], frames)
+            self.assertIn('IOException', end)
+            self.assertNotIn('EOFException', end)
+        frames, end, _ = self.decode(init() + update(rect(0, 0, 1, 1, encoding=-223), rect(0, 0, 1, 1, [0])))
+        self.assertEqual([], frames)
+        self.assertIn('Invalid RFB desktop-size rectangle', end)
+
+    def test_the_game_may_switch_to_1280_by_720_while_it_runs(self):
+        init, update, rect = _decoder.init, _decoder.update, _decoder.rect
+        # The 2x2 desktop becomes 1280x720 (what the Thor's display did); the next update paints one pixel of it,
+        # at a place the old size did not have. The receiver goes on: one frame at the new size.
+        frames, end, _ = self.decode(init() + update(rect(0, 0, 1280, 720, encoding=-223)) + update(rect(1279, 719, 1, 1, [7])))
+        self.assertIn('EOFException', end)
+        self.assertEqual([(frame[1], frame[2]) for frame in frames], [(1280, 720)])
+        self.assertEqual(frames[0][3][-1], 0xff000007)
+        self.assertEqual(len(frames[0][3]), 1280 * 720)
+        source = (ROOT / 'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/InteractiveRfbClient.java').read_text()
+        self.assertIn('public static final int MAX_WIDTH = 1920;', source)
+        self.assertIn('public static final int MAX_HEIGHT = 1200;', source)
 
 
 if __name__ == '__main__':

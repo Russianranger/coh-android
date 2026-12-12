@@ -1,0 +1,27 @@
+diff --git a/MapServer/src/player/parseClientInput.c b/MapServer/src/player/parseClientInput.c
+index 0569b42..eb5d4f2 100644
+--- a/MapServer/src/player/parseClientInput.c
++++ b/MapServer/src/player/parseClientInput.c
+@@ -312,6 +312,22 @@ void setInitialPosition(Entity *e, int new_character)
+         if (!door)
+             svrSendPlayerError(e,"Can't find spawn: %s on this map(sent from previous map)\n",e->spawn_target);
+     }
++    else if ((e->db_flags & DBFLAG_MISSION_ENTER) && db_state.is_static_map)
++    {
++        // ArmPort: a zone is never entered as a mission. The flag is set when a player is sent
++        // into a mission map and cleared by that map on arrival; a session that ends before
++        // the mission map has saved the player leaves it in the database, and the next login
++        // is on the zone (the DbServer sends every login to the static map). The lookup of
++        // "MissionStart" below then found one of the zone's own spawn points of that name at
++        // random (Thor 0.13.91: Mercy Island, an office lobby about 1,300 feet from the
++        // mission door) or none (an error to the player). The player returns to where they
++        // stood when they entered the door, turned around, as when a mission is left.
++        dest_pyr[1] = addAngle(dest_pyr[1], RAD(180));
++        printf("ARMPORT_MISSION_GONE_V1 map_id=%d name=\"%s\" pos=%.1f,%.1f,%.1f\n",
++               db_state.map_id, e->name, dest_pos[0], dest_pos[1], dest_pos[2]);
++        fflush(fileGetStdout());
++        // door is NULL, so we will get position set correctly below
++    }
+     else if (e->db_flags & DBFLAG_MISSION_ENTER)
+     {
+         door = dbFindSpawnLocation("MissionStart");

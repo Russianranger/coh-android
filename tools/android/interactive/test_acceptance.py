@@ -290,7 +290,8 @@ public final class ClientAcceptanceHost {
             case "missing_png": frames.get(0).remove("png_verified"); break;
             case "blank_frame": frames.get(0).put("non_uniform",false); break;
             case "bad_hash": frames.get(0).put("png_sha256","not-a-hash"); break;
-            case "wrong_size": frames.get(0).put("source_width",1024); break;
+            // 14.0.1: the game's screen may be any size the app shows (it was 800x600 only); beyond that is refused.
+            case "wrong_size": frames.get(0).put("source_width",1921); break;
             case "short_span": for(int i=0;i<3;i++) frames.get(i).put("captured_elapsed_ms",1000+i*100); break;
             case "before_window": frames.get(0).put("captured_elapsed_ms",999); break;
             case "after_window": frames.get(2).put("captured_elapsed_ms",3501); break;

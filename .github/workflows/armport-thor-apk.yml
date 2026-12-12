@@ -1,8 +1,9 @@
 name: ArmPort Thor APK (M5 candidate)
 
 # User-authorized M5 development: build and sign COH Atlas
-# Gameplay 0.13.47, the 0.13.36 app plus the ARM64 client option, for the M5
-# Thor play test. Uploads a workflow artifact only; no release is published.
+# Gameplay 14.0.6, the 0.13.36 app plus the ARM64 client option, for the M5
+# Thor play test. Uploads a workflow artifact; publish_release=true (only for a
+# user-approved candidate) also publishes it as a GitHub pre-release.
 on:
   # Dispatch only, with an explicit package run: a default or push build could
   # silently embed an older client (Sol 5661731725, Astra 5671483734).
@@ -13,6 +14,33 @@ on:
         required: true
       server_metrics:
         description: Include the two-variant server package qualified by this exact runtime run
+        type: boolean
+        required: false
+        default: false
+      server_option:
+        description: With server_metrics, keep the shipping MapServer and add the Thor metrics server as an opt-in second archive
+        type: boolean
+        required: false
+        default: false
+      external_maps_run_id:
+        description: Optional successful armport-external-maps-dbserver run - its DbServer replaces the level-up one (map requests; the game's own zone travel)
+        required: false
+        default: ''
+      zone_beacons_run_id:
+        description: Optional successful armport-zone-beacons run (map 71; 0.13.65) - the APK itself carries that graph
+        required: false
+        default: ''
+      navigation_maps_run_id:
+        description: Optional successful armport-zone-beacons pack run - the APK pins its navigation map pack (imported like the asset pack)
+        required: false
+        default: ''
+      proot_ioctl:
+        description: Build this head's PRoot for Android (patches 0004 to 0006) and add it as the second PRoot build (0.13.69)
+        type: boolean
+        required: false
+        default: false
+      publish_release:
+        description: Publish the signed APK as a GitHub release (user-approved only; 14.0.x are full releases since the owner asked for 14.0.1 as one)
         type: boolean
         required: false
         default: false
@@ -28,6 +56,11 @@ concurrency:
 env:
   M4_RUN_ID: ${{ inputs.m4_run_id }}
   SERVER_METRICS: ${{ inputs.server_metrics }}
+  SERVER_OPTION: ${{ inputs.server_option }}
+  EXTERNAL_MAPS_RUN_ID: ${{ inputs.external_maps_run_id }}
+  ZONE_BEACONS_RUN_ID: ${{ inputs.zone_beacons_run_id }}
+  NAVIGATION_MAPS_RUN_ID: ${{ inputs.navigation_maps_run_id }}
+  PROOT_IOCTL: ${{ inputs.proot_ioctl }}
   SIGNER_RUN_ID: '36731428735'
   DONOR_ASSET_ID: '635975286'
 
@@ -56,6 +89,9 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$M4_RUN_ID"
+          if [ "$SERVER_OPTION" = true ] && [ "$SERVER_METRICS" != true ]; then
+            echo '::error::server_option needs server_metrics (its qualified runtime run)'; exit 1
+          fi
           R="$GITHUB_REPOSITORY"
           q=$(gh api "repos/$R/actions/runs/$M4_RUN_ID" --jq '[.path,.status,.conclusion]|join(" ")')
           [ "$q" = ".github/workflows/armport-app-runtime.yml completed success" ] || {
@@ -119,19 +155,109 @@ jobs:
             --build-run-json "$RUNNER_TEMP/server-build-run.json" --repository-commit "$GITHUB_SHA" \
             --server-run-id "$server" --client-run-id "$client" --data-run-id "$data"
           echo "::notice title=ArmPort server provenance::native build $server at $GITHUB_SHA; retained runtime $M4_RUN_ID passed; Thor server built/source-checked but not runtime/device validated"
+      - name: Record the on-demand zone DbServer build run
+        if: env.EXTERNAL_MAPS_RUN_ID != ''
+        env: {GH_TOKEN: '${{ github.token }}'}
+        run: gh api "repos/$GITHUB_REPOSITORY/actions/runs/$EXTERNAL_MAPS_RUN_ID" > "$RUNNER_TEMP/external-maps-run.json"
+      - uses: actions/download-artifact@v4
+        if: env.EXTERNAL_MAPS_RUN_ID != ''
+        with:
+          name: armport-external-maps-dbserver
+          path: ${{ runner.temp }}/external-maps-dbserver
+          run-id: ${{ env.EXTERNAL_MAPS_RUN_ID }}
+          github-token: ${{ github.token }}
+      - name: Record the zone beacon graph run
+        if: env.ZONE_BEACONS_RUN_ID != ''
+        env: {GH_TOKEN: '${{ github.token }}'}
+        run: gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ZONE_BEACONS_RUN_ID" > "$RUNNER_TEMP/zone-beacons-run.json"
+      - uses: actions/download-artifact@v4
+        if: env.ZONE_BEACONS_RUN_ID != ''
+        with:
+          name: coh-zone-beacons-71
+          path: ${{ runner.temp }}/zone-beacons
+          run-id: ${{ env.ZONE_BEACONS_RUN_ID }}
+          github-token: ${{ github.token }}
+      - name: Record the navigation map pack run
+        if: env.NAVIGATION_MAPS_RUN_ID != ''
+        env: {GH_TOKEN: '${{ github.token }}'}
+        run: gh api "repos/$GITHUB_REPOSITORY/actions/runs/$NAVIGATION_MAPS_RUN_ID" > "$RUNNER_TEMP/navigation-maps-run.json"
+      - uses: actions/download-artifact@v4
+        if: env.NAVIGATION_MAPS_RUN_ID != ''
+        with:
+          name: coh-navigation-maps
+          path: ${{ runner.temp }}/navigation-maps
+          run-id: ${{ env.NAVIGATION_MAPS_RUN_ID }}
+          github-token: ${{ github.token }}
       - uses: actions/download-artifact@v4
         with:
           name: coh-client-interactive-signing
           path: ${{ runner.temp }}/coh-retained-signing
           run-id: ${{ env.SIGNER_RUN_ID }}
           github-token: ${{ github.token }}
-      - name: Build and sign COH Atlas Gameplay 0.13.47
+      # 0.13.69: the second PRoot build. Same pinned source, NDK and recipe as the donor's
+      # libproot.so (run 36364550345) plus android/native/proot patches 0004 to 0006; two compiler jobs.
+      - name: Android NDK 27.2.12479018 for the second PRoot build
+        if: inputs.proot_ioctl
+        run: timeout 900 sdkmanager 'ndk;27.2.12479018'
+      - id: talloc-source
+        if: inputs.proot_ioctl
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/talloc-source
+          key: armport-talloc-dc46c40b9f46bb34dd97fe41f548b0e8b247b77a918576733c528e83abd854dd
+      - uses: actions/download-artifact@v4
+        if: inputs.proot_ioctl && steps.talloc-source.outputs.cache-hit != 'true'
+        with:
+          name: coh-diagnostic-runtime-inputs
+          path: ${{ runner.temp }}/accepted-runtime
+          run-id: 36364550345
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        if: inputs.proot_ioctl && steps.talloc-source.outputs.cache-hit != 'true'
+        with:
+          name: coh-proot-android-source-and-build
+          path: ${{ runner.temp }}/accepted-proot
+          run-id: 36364550345
+          github-token: ${{ github.token }}
+      - name: Recover the exact pinned talloc source from retained runtime artifacts
+        if: inputs.proot_ioctl && steps.talloc-source.outputs.cache-hit != 'true'
+        run: |
+          python3 tools/android/extract_talloc_source.py --assets "$RUNNER_TEMP/accepted-runtime" \
+            --bundle "$RUNNER_TEMP/accepted-proot/proot-corresponding-sources.tar.gz" \
+            --output "$RUNNER_TEMP/talloc-source/talloc-2.4.3.tar.gz"
+      - name: Build this head's PRoot for Android ARM64 (patches 0001-0004)
+        if: inputs.proot_ioctl
+        run: |
+          armport/scripts/step.sh "ArmPort Android PRoot build" python3 tools/android/build_proot.py \
+            --target android-arm64 --ndk "$ANDROID_HOME/ndk/27.2.12479018" --output out/android/native --jobs 2 \
+            --talloc-archive "$RUNNER_TEMP/talloc-source/talloc-2.4.3.tar.gz"
+          python3 - <<'EOF'
+          import json
+          r = json.load(open('out/android/native/arm64-v8a/proot-build-receipt.json'))
+          print('::notice title=ArmPort Android PRoot::' + json.dumps({k: r.get(k) for k in (
+              'target', 'status', 'source_commit', 'ndk_version', 'compiler', 'files', 'patches',
+              'ioctl_command_filter_patch', 'corresponding_sources')}))
+          EOF
+      - name: Build and sign COH Atlas Gameplay 14.0.6
         env: {COH_INTERACTIVE_KEYSTORE_PASSWORD: android}
         run: |
           mkdir -p out/thor
           server_args=()
           if [ "$SERVER_METRICS" = true ]; then
             server_args=(--server-metrics "$RUNNER_TEMP/qualified-server-metrics" --runtime-run-id "$M4_RUN_ID" --baseline-root "$GITHUB_WORKSPACE/server-baseline")
+            if [ "$SERVER_OPTION" = true ]; then server_args+=(--server-option); fi
+          fi
+          if [ -n "$EXTERNAL_MAPS_RUN_ID" ]; then
+            server_args+=(--external-maps-dbserver "$RUNNER_TEMP/external-maps-dbserver" --external-maps-run-json "$RUNNER_TEMP/external-maps-run.json")
+          fi
+          if [ -n "$ZONE_BEACONS_RUN_ID" ]; then
+            server_args+=(--zone-beacons "$RUNNER_TEMP/zone-beacons" --zone-beacons-run-json "$RUNNER_TEMP/zone-beacons-run.json")
+          fi
+          if [ -n "$NAVIGATION_MAPS_RUN_ID" ]; then
+            server_args+=(--navigation-maps "$RUNNER_TEMP/navigation-maps" --navigation-maps-run-json "$RUNNER_TEMP/navigation-maps-run.json")
+          fi
+          if [ "$PROOT_IOCTL" = true ]; then
+            server_args+=(--proot-ioctl out/android/native/arm64-v8a)
           fi
           armport/scripts/step.sh "ArmPort Thor APK build" python3 armport/app/build_thor_apk.py \
             --donor-apk "$RUNNER_TEMP/donor/COH-Atlas-Gameplay-0.13.36.apk" \
@@ -139,7 +265,7 @@ jobs:
             --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
             --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --keystore "$RUNNER_TEMP/coh-retained-signing/coh-client-interactive.jks" \
-            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-0.13.47.apk "${server_args[@]}"
+            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-14.0.6.apk "${server_args[@]}"
       - name: Remove retained signing material
         if: always()
         run: rm -rf "$RUNNER_TEMP/coh-retained-signing"
@@ -151,14 +277,453 @@ jobs:
           keep = {k: r[k] for k in ('apk', 'bytes', 'sha256', 'version_name', 'version_code',
                   'signer_certificate_sha256', 'replaced_members', 'added_members', 'changed_runtime_payloads',
                   'retained_members', 'armport_client')}
+          if 'external_maps_dbserver' in r:
+              keep['external_maps_dbserver'] = r['external_maps_dbserver']
+          if 'zone_beacons' in r:
+              keep['zone_beacons'] = r['zone_beacons']
+          if 'navigation_map_pack' in r:
+              keep['navigation_map_pack'] = r['navigation_map_pack']
+          if 'proot_ioctl_filter' in r:
+              keep['proot_ioctl_filter'] = {k: r['proot_ioctl_filter'][k] for k in ('switch', 'default', 'members', 'compiler')}
           if 'server_metrics_qualification' in r:
               keep['server_metrics_qualification'] = r['server_metrics_qualification']
               keep['server_metrics_runtime_validated'] = r['server_metrics_runtime_validated']
+              keep['server_metrics_placement'] = r['server_metrics_placement']
           print('::notice title=ArmPort Thor APK::' + json.dumps(keep))
           EOF
       - uses: actions/upload-artifact@v4
         with:
-          name: coh-atlas-gameplay-0.13.47-apk
+          name: coh-atlas-gameplay-14.0.6-apk
           path: out/thor/
           retention-days: 30
           if-no-files-found: error
+
+  release:
+    if: inputs.publish_release
+    needs: apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: coh-atlas-gameplay-14.0.6-apk
+          path: apk
+      - name: Publish the 14.0.6 release
+        env: {GH_TOKEN: '${{ github.token }}'}
+        run: |
+          set -euo pipefail
+          cd apk
+          test -f COH-Atlas-Gameplay-14.0.6.apk
+          sha256sum COH-Atlas-Gameplay-14.0.6.apk > COH-Atlas-Gameplay-14.0.6.apk.sha256
+          # The pack this APK pins (its build report's record names the pack's release).
+          pack=$(python3 -c "import json, sys; r = json.load(open('thor-apk-build-report.json')).get('navigation_map_pack'); print('https://github.com/' + sys.argv[1] + '/releases/tag/' + r['release_tag'] if r else 'its release (see the test sheet)')" "$GITHUB_REPOSITORY")
+          cat > notes.md <<EOF
+          COH Atlas Gameplay 14.0.6 for the AYN Thor: single-player City of Heroes, client and servers on the device.
+
+          Source ${GITHUB_SHA} on ${GITHUB_REF_NAME}; APK run ${GITHUB_RUN_ID}; qualified app runtime ${M4_RUN_ID}.
+          In-place update over the installed app; it keeps app data, the saved hero and imported assets.
+          The next release after 14.0.3 (Android version code 119 after 118), published as a full release like it.
+
+          New in 14.0.6 (owner, 2026-12-12, after 14.0.5 on the Thor: "This worked"; "For the
+          controller mapping ... I would also like, similar to the power sets, to have those
+          actions as bubbles that can be dragged and dropped, and the ability to edit the radial
+          menus easily. There are some radial menus that incorporate several travel powers at
+          once when in reality a hero will likely only have one or two"):
+          - The arranging screen's list can show the actions instead of the hero's powers
+            ("List: powers / actions"): every action as a bubble, a group a row (rings, the three
+            trays, movement, targeting, windows, pets, controller and mouse, inspirations). Drag
+            one onto a block; tap one for its name.
+          - A ring can be arranged in place of the buttons ("Arranging: buttons / ... ring"): its
+            eight slices are shown; drag a power or an action onto a slice, drag a slice onto
+            another to exchange them, drag a slice out of the ring to empty it. A tap on a slice
+            names what it holds and says when this hero does not have that power; a second tap
+            opens its menu.
+          - In a ring, "Empty the slices with powers this hero does not have" clears them in one
+            step (with a layout per hero, each hero keeps its own rings).
+          - Not in this release: the vendor for the store and veteran powers. The powers a hero
+            gets from "Unlock all content" today are 40 costume powers and about 40 prestige
+            powers, travel powers and pets; taking them away needs the vendor first.
+          - Not shown in CI: all of the above on a device (their rules run in desktop tests).
+
+          From 14.0.5 (owner, 2026-12-09, after 14.0.4 on the Thor: "I tried logging into a second
+          character, but it crashed right when the zone loaded"; "we need a way to setup control
+          templates per character"; "I would like powers to be displayed up to 3 rows, and that
+          tapping on a power or existing control puts a message showing what the power name or
+          action is"):
+          - Fixed: a second hero saved in another zone than the first. The game had started the
+            second hero's zone and the hero was entering it when the session's own check compared
+            that hero's saved zone with the zone of the hero that had been left, and ended the
+            session ("The game started Mercy Island for Prima, who is saved in Atlas Park").
+            Nothing was moved or changed. The check now uses the zone the hero entered.
+          - A controller layout for each hero. The layout saved so far is the default: a hero
+            without its own uses it. Save in the arranging screen (or the bindings dialog) with a
+            hero in the world saves for that hero; the arranging screen asks whether it should
+            also become the default. When another hero enters, its layout is taken and the game
+            follows it by itself. "Copy from…" in the arranging screen takes the default layout
+            or another hero's as a start. Layouts are kept by the hero's number in the saved
+            game; the mouse look setting at entry follows the layout used last.
+          - The arranging screen shows up to three rows of powers at a time, each row under its
+            power set's name.
+          - A tap on a power names it and its set. A tap on a block says what the button does
+            alone and with each trigger; a second tap on that block opens its menu.
+          - Not shown in CI: the arranging screen and the layouts (no Android code runs there;
+            their rules run on a desktop), and a second hero in another zone (CI's two heroes are
+            both in Atlas Park; the fix is covered by a test of the check itself).
+
+          From 14.0.4 (owner, 2026-12-08, after 14.0.3 on the Thor: "The fix seemed to have worked";
+          "we need the ability to log out to character screen and play a different character, I'm
+          still blocked there"; "Powersets at character creation should always be unlocked"; "There
+          should be a way to change the powers to drag and drop based on power set"):
+          - Another saved hero in the same launch. After a hero has played, the game's character
+            list (the game's Quit menu, "Quit to character select") lets another saved hero enter.
+            The session follows that hero: its zone is started by the game's own request, the
+            app's Save character / log out is for that hero, and the controller HUD shows its
+            powers. Each hero starts where it was saved. Making or deleting a hero after one has
+            played is still refused with a message, and so is another hero in a launch in which
+            the creator was opened: use Save character / log out, Finish and Play for those.
+          - Power sets at character creation are always open: every primary and secondary set,
+            every power pool and every archetype the game's store sold, whether "Unlock all
+            content" is on or off. Veteran rewards and costume pieces still follow that option
+            (a vendor for them is planned).
+          - The arranging screen shows the hero's powers one power set at a time. The arrows go
+            from set to set, the "Power set" button jumps to one, and a block's menu asks for the
+            set first.
+          - Not shown in CI: the arranging screen (no Android code runs there), the creator's set
+            lists on a device, and a second hero in another zone than the first (CI's two heroes
+            are both in Atlas Park).
+
+          From 14.0.3 (owner, 2026-12-08, after 14.0.2 on the Thor: "The resolution is working, no
+          issues there. When attempting to edit the consoleport ui, the movement worka, but after
+          saving it the controls mess up, the mouse doesnt engage mouse look, the chat box
+          continuously gets typed into, its like thw controls shift"):
+          - What happened: each layout gives its commands their keys in the layout's order, so a
+            changed layout moves commands to other keys. On Save the app used the new keys at once
+            and typed /bind_load into the game's chat line for the game to follow; nothing told
+            it whether the game had. The session's report shows that line typed once after Save
+            and the game never taking the mouse look key again. It does not show which key went
+            wrong. When the game keeps the old layout, every button runs another command, and an
+            open chat line takes the keys' letters: what you saw.
+          - The game now follows the layout by itself: it reads the bind file again when it
+            changes and says which one it has loaded. The app types nothing, at entry or after
+            Save. The buttons wait until the game names the saved layout (a moment; a button
+            pressed in between says "The game is loading this layout").
+          - While the game's chat line is open the controller's commands rest and say so, and B
+            closes the line. Before, their keys were typed into it.
+          - CI replaces the layout the way Save does, types nothing, and requires the game to load
+            it and to run a moved command on its new key and not on the old one.
+          - Not shown in CI: the arranger and the Save button themselves (no Android code runs
+            there); the app's waiting and the B button on the device.
+
+          From 14.0.2 (owner, 2026-12-07, after 14.0.1 on the Thor: "The storage fix worked great
+          ... The resolution however, did not. The screen is off center"; and after trying the
+          app's own setting: "i tried that and it didnt work"):
+          - What happened in 14.0.1: at 1280 x 720 the display had that size, but the game's picture
+            stayed 800 x 600 in a corner, whether the size was chosen in the game's options window
+            or in the app's Options tab before Play. The cause was in the app's own launcher: it
+            keeps the game's window in place, and it still kept it at 800 x 600 whatever size the
+            launch had asked for. 14.0.1 added the size list without changing that.
+          - The launcher keeps the game's window at the size of the launch.
+          - The game no longer changes the screen size while it runs. A size chosen in its options
+            window is answered with a message ("The screen size is set when the game starts. The
+            next launch will use 1280 x 720.") and the app starts the next launch at that size.
+          - The setting is on the Options tab: "Game screen size for next launch" (800 x 600,
+            1024 x 768, 1280 x 720, 1280 x 960, 1600 x 900, 1920 x 1080). A size the app does not
+            offer is refused with a message that says so.
+          - The size applies to the ARM64 client. The x86 fallback client stays at 800 x 600.
+          - CI now starts the game at 1280 x 720 and requires at the login screen that the picture
+            fills the display (before the fix it showed the Thor's picture in a corner), and asks
+            the running game for another size and requires that it keeps its size. Play at a
+            larger size, touch and the frame rate there are for the Thor to show.
+          From 14.0.1 (owner's requests of 2026-12-07, after the Thor tests of 0.13.100; the storage
+          clean-up worked on the Thor that day: 73.6 GB removed after one scan, nothing failed):
+          - Arrange the controller HUD on the game: Setup tab, "Arrange the controller HUD (on the
+            game)", while a hero is in the world. Tap a block for a menu (a tray slot of bar 1, 2
+            or 3, a power of this hero, an inspiration, another action, a ring, nothing), drag one
+            block onto another to swap them, drag a power from the row of the hero's powers onto
+            a block. Drag anywhere else to move the HUD. The toolbar has its size, how strong it
+            is drawn (opacity), and its colours.
+          - The HUD takes the hero's side: blue for a hero, red for a villain, grey for Praetoria.
+            "Colours" in the toolbar picks one by hand.
+          - Mouse look is ready when the hero enters the world: the game loads the controller
+            binds and starts the look itself at that moment. On Atlas Park the app also saw the
+            hero up to a minute late; that is fixed.
+          - Storage is one screen: "Storage: see and remove old data" scans once, lists what can go
+            in blocks with their sizes, ticked as suggested; "Remove ticked" removes them all in
+            one go without another scan.
+          - The app's display takes sizes up to 1920 x 1200 (in 0.13.100, 1280 x 720 ended the
+            session).
+          From 0.13.100 (owner's requests of 2026-12-03, after the Thor test of 0.13.99: "The
+          implementation of the controls is great, but we need to tweak it a bit"):
+          - The controller HUD shows the game's own pictures for what the tray slots hold (powers,
+            inspirations, macros), and for buttons and ring slices bound to a power or an
+            inspiration by name. The game writes each picture once into the app's folder.
+          - The right stick has two modes. Mouse look: it turns the camera, the cursor is hidden and
+            held at the middle of the screen; the left stick walks and steps sideways as before.
+            Free cursor: it moves the cursor as in 0.13.99. R3 switches (the nearest enemy moved to
+            LT + R3); a touch on the game or a dialog of the game also brings the cursor. Settings in
+            "ConsolePort bindings": the start mode and the turning speed.
+          From 0.13.99 (owner's requests of 2026-12-03, after the Thor test of 0.13.98):
+          - A controller layer in the style of ConsolePort (staged in PR 13, reviewed and installed):
+            hold LT, RT or both for the three power trays on the buttons, D-pad rings for travel,
+            pets, windows and inspirations, an Interact button, and a button HUD over the game.
+            Setup tab: "ConsolePort-style controller (beta)", off by default; tick it before Play.
+            The keyboard is the top of the Windows ring (and a controller action of the ordinary
+            profile): it types a chat line or a slash command into the game.
+          - The hero may go to the game's character list ("Quit to character select") and come
+            back in the same launch; until 0.13.98 the save check then failed. Another hero is
+            refused by the list with a message until the launch ends: the session follows one hero.
+          The test sheet lists what the review of the controller layer changed, and what CI could
+          and could not show of it.
+          From 0.13.98 (owner's report of 2026-12-02 from the Thor test of 0.13.97: the mission's
+          navigation data worked, "but after doing mission objectives and leaving, it crashed to
+          the launcher menu immediately"):
+          - Finishing a mission and leaving no longer ends the session. A mission that is over is
+            shut down by its server the moment the last player leaves; the session took that exit
+            for a failure before it had seen the hero arrive back in the zone, and stopped
+            everything. It now waits up to five minutes for that arrival. CI had only left missions
+            that were not over, whose server stays; its mission test now finishes the mission first.
+          From 0.13.97 (owner's request of 2026-12-01: "Start the large maps now"):
+          - Navigation data for the large mission maps: outdoor missions, large story-arc maps,
+            safeguard and mayhem missions and trial maps. They are a further part of the
+            navigation map pack (${pack}), imported once with "Import asset or map pack part".
+            The zone part and the first mission part stay in use; the app names the file it
+            still needs. The test sheet says which maps have no navigation data and why.
+          From 0.13.96 (owner's request of 2026-11-30, from the Thor test of 0.13.95):
+          - Navigation data for mission maps. In 0.13.95 a mission's server said "Beacon file
+            not loaded", so its enemies and your pets could not walk to a target. The
+            navigation map pack has parts for mission maps (${pack}); the app installs
+            a mission's map when that mission starts, after checking it against your game
+            data. Needs the Test option "Start mission maps" and the pack's mission parts.
+          - A supergroup base has no navigation data: a base is built from the database, not
+            from a map file.
+          From 0.13.95 (owner's request of 2026-11-30):
+          - A fourth tab, Commands. Its buttons type a chat command into the game for you, as
+            "Save character / log out" does. The first three: "Create supergroup" (asks for a
+            name, then types /sgcreate with it), "Enter base" (/enterbase) and "Exit base"
+            (/exitbase). Enter base needs the Test option "Supergroup bases" ticked before Play.
+          - The game client no longer goes on drawing its windows after it has left for the
+            login screen in the middle of drawing them. A CI run of this version's first build
+            lost the client that way two seconds after /quittologin (46487856366); the cause
+            of that early leave is not known, and the client now reports it.
+          From 0.13.94 (owner's requests of 2026-11-29):
+          - A login of your own. Options tab, "Game login": a name and a password for the
+            game's login screen in place of COHLOCAL / offline. The game checks what is typed
+            and then continues with the same saved heroes; only the password's key is stored.
+            A lock on the login screen, not encryption of the saved game.
+          - Quick login (same place): the game's login screen submits by itself and the
+            character list follows. No password is asked for then.
+          - A hero can be deleted in the game's character list. The session follows the
+            deletion with the database server's own record of it. The last saved hero cannot
+            be deleted (its delete button is off).
+          - Supergroup bases, as a test option (Options, Test: "Supergroup bases"): /sgcreate
+            and a name makes your hero's own supergroup, /enterbase enters its base, /exitbase
+            leaves it. The base's server is started like a mission map's.
+          From 0.13.93 (from the second Thor test of 0.13.91, 2026-11-28):
+          - The mission marker no longer leads into a lobby. On the Thor, in front of an
+            Arachnos office lobby on Mercy Island, the compass star for Ralakar's mission
+            pointed at the lobby's own door: inside at the way out, outside at the way back in.
+            The mission door was 420 yards away. The server routes a marker with the zone's
+            navigation data, and the generated data holds points with no links to anything
+            (125 on Mercy Island, eight where that lobby's exit puts a hero; 857 across 31 of
+            the 64 zones in the map pack). A hero standing on one counted as cut off from the
+            zone. The zone server now leaves such points out when it looks for a hero's place.
+          - The zone server records each answer it gives for a marker, so a report shows where
+            a marker was sent.
+          From 0.13.92 (from the first Thor test of 0.13.91, 2026-11-28):
+          - A hero whose session ended inside a mission comes back at the mission door. On the
+            Thor, Ralakar's record still said "entering a mission" from the session 0.13.90 cut
+            short. The mission no longer existed, and the zone server put him at one of Mercy
+            Island's own mission start points instead: an Arachnos office lobby about 1,300
+            feet from his mission. Its doors belong to other missions ("You cannot enter").
+            The zone server now returns such a hero to where he stood when he entered the door.
+          - No mission was asked for in that test, so the 0.13.91 change below has still not
+            run on a device.
+          From 0.13.91 (from the Thor test of 0.13.90, 2026-11-28):
+          - A mission map no longer ends the session. The guest's own watch on the game's
+            window did not recognise the window's title inside Ralakar's mission (the map's
+            name in capital letters, ending ".TXT") and stopped a healthy session 0.6 s after
+            the briefing appeared.
+          - The close on 0.13.89 was Android's low-memory killer (reason LOW_MEMORY, in the
+            foreground, 8 GB available). Not prevented; the game side's memory figures are now
+            taken every two seconds while a zone's files are laid out.
+          - "Runtime cleanup needs attention": the process that the cleanup could not inspect
+            is looked at again for two seconds and named in the report.
+          Missions had no navigation data in that version (0.13.96 and 0.13.97 add it, with the pack's mission parts).
+          From 0.13.90: a recovered export carries android-interruption.json and operation.log;
+          every export holds Android's last 16 exit records.
+          From 0.13.89 (seen on the Thor 2026-11-27: the saved game opened, the Primalist was played
+          and saved):
+          - The zone starts again after an update. 0.13.88 changed one of the Primalist's files, and a
+            phone that had run 0.13.85 to 0.13.87 with the Primalist held shared server data made
+            with the old file. 0.13.88 tried to replace it, refused the Primalist's own files in it
+            ("Shared server data tree holds a regular file") and every start ended in the game's
+            "Map failed to start". Nothing was lost. 0.13.89 keeps the old data for the 13 folders
+            the Primalist does not touch and makes only the two it does.
+          - When a zone's preparation fails, the status line names the first failure and not only
+            "Earlier Atlas preparation did not complete".
+          - Updating from 0.13.88 or earlier, the first launch compiles the Primalist's definitions
+            once (several minutes more for that one start). From 0.13.89 there is nothing to redo.
+          Shown in CI: a Primalist made and saved with the content of 0.13.87, then reopened with
+          this version's content on the same kept data (the "update" run; no CI run had updated
+          before). Not shown: the phone's exact state (one tree of all folders from 0.13.85, half
+          opened by 0.13.88's failed start), which is covered by unit tests on the real staging code.
+          From 0.13.88 (not yet seen on the Thor past the character list):
+          - A saved game that holds a Primalist opens again. In 0.13.87 (and before) the saved
+            heroes were checked before the Primalist's class name was known to the check, so
+            every launch stopped at "Character attribute is absent from the accepted mapping:
+            ents.class" (with or without "Start mission maps"). Nothing was changed in the saved game.
+          - A hero made in the character list: the launch now ends "Session finished" (0.13.87
+            saved and proved the hero, then reported the session as failed), and Show FPS and
+            the 10 / 30 / 60 buttons work for that hero.
+          - The Primalist's icon shows in the character creator's archetype list (its
+            definition named the picture in a way only the in-game windows understood). The
+            large picture beside the list is still missing; no such art exists.
+          Shown in CI: a Primalist is created, saved and reopened, and its icon is in the
+          creator's archetype list. Not shown: anything on Android.
+          From 0.13.87 (on the Thor: a second hero was made beside the first and saved):
+          several heroes in one account.
+          - "Play" opens the game's own character list. Choose any saved hero and Enter Game,
+            or make a new hero in an empty slot. There is no "Switch hero slot" step.
+          - The zone of the hero you played last is prepared while the game starts. If you
+            enter with another hero, or with a new one, its own zone is started then (a new
+            hero's zone is its starting zone; no hero is moved to another zone).
+          - A hero made from the character list is saved and proved like a first hero; the
+            other heroes of the account are checked to be unchanged.
+          - A hero whose creation was interrupted before its first zone started is removed at
+            the next "Play" (it has no class or costume and the game cannot enter it); the
+            report keeps a copy of its rows.
+          - Not supported: deleting a hero in the character list (the session stops; nothing is
+            lost, but do not do it), and two heroes in one launch (Finish, then Play again).
+          - The two saved games of 0.13.85 (the second hero slot) stay separate and both keep
+            working: Setup, "Swap to the other saved game".
+          Shown in CI: a second hero made from the character list during "Play", saved, and a
+          later launch entered with the first hero while the second was the expected one. Not
+          shown: anything on Android (the app side is unit-tested only), a villain or Praetorian
+          second hero, more than two heroes.
+          From 0.13.86 (navigation with mission maps still unseen on the Thor):
+          - With "Start mission maps" ticked the zones keep their navigation data (in 0.13.85
+            every zone's navigation map was refused; one zone server took six minutes).
+          - The Primalist has an archetype icon.
+          - A first launch with the Primalist or "Unlock all content" prepares about 10,700
+            files, not 128,765, and keeps the other setting's server data.
+          - A launch is no longer marked failed when the hero slotted an enhancement and then
+            travelled to another zone.
+          - Plain status words in the menu; "Show test details and tools" on the Setup tab
+            brings back the check wording, counters, log and test buttons. Show FPS and the
+            10 / 30 / 60 FPS buttons are at the top of the Options tab. "Play", "Finish".
+          - Free memory is recorded every 30 seconds and kept across a stop by Android.
+          From 0.13.85 (on the Thor: the Primalist was created and played; the unlocks worked):
+          - Test option "Unlock all content": the one local account owns every store product and
+            every veteran (loyalty) reward, is a VIP, and has every pack and archetype access bit.
+            Thirteen developer test powers stay locked. Untick it and the locks return; what a
+            hero already took stays.
+          - Test option "Primalist archetype": the unfinished shapeshifting melee archetype, from
+            the definition files the owner supplied. Its name is added to the saved game's
+            database on the first launch with the option, at the end of the list. From then on
+            the archetype stays on whatever the box says, and versions before 0.13.85 no longer
+            open that saved game. Known gaps: no selection screenshots, no ancillary power
+            pools, and the balance was never shipped by the original developers.
+          - A second saved game: Setup, "Swap to the other saved game" (was "Switch hero slot").
+          Both options need "Fast server".
+          From 0.13.84 (not yet on the Thor when this was built; missions):
+          - Test option, off by default: "Start mission maps". With it a mission door (or a
+            mission the game sends you into) starts the mission's map like a zone: the zone you
+            came from stays loaded for the way out, and a loaded spare zone server takes the
+            mission if one is waiting. Without it a mission map is refused as before.
+            Shown in CI: the game asked for a level 1 office mission's map, the map was started,
+            the game loaded it, and the hero left it for the zone and saved. Not known before
+            the Thor: enemies and objectives, a mission entered by its door, and the mission
+            files in the shared zone data (CI has no zone asset pack). Mission maps had no
+            navigation data then (0.13.96 and 0.13.97 add it), so enemies stood still. The first session with the option
+            prepares the shared zone data once more (a few minutes).
+            Leave the mission before you save. A hero saved inside a mission is kept and
+            reopens in the zone it entered from, but that launch is reported as failed.
+          - A hero whose last session ended inside a mission can be reopened (it could not
+            before: the app refused the saved position).
+          - A long session can make more trips: up to 128 zone or mission starts and 48 spare
+            zone servers per session (32 and 12 before).
+          From 0.13.83 (not yet on the Thor when this was built):
+          - The menu has three tabs. Play: the commands of a session in the order they are
+            used. Options: the launch options. Setup: runtime, asset import, controller,
+            storage, test tools. What is happening is shown above the tabs.
+          - The options are in four categories. Recommended: the 19 that are ticked in a new
+            install. Optional: "Keep the zone you just left loaded" (on the Thor the way back
+            took 9-10 s instead of 21-31 s through the spare, and the lowest free memory was
+            3.5 GB instead of 4.9 GB). Test: options under test in a version. Experimental:
+            five that showed no clear benefit on the Thor.
+          - The FPS buttons come alive sooner again: the app acts on the zone server's "the
+            hero is in the zone" line within half a second instead of at its next 15-second
+            look (9-11 s on the Thor in 0.13.82).
+          - A launch is no longer marked failed because the hero gained enhancements in play.
+          From 0.13.82 (confirmed on the Thor): citizens have names; the FPS buttons no longer
+          wait 40-60 s and nothing pauses when they come alive; "Finish zone loading while the
+          game loads the zone" is on by default; "Keep prepared zone object files" stays
+          experimental (1-2 s gained per zone load, about 5 s lost on a first visit).
+          From 0.13.81:
+          - A trip starts sooner: the app looks for the game's request to start a zone twice
+            a second instead of every five seconds.
+          From 0.13.80 (from the Thor test of 0.13.79, 2026-11-21):
+          - A first visit no longer waits for the zone's navigation map: the app prepares the
+            navigation maps of every zone while a loaded spare waits, and stops at once when
+            you travel or save. A map that is not prepared yet is prepared in about 10 s
+            instead of 35 s.
+          - Visiting a new zone no longer makes the app check every other zone's navigation
+            map in full again in the next launch.
+          - The game's log says where its group-file loading time goes (one line per zone load).
+          From 0.13.79:
+          - "Keep a spare zone server loaded for travel" is a recommended option, on by
+            default.
+          - "Faster number emulation in zone servers", on by default. On the Thor it made no
+            measurable difference to an ordinary zone start; it shortens the one-time
+            preparation of a zone's collision meshes (2 s instead of 10 s for Mercy Island).
+          - The game's log keeps the stages of its own zone load: 5.5-6.8 s of its 7-8 s go to
+            loading the zone's group files.
+          From 0.13.78:
+          - Fast server: after loading a map, the zone server no longer reads a small bounds
+            file for each of about 500 library files (23-29 ms on the Thor; 1.8 s before the
+            change in CI).
+          From 0.13.76 (from the Thor test of 0.13.75, 2026-11-19):
+          - The options list starts with a line that says whether every option is at its
+            recommended setting and names the ones that are not, and a button "Restore
+            recommended options". The four 0.13.75 test launches ran with "Do not monitor
+            ordinary socket traffic" left unticked by an earlier test; that halves the frame rate.
+          - A spare zone server also takes a trip whose start options differ from its own only
+            by the game's "-transient" option, which has no effect on these servers.
+          Confirmed on the Thor in 0.13.75: a zone server started in 55-76 s (about 150 s in
+          0.13.73) with the object library list trusted, the collision meshes read back from a
+          file, and animations loaded on first use; no animation or collision problems were seen.
+          From 0.13.74: zone servers load an animation when a character first uses it ("Load zone
+          server animations when first used"), and Wine's server remembers where folders are
+          ("Remember folder locations in the Wine server"). In CI a zone server start fell from
+          95 s to 57 s; untick either one if a launch fails or characters stop animating.
+          From 0.13.73 (confirmed on the Thor: 60 frames a second at the cap): "Use performance
+          graphics" reaches the ARM64 client, and "Do not monitor ordinary socket traffic" keeps
+          the display server's frames out of the system-call monitor (the frame rate halves
+          without it).
+          From 0.13.70-72: Save after travelling is confirmed; "Fast server" and "Lighter
+          system-call monitor" are on by default, each with a tick box to go back; a zone's
+          navigation map check is skipped when its folders are unchanged.
+          The second PRoot build's source, build receipt and licence files are in the APK under
+          assets/proot-ioctl/ (PRoot: GPL-2.0-or-later; talloc: LGPL-3.0-or-later). The 0.13.36
+          PRoot program is still in the APK, byte for byte.
+          Other experiment, off by default: "Draw on the game's own thread (frame rate experiment)".
+          The navigation map pack has a new part for the large mission maps (${pack}); the
+          parts of pack 1.1.0 (zones and the first mission part) are unchanged and stay imported.
+          Unchanged: any character name the game accepts, one hero per saved game; every zone can
+          start; at most two zone servers (three with the optional one); supergroup bases are not served; the full-window view, gear button
+          and controller.
+          Test sheet: THOR-TEST-14.0.6.md.
+          EOF
+          if [ "$SERVER_OPTION" = true ]; then
+            echo "Servers: the CI-built MapServer with trusted prepared data by default (device-run in 0.13.69); unticking Fast server runs the 0.13.36 MapServer." >> notes.md
+          elif [ "$SERVER_METRICS" = true ]; then
+            echo "Servers: instrumented MapServer; trusted bins apply while Fast server is ticked (the default)." >> notes.md
+          else
+            echo "Servers: shipping MapServer, so the prepared server caches still load. The Fast server option has no effect in this build." >> notes.md
+          fi
+          gh release create "coh-atlas-gameplay-v14.0.6" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --latest --title "COH Atlas Gameplay 14.0.6" --notes-file notes.md \
+            COH-Atlas-Gameplay-14.0.6.apk COH-Atlas-Gameplay-14.0.6.apk.sha256
+          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v14.0.6"

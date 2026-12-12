@@ -26,6 +26,12 @@ static char console_text[CONSOLE_TEXT], previous_text[CONSOLE_TEXT];
 static size_t emitted_console;
 static int console_budget_reported;
 static DWORD owned_pid;
+/* 14.0.2: the size the game's window is kept at, the launch's (COH_CLIENT_SCREEN). Until 14.0.1 this
+   was 800x600 in the code below, whatever the launch asked: the launcher itself put the window back
+   to 800x600 every pass, so at any other size the picture sat in an 800x600 corner of the display
+   (Thor, 2026-12-07; Wine's own lines in CI run 48003530049 show the window resized to 800x600
+   after each of the game's own steps to 1280x720). */
+static int owned_width=800, owned_height=600;
 
 static BOOL CALLBACK position_owned_window(HWND window, LPARAM unused) {
     DWORD pid=0;
@@ -34,8 +40,8 @@ static BOOL CALLBACK position_owned_window(HWND window, LPARAM unused) {
     (void)unused;
     GetWindowThreadProcessId(window,&pid);
     if(pid!=owned_pid || !GetClassNameA(window,name,sizeof(name)) || strcmp(name,"CrypticWindow")) return TRUE;
-    if(GetWindowRect(window,&rect) && (rect.left || rect.top || rect.right!=800 || rect.bottom!=600))
-        SetWindowPos(window,NULL,0,0,800,600,SWP_NOZORDER|SWP_NOACTIVATE|SWP_ASYNCWINDOWPOS);
+    if(GetWindowRect(window,&rect) && (rect.left || rect.top || rect.right!=owned_width || rect.bottom!=owned_height))
+        SetWindowPos(window,NULL,0,0,owned_width,owned_height,SWP_NOZORDER|SWP_NOACTIVATE|SWP_ASYNCWINDOWPOS);
     return TRUE;
 }
 
@@ -147,6 +153,23 @@ static const char *launch_policy(int argc, const char *mode, int *generate, unsi
     }
     return NULL;
 }
+/* 14.0.1: the game's screen size (owner, 2026-12-07: "enable the ability to change the
+   resolution"). COH_CLIENT_SCREEN is "WIDTHxHEIGHT"; only the sizes the app offers are
+   taken, anything else is 800x600 as before. The guest starts the X display at this size. */
+static const int client_screens[][2]={{800,600},{1024,768},{1280,720},{1280,960},{1600,900},{1920,1080}};
+static void client_screen(const char *value, int *width, int *height) {
+    size_t index;
+    int w=0, h=0, digits=0;
+    const char *at=value;
+    *width=800; *height=600;
+    if(!value || *value=='0') return;
+    for(; *at>='0' && *at<='9' && digits<4; at++, digits++) w=w*10+(*at-'0');
+    if(digits<3 || *at!='x' || at[1]=='0') return;
+    for(at++, digits=0; *at>='0' && *at<='9' && digits<4; at++, digits++) h=h*10+(*at-'0');
+    if(digits<3 || *at) return;
+    for(index=0; index<sizeof(client_screens)/sizeof(client_screens[0]); index++)
+        if(client_screens[index][0]==w && client_screens[index][1]==h) { *width=w; *height=h; return; }
+}
 static int lifetime_expired(unsigned long lifetime_ms, unsigned long long now, unsigned long long deadline) {
     return lifetime_ms != 0 && now >= deadline;
 }
@@ -158,13 +181,20 @@ int main(int argc, char **argv) {
     int attached=0, generate=0;
     STARTUPINFOA si;
     PROCESS_INFORMATION pi;
-    char command[4096], executable[2048], message[512];
+    char command[4096], executable[2048], message[512], client_flags[512];
+    int screen_width, screen_height;
     DWORD code;
     size_t index;
     const char *policy=launch_policy(argc,argc==5 ? argv[4] : NULL,&generate,&lifetime_ms);
     const char *graphics=graphics_policy(argc,argc==5 ? argv[4] : NULL,getenv("COH_CLIENT_GRAPHICS_PROFILE"));
-    const char *flags=generate ? " -createbins -nogui 1 -console 1 -noaudio 1 -verbose 1 -physics 0" :
-        " -nogui 1 -fullscreen 1 -screen 800 600 -noaudio 1 -auth 127.0.0.1 -db 127.0.0.1 -quicklogin 0 -maxfps 10 -maxMenuFps 10 -maxInactiveFps 10 -stopinactivedisplay 0 -shader_init_logging 1 -nofilechangecheck 1 -physics 0 -verbose 1";
+    const char *flags=" -createbins -nogui 1 -console 1 -noaudio 1 -verbose 1 -physics 0";
+    client_screen(getenv("COH_CLIENT_SCREEN"),&screen_width,&screen_height);
+    owned_width=screen_width; owned_height=screen_height;
+    if(!generate) {
+        if(snprintf(client_flags,sizeof(client_flags)," -nogui 1 -fullscreen 1 -screen %d %d -noaudio 1 -auth 127.0.0.1 -db 127.0.0.1 -quicklogin 0 -maxfps 10 -maxMenuFps 10 -maxInactiveFps 10 -stopinactivedisplay 0 -shader_init_logging 1 -nofilechangecheck 1 -physics 0 -verbose 1",
+            screen_width,screen_height)>=(int)sizeof(client_flags)) return 64;
+        flags=client_flags;
+    }
     if (!policy || !graphics || strlen(argv[1])!=32 || !quoted(executable,sizeof(executable),argv[2])) return 64;
     for(index=0; index<32; index++) if(!strchr("0123456789abcdef",argv[1][index])) return 64;
     if(strlen(executable)+strlen(flags)+strlen(policy)+1>sizeof(command)) return 64;

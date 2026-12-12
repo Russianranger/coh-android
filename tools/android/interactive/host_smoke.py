@@ -14,7 +14,7 @@ apk_tool=load('interactive_client_apk_host',Path(__file__).with_name('build_apk.
 transport=load('accepted_presentation_transport_host',ROOT/'tools/android/presentation/host_smoke.py')
 require,digest=assets_tool.require,assets_tool.digest
 WIDTH,HEIGHT=800,600
-MAX_WIDTH,MAX_HEIGHT=1024,768
+MAX_WIDTH,MAX_HEIGHT=1920,1200 # 14.0.2: the launch probe at another size (was 1024x768, the old Android bound)
 DESKTOP_SIZE=-223
 
 

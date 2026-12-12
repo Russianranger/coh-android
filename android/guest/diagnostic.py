@@ -72,10 +72,12 @@ def redacted_value(value, secrets):
     # Redact before encoding; editing JSON text can consume closing delimiters.
     if isinstance(value, str):
         return redact(value, secrets)
+    # list() snapshots each container in one C call, so a background
+    # preparation thread adding report keys cannot break this copy.
     if isinstance(value, dict):
-        return {key: redacted_value(item, secrets) for key, item in value.items()}
+        return {key: redacted_value(item, secrets) for key, item in list(value.items())}
     if isinstance(value, list):
-        return [redacted_value(item, secrets) for item in value]
+        return [redacted_value(item, secrets) for item in list(value)]
     return value
 
 
@@ -91,6 +93,22 @@ def private_write(path, text):
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+# 14.0.1 (owner, 2026-12-07: "Please enable the ability to change the resolution - I would like a
+# bigger screen"): the game's screen size for a client session, chosen in the app (COH_CLIENT_SCREEN,
+# "WIDTHxHEIGHT"). The X display starts at that size and the launcher passes it to the game. Only
+# these sizes are taken; anything else is 800x600, the size every earlier version used.
+CLIENT_SCREENS = ((800, 600), (1024, 768), (1280, 720), (1280, 960), (1600, 900), (1920, 1080))
+CLIENT_SCREEN_ENV = 'COH_CLIENT_SCREEN'
+
+
+def client_screen(environ=None):
+    """(width, height) the app asked for, or (800, 600)."""
+    value = (os.environ if environ is None else environ).get(CLIENT_SCREEN_ENV, '')
+    match = re.fullmatch(r'([1-9][0-9]{2,3})x([1-9][0-9]{2,3})', value if isinstance(value, str) else '')
+    size = (int(match[1]), int(match[2])) if match else CLIENT_SCREENS[0]
+    return size if size in CLIENT_SCREENS else CLIENT_SCREENS[0]
 
 
 def private_dir(path):
@@ -295,6 +313,28 @@ class OwnedProcess:
         self.writer.join(timeout=1)
 
 
+def read_proc_text(path):
+    """One small /proc file: open, read, close.
+
+    Path.read_text() also asks for the descriptor's status before it reads. Under PRoot that
+    is four stops for a file instead of two, and the ownership scan reads two files for every
+    process (Thor 0.13.73, launch B: 82,700 such opens, 139 a second, the supervisor's largest
+    steady source of stops). Same errors as before: OSError from the open or the read,
+    ValueError from the decoding.
+    """
+    descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        blocks = []
+        while len(blocks) < 64:
+            block = os.read(descriptor, 65536)
+            if not block:
+                break
+            blocks.append(block)
+    finally:
+        os.close(descriptor)
+    return b"".join(blocks).decode("utf-8")
+
+
 class WineProcessOwner:
     """Reap only this run's Wine descendants, including new sessions.
 
@@ -321,7 +361,7 @@ class WineProcessOwner:
 
     @staticmethod
     def status(path):
-        lines = (path / "status").read_text().splitlines()
+        lines = read_proc_text(path / "status").splitlines()
         fields = {line.split(":", 1)[0]: line.split(":", 1)[1].split()
                   for line in lines if ":" in line}
         return {"uid": int(fields["Uid"][0]), "pid": int(fields["Pid"][0]),
@@ -330,7 +370,7 @@ class WineProcessOwner:
 
     @staticmethod
     def process_stat(path):
-        value = (path / "stat").read_text()
+        value = read_proc_text(path / "stat")
         fields = value.rsplit(") ", 1)[1].split()
         return {"pid": int(value.split(" (", 1)[0]), "state": fields[0],
                 "parent": int(fields[1]), "starttime": int(fields[19])}

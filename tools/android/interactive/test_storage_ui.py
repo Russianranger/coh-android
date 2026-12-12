@@ -130,10 +130,32 @@ class StorageAudit {
     static Plan scan(StorageFiles fs,String sha,Limits limits,ProgressListener progress)throws IOException{if(oom)throw new OutOfMemoryError();progress.update("scanning files",245,"client-import/generation-current",5000);return scan(fs,sha,limits);}
     static CleanupResult cleanup(StorageFiles fs,Plan plan,Set<String> ids,Limits limits,ProgressListener progress)throws IOException{progress.update("removing reviewed files",3,"m2/downloads/old",5000);return cleanup(fs,plan,ids,limits);}
 }
+// 14.0.1: the one-scan storage screen's rules (StorageSweep) stand in here; the service's own route is the shipped text.
+class StorageSweepFiles {StorageSweepFiles(File root){}}
+class StorageSweep {
+    static final int MAX_ITEMS=64;static int scans,removals;static boolean fail,cancelAtProgress;static Set<String> chosen;static String currentSha;
+    interface Progress {void update(String phase,long entries,String path)throws IOException;}
+    static class Item {final String id;Item(String id){this.id=id;}}
+    static class Plan {
+        String id="plan-1";List<Item> items=new ArrayList<>(Arrays.asList(new Item("sessions"),new Item("runtime:runtime-0123456789abcdef"),new Item("reports")));
+        Item item(String id){for(Item item:items)if(item.id.equals(id))return item;return null;}String toJson(){return "{}";}
+    }
+    static class Result {Plan plan;List<String> failures=new ArrayList<>();String toJson(){return "{}";}}
+    static Plan scan(StorageSweepFiles fs,String sha,Progress progress)throws IOException{progress.update("Measuring",512,"client/state/diagnostic");scans++;if(fail)throw new IOException("scan failed");return new Plan();}
+    static Result remove(StorageSweepFiles fs,Plan plan,Set<String> ids,String sha,Progress progress)throws IOException{
+        removals++;chosen=new LinkedHashSet<>(ids);currentSha=sha;progress.update("Removing",3,"m2/runtime-0123456789abcdef/rootfs");
+        Result result=new Result();result.plan=new Plan();result.plan.id=plan.id+"-3";result.plan.items=new ArrayList<>(plan.items);result.plan.items.removeIf(item->ids.contains(item.id));
+        if(fail)result.failures.add("client/reports/x: Cannot remove");return result;
+    }
+    static String summary(Plan plan){return "Measured "+plan.items.size()+" items";}
+    static String summary(Result result){return "Removed; "+result.failures.size()+" could not be removed";}
+}
 class HostService extends Context {
     static final int NOTICE=61,STOP_FOREGROUND_REMOVE=1,START_NOT_STICKY=2;
     static final String POWER_SERVICE="power",ACTIVITY_SERVICE="activity",NOTIFICATION_SERVICE="notice",CHANNEL="client";
-    static final String SETUP="setup",IMPORT="import",RUN="run",CREATE="create",RESUME_FIRST_CREATION="resume",EXPORT_REPORT="export",RECOVER_REPORTS="recover",STOP="stop",FINISH="finish",STORAGE_SCAN="scan",STORAGE_CLEAN="clean";
+    static final String SETUP="setup",IMPORT="import",RUN="run",CREATE="create",RESUME_FIRST_CREATION="resume",EXPORT_REPORT="export",RECOVER_REPORTS="recover",STOP="stop",FINISH="finish",STORAGE_SCAN="scan",STORAGE_CLEAN="clean",STORAGE_SWEEP="sweep",STORAGE_SWEEP_REMOVE="sweep-remove";
+    volatile StorageSweep.Plan sweepPlan;volatile List<String> sweepFailures=Collections.emptyList();
+    void sweep(Intent intent,boolean removing){startSweep(intent,removing);}
     boolean destroyed,busy,storageBusy,reportExporting,foregroundFails,stopping,inputReady,characterSaved,setupWorkerOwnsWake;
     PowerManager.WakeLock wake;final Runnable sessionDeadlineTick=()->{};final Object screenReceiver=new Object();final List<Object> listeners=new ArrayList<>();
     final AtomicBoolean storageStopRequested=new AtomicBoolean();byte[] storageRecoveryReserve;
@@ -204,6 +226,45 @@ public class StorageUiHost {
         case "guest_notice":service.busy=true;service.stage="Playing";service.inputReady=true;service.characterSaved=true;service.updateNotice();Notification playing=service.noticeManager.last;need(service.noticeManager.updates==1&&playing.actions.size()==2&&playing.actions.get(0).label.equals("Finish")&&playing.actions.get(1).label.equals("Stop"));preserved(service,original);break;
         case "destroy_cancel":service.storage(new Intent(),false);PowerManager.WakeLock held=PowerManager.latest;service.onDestroy();need(service.storageStopRequested.get()&&service.worker.closed&&service.worker.pending.size()==1&&ClientRuntime.operationInProgress()&&held.isHeld());service.worker.drain();need(StorageAudit.scans==0&&!ClientRuntime.operationInProgress()&&!held.isHeld());need(service.prefs.terminalCommitted&&service.prefs.terminalOwned&&!service.prefs.getBoolean("was_busy",true)&&new File(service.prefs.getString("report","")).isFile());preserved(service,original);break;
         case "unwritable_after_report":service.storage(new Intent(),false);service.worker.drain();File oldStorage=service.storageReport,tools=oldStorage.getParentFile(),kept=new File(tools.getParentFile(),"storage-tools-kept"),external=Files.createTempDirectory("storage-ui-denied-").toFile();Files.move(tools.toPath(),kept.toPath());Files.createSymbolicLink(tools.toPath(),external.toPath());StorageAudit.fail=true;service.storage(new Intent(),false);service.worker.drain();need(service.storagePlan==null&&service.storageReport==null&&!ClientRuntime.operationInProgress()&&service.prefs.getBoolean("was_busy",false));need(service.prefs.getString("report","unexpected")==null&&service.prefs.getString("progress","").contains("scanning files"));need(external.list().length==0&&new File(kept,oldStorage.getName()).isFile());Files.delete(tools.toPath());Files.move(kept.toPath(),tools.toPath());service.recover();need(service.storageReport.isFile()&&service.storageStatus.contains("interrupted")&&!service.prefs.getBoolean("was_busy",true));preserved(service,original);break;
+        // 14.0.1: one scan, then the removal of the ticked items of that scan.
+        case "sweep_live":service.busy=true;service.sweep(new Intent(),false);need(!service.storageBusy&&service.worker.pending.isEmpty()&&service.foreground==0&&StorageSweep.scans==0);preserved(service,original);break;
+        case "sweep_scan":service.sweep(new Intent(),false);need(service.storageBusy&&ClientRuntime.operationInProgress()&&service.foreground==1);reject(()->ClientRuntime.acquireStorage(service));service.worker.drain();
+            need(!service.storageBusy&&!ClientRuntime.operationInProgress()&&StorageSweep.scans==1&&service.sweepPlan!=null&&service.sweepPlan.id.equals("plan-1"));
+            need(service.storageStatus.equals("Measured 3 items")&&service.storageReport.isFile()&&service.sweepFailures.isEmpty()&&!PowerManager.latest.isHeld());preserved(service,original);break;
+        case "sweep_scan_while_blocked":ClientRuntime.blocked=true;service.sweep(new Intent(),false);service.worker.drain();need(StorageSweep.scans==1&&service.sweepPlan!=null);
+            service.sweep(new Intent().put("sweep_plan","plan-1").put("sweep_items",new String[]{"reports"}),true);need(service.worker.pending.isEmpty()&&StorageSweep.removals==0&&!service.storageBusy);preserved(service,original);break;
+        case "sweep_remove_needs_the_scan":
+            service.sweep(new Intent().put("sweep_plan","plan-1").put("sweep_items",new String[]{"reports"}),true);          // no scan yet
+            service.sweepPlan=new StorageSweep.Plan();
+            for(Object[] refused:new Object[][]{{"plan-0",new String[]{"reports"}},{"plan-1",null},{"plan-1",new String[]{}},{"plan-1",new String[]{"saved-game"}},{"plan-1",new String[]{"reports",null}},{"plan-1",new String[65]}})
+                service.sweep(new Intent().put("sweep_plan",refused[0]).put("sweep_items",refused[1]),true);
+            need(service.worker.pending.isEmpty()&&StorageSweep.removals==0&&!service.storageBusy&&!ClientRuntime.operationInProgress()&&service.foreground==0);preserved(service,original);break;
+        case "sweep_remove":service.sweepPlan=new StorageSweep.Plan();
+            service.sweep(new Intent().put("sweep_plan","plan-1").put("sweep_items",new String[]{"sessions","reports"}),true);need(StorageSweep.removals==0&&service.storageBusy&&ClientRuntime.operationInProgress());service.worker.drain();
+            need(StorageSweep.removals==1&&StorageSweep.chosen.equals(new LinkedHashSet<>(Arrays.asList("sessions","reports")))&&StorageSweep.scans==0);   // no scan before or after
+            need(StorageSweep.currentSha!=null&&StorageSweep.currentSha.matches("[0-9a-f]{64}"));
+            need(service.sweepPlan.id.equals("plan-1-3")&&service.sweepPlan.items.size()==1&&service.sweepPlan.item("runtime:runtime-0123456789abcdef")!=null);
+            need(service.storageStatus.equals("Removed; 0 could not be removed")&&service.sweepFailures.isEmpty()&&!service.storageBusy&&!ClientRuntime.operationInProgress()&&service.storageReport.isFile());
+            // The next removal goes by the plan that is left, not the one the scan made.
+            service.sweep(new Intent().put("sweep_plan","plan-1").put("sweep_items",new String[]{"runtime:runtime-0123456789abcdef"}),true);need(service.worker.pending.isEmpty());
+            service.sweep(new Intent().put("sweep_plan","plan-1-3").put("sweep_items",new String[]{"runtime:runtime-0123456789abcdef"}),true);service.worker.drain();need(StorageSweep.removals==2&&service.sweepPlan.items.isEmpty());
+            preserved(service,original);break;
+        case "sweep_remove_says_what_stayed":StorageSweep.fail=true;service.sweepPlan=new StorageSweep.Plan();
+            service.sweep(new Intent().put("sweep_plan","plan-1").put("sweep_items",new String[]{"reports"}),true);service.worker.drain();
+            need(service.sweepFailures.equals(Arrays.asList("client/reports/x: Cannot remove"))&&service.storageStatus.contains("1 could not be removed")&&service.sweepPlan!=null&&!ClientRuntime.operationInProgress());preserved(service,original);break;
+        case "sweep_scan_failure":StorageSweep.fail=true;StorageSweep.Plan before=new StorageSweep.Plan();service.sweepPlan=before;service.sweep(new Intent(),false);service.worker.drain();
+            need(service.storageStatus.contains("scan failed")&&service.sweepPlan==before&&!service.storageBusy&&!ClientRuntime.operationInProgress());preserved(service,original);break;
+        case "sweep_cancel":service.sweep(new Intent(),false);service.runtime=new ClientRuntime();service.onStartCommand(new Intent().action(HostService.STOP),0,0);
+            need(service.storageStopRequested.get()&&service.runtime.stopCalls==0&&ClientRuntime.operationInProgress());service.worker.drain();
+            need(StorageSweep.scans==0&&service.storageStatus.equals("Scan stopped.")&&service.sweepPlan==null&&!service.storageBusy&&!ClientRuntime.operationInProgress());
+            service.sweepPlan=new StorageSweep.Plan();service.sweep(new Intent().put("sweep_plan","plan-1").put("sweep_items",new String[]{"reports"}),true);need(!service.storageStopRequested.get());
+            service.onStartCommand(new Intent().action(HostService.STOP),0,0);service.worker.drain();
+            // A removal that was stopped part way leaves no plan: what is left is measured by the next scan.
+            need(service.storageStatus.startsWith("Removal stopped")&&service.sweepPlan==null&&!ClientRuntime.operationInProgress());preserved(service,original);break;
+        case "sweep_dispatch":service.onStartCommand(new Intent().action(HostService.STORAGE_SWEEP),0,0);need(service.storageBusy);service.worker.drain();need(StorageSweep.scans==1);
+            service.onStartCommand(new Intent().action(HostService.STORAGE_SWEEP_REMOVE).put("sweep_plan","plan-1").put("sweep_items",new String[]{"reports"}),0,0);service.worker.drain();need(StorageSweep.removals==1);preserved(service,original);break;
+        case "sweep_foreground_failure":service.foregroundFails=true;service.sweep(new Intent(),false);need(!ClientRuntime.operationInProgress()&&!service.storageBusy&&service.worker.pending.isEmpty());preserved(service,original);break;
+        case "sweep_worker_failure":service.worker.rejects=true;service.sweep(new Intent(),false);need(!ClientRuntime.operationInProgress()&&!service.storageBusy&&service.worker.pending.isEmpty()&&!PowerManager.latest.isHeld());preserved(service,original);break;
         default:throw new AssertionError("unknown scenario");
         }
     }
@@ -221,13 +282,14 @@ class StorageUiTests(unittest.TestCase):
             'public static synchronized Object acquireReportExport(',
             'private static Object acquireIdleStorage(',
             'public static synchronized void releaseStorage(',
-            'public static synchronized boolean operationInProgress(')]
+            'public static synchronized boolean operationInProgress(',
+            'static int repairRuntimeMountPoints(')]
         service_methods = [production_method(service, signature) for signature in (
             'public Object beginReportExport(', 'public void endReportExport(',
             'private String currentManifestSha(', 'private File writeStorageReport(',
             'private JSONObject storageProcessExits(', 'private void recoverStorageOperation(',
             'private void checkpointStorage(', 'private File storageFailureReport(',
-            'private void refreshProfileState(', 'private void startStorage(',
+            'private void refreshProfileState(', 'private void startStorage(', 'private void startSweep(',
             'private Notification notification(', 'private void notifyStatus(',
             'public void onDestroy(')]
         # Run the actual service dispatch prefix through its authoritative profile guard.
@@ -245,7 +307,8 @@ class StorageUiTests(unittest.TestCase):
     def tearDownClass(cls): cls.folder.cleanup()
 
     def scenario(self, name):
-        subprocess.run(['java', '-cp', str(self.path), 'StorageUiHost', name], check=True, capture_output=True, text=True)
+        done = subprocess.run(['java', '-cp', str(self.path), 'StorageUiHost', name], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr[-1500:])
 
     def test_live_gameplay_rejects_storage_without_state_changes(self): self.scenario('live')
     def test_cleanup_block_preserves_failure_report_export(self): self.scenario('blocked')
@@ -283,6 +346,19 @@ class StorageUiTests(unittest.TestCase):
     def test_guest_notification_retains_saved_character_finish_and_stop(self): self.scenario('guest_notice')
     def test_service_destruction_cancels_storage_but_holds_lock_and_wake_until_worker_finishes(self): self.scenario('destroy_cancel')
     def test_failure_without_report_keeps_checkpoint_and_never_exposes_stale_report(self): self.scenario('unwritable_after_report')
+
+    # 14.0.1 (owner, 2026-12-07: "select multiple blocks after a singular scan and remove the old data").
+    def test_sweep_is_refused_while_a_game_session_runs(self): self.scenario('sweep_live')
+    def test_sweep_scan_keeps_one_plan_and_releases_the_lock(self): self.scenario('sweep_scan')
+    def test_sweep_scans_but_does_not_remove_while_cleanup_is_unproved(self): self.scenario('sweep_scan_while_blocked')
+    def test_sweep_removal_needs_that_scans_plan_and_its_own_items(self): self.scenario('sweep_remove_needs_the_scan')
+    def test_sweep_removes_several_ticked_items_without_another_scan(self): self.scenario('sweep_remove')
+    def test_sweep_removal_reports_what_could_not_be_removed(self): self.scenario('sweep_remove_says_what_stayed')
+    def test_sweep_scan_failure_keeps_the_last_plan(self): self.scenario('sweep_scan_failure')
+    def test_sweep_stop_cancels_scan_and_removal_without_stopping_a_game(self): self.scenario('sweep_cancel')
+    def test_sweep_actions_reach_the_service(self): self.scenario('sweep_dispatch')
+    def test_sweep_foreground_failure_releases_the_lock(self): self.scenario('sweep_foreground_failure')
+    def test_sweep_rejected_worker_releases_the_lock_and_wake(self): self.scenario('sweep_worker_failure')
 
 
 if __name__ == '__main__': unittest.main()

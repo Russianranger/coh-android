@@ -24,6 +24,14 @@ import org.json.JSONObject;
 public final class ClientService extends Service {
     public static final String SETUP="coh.client.SETUP", RUN="coh.client.RUN", CREATE="coh.client.CREATE", RESUME_FIRST_CREATION="coh.client.RESUME_FIRST_CREATION", IMPORT="coh.client.IMPORT", STOP="coh.client.STOP", FINISH="coh.client.FINISH", STORAGE_SCAN="coh.client.STORAGE_SCAN", STORAGE_CLEAN="coh.client.STORAGE_CLEAN", EXPORT_REPORT="coh.client.EXPORT_REPORT", RECOVER_REPORTS="coh.client.RECOVER_REPORTS";
     public static final String EXTRA_STARTUP_UI_ACTION_ELAPSED_REALTIME="coh.client.STARTUP_UI_ACTION_ELAPSED_REALTIME";
+    /** 14.0.1 (StorageSweep): one scan, then the removal of the ticked items of that scan ("sweep_plan", "sweep_items"). */
+    public static final String STORAGE_SWEEP="coh.client.STORAGE_SWEEP", STORAGE_SWEEP_REMOVE="coh.client.STORAGE_SWEEP_REMOVE";
+    private volatile StorageSweep.Plan sweepPlan;
+    private volatile List<String> sweepFailures=Collections.emptyList();
+    /** The last scan's plan (less what has been removed since), or null: scan first. */
+    public StorageSweep.Plan sweepPlan(){return sweepPlan;}
+    /** What the last removal could not remove (empty after a scan). */
+    public List<String> sweepFailures(){return sweepFailures;}
     private static final String CHANNEL="client", PREFS="client_ui";
     private static final int NOTICE=61;
     public interface Listener { void onState(State state); void onFrame(int[] pixels,int width,int height,long sequence); }
@@ -97,7 +105,7 @@ public final class ClientService extends Service {
         @Override public void onReceive(Context context,Intent intent){ lifecycle("screen_event="+intent.getAction()); if(Intent.ACTION_SCREEN_OFF.equals(intent.getAction()))discardPendingInputs(); }
     };
     @Override public void onCreate(){
-        super.onCreate();main.post(sessionDeadlineTick);
+        super.onCreate();ClientCrash.install(this);main.post(sessionDeadlineTick);
         NotificationManager manager=(NotificationManager)getSystemService(NOTIFICATION_SERVICE);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL,"CoH saved character",NotificationManager.IMPORTANCE_LOW));
         ClientRuntime.initializeReportStorage();
@@ -139,6 +147,16 @@ public final class ClientService extends Service {
         ClientRuntime active=runtime;return busy&&uiVisible&&inputReady&&active!=null&&session.equals(selectedSession)
                 &&active.sendPointer(selectedSession,x,y,mask);
     }
+    public boolean sendWheel(String selectedSession,int x,int y,boolean up){
+        ClientRuntime active=runtime;return busy&&uiVisible&&inputReady&&active!=null&&session.equals(selectedSession)
+                &&active.sendWheel(selectedSession,x,y,up);
+    }
+    /** Keyboard dialog, chat mode (0.13.99). */
+    public boolean sendChatLine(String selectedSession,String line){
+        ClientRuntime active=runtime;
+        return busy&&uiVisible&&inputReady&&!stopping&&!finishing&&!blocked&&active!=null
+                &&session.equals(selectedSession)&&ClientInput.validChatLine(line)&&active.sendChatLine(selectedSession,line);
+    }
     public boolean requestEnter(){
         ClientRuntime active=runtime;
         return busy&&uiVisible&&inputReady&&!stopping&&!finishing&&!blocked&&active!=null
@@ -156,7 +174,18 @@ public final class ClientService extends Service {
         ClientRuntime active=runtime;
         return command!=null&&canSendPerformanceCommand()&&active!=null&&active.requestPerformanceCommand(command);
     }
-    public String zoningStatus(){ClientRuntime active=runtime;return active==null?"Reopen THORHERO to start in the saved destination.":active.zoningStatus();}
+    /** Commands tab (0.13.95). */
+    public boolean canSendGameCommand(ClientCommands.Command command){
+        ClientRuntime active=runtime;
+        return command!=null&&busy&&uiVisible&&inputReady&&!stopping&&!finishing&&!blocked&&active!=null
+                &&active.canSendGameCommand(command);
+    }
+    public boolean requestGameCommand(ClientCommands.Command command,String name){
+        ClientRuntime active=runtime;
+        return canSendGameCommand(command)&&active!=null&&active.requestGameCommand(command,name);
+    }
+    public boolean supergroupBasesActive(){ClientRuntime active=runtime;return active!=null&&active.supergroupBasesActive();}
+    public String zoningStatus(){ClientRuntime active=runtime;return active==null?"Start Play to begin in your saved zone.":active.zoningStatus();}
     public int zoningCurrentMap(){ClientRuntime active=runtime;return active==null?0:active.zoningCurrentMap();}
     public boolean canPrepareZoning(){ClientRuntime active=runtime;return busy&&uiVisible&&inputReady&&!stopping&&!finishing&&!blocked&&active!=null&&active.canPrepareZoning();}
     public boolean canTravelZoning(){ClientRuntime active=runtime;return busy&&uiVisible&&inputReady&&!stopping&&!finishing&&!blocked&&active!=null&&active.canTravelZoning();}
@@ -225,7 +254,33 @@ public final class ClientService extends Service {
         publish();notifyStatus();return true;
     }
     private void lifecycle(String event){ClientRuntime r=runtime;if(r!=null&&busy)r.recordLifecycle(event);}
+    /** 0.13.90: Android's memory warnings go into the launch record with the device's free memory, so a
+     *  launch that Android ends shows whether Android had asked for memory first. The same level is
+     *  recorded at most every ten seconds. */
+    private int lastTrimLevel=-1;private long lastTrimUptime;
+    @Override public void onTrimMemory(int level){
+        super.onTrimMemory(level);
+        try{
+            long now=android.os.SystemClock.uptimeMillis();
+            if(level==lastTrimLevel&&now-lastTrimUptime<10000)return;
+            lastTrimLevel=level;lastTrimUptime=now;
+            lifecycle(trimMemoryEvent(level,ClientRuntime.systemMemorySample(this)));
+        }catch(RuntimeException ignored){ /* Evidence only. */ }
+    }
+    static String trimMemoryEvent(int level,java.util.Map<String,Object> memory){
+        Object available=memory.get("system_memory_available_bytes");
+        return "trim_memory level="+level+" available_mib="
+                +(available instanceof Number?String.valueOf(((Number)available).longValue()>>20):"unknown")
+                +" low="+memory.get("system_memory_low");
+    }
     private void refreshProfileState(){profileState=ClientRuntime.characterProfileState(this);profileNote=ClientRuntime.profileRecoveryMessage(profileState);}
+    /** 0.13.85: swap the saved hero with the other hero slot (folder renames only), then show the new state. */
+    public String switchHero(){
+        if(busy||storageBusy||reportExporting||blocked)return "Finish the current operation first.";
+        String message;
+        try{message=ClientRuntime.switchHero(this);}catch(IOException failure){message=String.valueOf(failure.getMessage());}
+        refreshProfileState();publish();return message;
+    }
     private State snapshot(){return new State(busy,blocked,stage,detail,session,logs.toString(),report,certified,inputReady,finishing,characterSaved,canReturnGround,canSaveLogout,inputSent,inputFailed,readyDeadlineUptimeMillis,sessionPhase,saveDeadlineUptimeMillis,movementDeadlineUptimeMillis,storageBusy,reportExporting,storagePlan,storageStatus,storageReport,profileState,profileNote);}
     private void publish(){if(destroyed)return;State s=snapshot();for(Listener l:new ArrayList<>(listeners))l.onState(s);}
     private void deliverFrame(Listener l){Frame value=frame;if(value!=null)l.onFrame(value.pixels,value.width,value.height,value.sequence);}
@@ -714,6 +769,57 @@ public final class ClientService extends Service {
         }catch(IOException e){throw e;}
         catch(Exception e){throw new IOException("Storage failure report could not be saved",e);}
     }
+    /**
+     * 14.0.1: the storage screen's two actions. A scan measures the app's files once and keeps the plan;
+     * a removal deletes the ticked items of that plan and keeps the plan without them. Neither runs
+     * while a game session, a setup or an export does (the same lock as the earlier cleanup), and the
+     * Stop button and the notification cancel either between two files.
+     */
+    private void startSweep(Intent intent,final boolean removing){
+        // A scan only reads; a removal also waits until the last session's cleanup has been proved.
+        if(destroyed||busy||storageBusy||reportExporting||ClientRuntime.operationInProgress()||(removing&&ClientRuntime.cleanupBlocked(this)))return;
+        final StorageSweep.Plan reviewed=sweepPlan;
+        final Set<String> chosen=new LinkedHashSet<>();
+        if(removing){
+            String[] ids=intent.getStringArrayExtra("sweep_items");
+            if(reviewed==null||ids==null||ids.length==0||ids.length>StorageSweep.MAX_ITEMS||!reviewed.id.equals(intent.getStringExtra("sweep_plan")))return;
+            for(String id:ids){if(id==null||reviewed.item(id)==null)return;chosen.add(id);}
+        }
+        final Object owner;
+        try{owner=removing?ClientRuntime.acquireStorage(this):ClientRuntime.acquireReportExport(this);}
+        catch(IOException e){storageStatus=e.getMessage();publish();return;}
+        storageStopRequested.set(false);storageBusy=true;
+        storageStatus=removing?"Removing what you ticked…":"Measuring the app's storage. Nothing is removed by this…";
+        final PowerManager.WakeLock wake;
+        try{wake=((PowerManager)getSystemService(POWER_SERVICE)).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"cohclient:storage");}
+        catch(RuntimeException e){ClientRuntime.releaseStorage(owner);storageBusy=false;storageStatus="Could not start storage work. Reopen this screen and retry.";publish();return;}
+        try{startForeground(NOTICE,notification());wake.acquire(40*60*1000L);publish();worker.execute(()->{
+            StorageSweep.Plan plan=reviewed;List<String> failures=Collections.emptyList();File saved=null;String result;
+            try{
+                StorageSweep.Progress progress=(phase,entries,path)->{
+                    if(storageStopRequested.get())throw new InterruptedIOException("Storage work cancelled");
+                    final String line=phase+": "+entries+" files and folders"+(path==null||path.isEmpty()?"":" · "+(path.length()<=72?path:"…"+path.substring(path.length()-71)));
+                    main.post(()->{if(destroyed||!storageBusy)return;storageStatus=line;publish();notifyStatus();});
+                };
+                StorageSweepFiles fs=new StorageSweepFiles(getFilesDir());
+                if(removing){
+                    StorageSweep.Result removed=StorageSweep.remove(fs,reviewed,chosen,currentManifestSha(),progress);
+                    plan=removed.plan;failures=removed.failures;result=StorageSweep.summary(removed);
+                    try{saved=writeStorageReport(removed.toJson());}catch(Exception ignored){}
+                }else{
+                    plan=StorageSweep.scan(fs,currentManifestSha(),progress);result=StorageSweep.summary(plan);
+                    try{saved=writeStorageReport(plan.toJson());}catch(Exception ignored){}
+                }
+            }catch(InterruptedIOException cancelled){result=removing?"Removal stopped. Scan again to see what is left.":"Scan stopped.";if(removing)plan=null;}
+            catch(OutOfMemoryError e){result="Storage work stopped at its memory limit.";if(removing)plan=null;}
+            catch(Exception e){result="Storage work stopped: "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage());if(removing)plan=null;}
+            finally{ClientRuntime.releaseStorage(owner);if(wake.isHeld())wake.release();}
+            final StorageSweep.Plan next=plan;final List<String> failed=failures;final File report=saved;final String message=result;
+            main.post(()->{storageBusy=false;if(destroyed)return;sweepPlan=next;sweepFailures=failed;if(report!=null)storageReport=report;storageStatus=message;
+                getSharedPreferences("storage_ui",MODE_PRIVATE).edit().putString("status",message).putString("report",storageReport==null?null:storageReport.getPath()).apply();
+                stopForeground(STOP_FOREGROUND_REMOVE);publish();stopSelf();});
+        });}catch(RuntimeException e){ClientRuntime.releaseStorage(owner);if(wake.isHeld())wake.release();storageBusy=false;storageStatus="Could not start storage work. Reopen this screen and retry.";stopForeground(STOP_FOREGROUND_REMOVE);publish();}
+    }
     private void startStorage(Intent intent,boolean cleaning){
         if(destroyed||busy||storageBusy||reportExporting||ClientRuntime.operationInProgress()
                 ||(cleaning&&ClientRuntime.cleanupBlocked(this)))return;
@@ -728,7 +834,7 @@ public final class ClientService extends Service {
         final Object owner;
         try{owner=cleaning?ClientRuntime.acquireStorage(this):ClientRuntime.acquireReportExport(this);}
         catch(IOException e){storageStatus=e.getMessage();publish();return;}
-        storageStopRequested.set(false);storageBusy=true;storageStatus=cleaning?"Cleaning the selected disposable files…":"Scanning private storage. No files are being changed…";
+        storageStopRequested.set(false);storageBusy=true;storageStatus=cleaning?"Cleaning the selected disposable files…":"Scanning private storage. No files are being removed…";
         final PowerManager.WakeLock storageWake;
         try{storageWake=((PowerManager)getSystemService(POWER_SERVICE)).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"cohclient:storage");}
         catch(RuntimeException e){ClientRuntime.releaseStorage(owner);storageBusy=false;storageStatus="Could not start storage work. Reopen this screen and retry.";publish();return;}
@@ -740,7 +846,7 @@ public final class ClientService extends Service {
                 StorageAudit.ProgressListener progress=(phase,entries,path,elapsed)->checkpointStorage(mode,phase,entries,path,elapsed);
                 StorageFiles fs=new StorageFiles(getFilesDir(),getCacheDir());StorageAudit.Limits limits=StorageAudit.Limits.defaults();
                 if(cleaning){StorageAudit.CleanupResult cleanup=StorageAudit.cleanup(fs,reviewed,selected,limits,progress);saved=writeStorageReport(cleanup.toJson());plan=cleanup.afterPlan;result=cleanup.stalePlan?"Storage changed after review. No cleanup was started; review the fresh scan.":cleanup.completed?"Cleanup finished: "+cleanup.deletedCount+" entries removed. Review the fresh totals and export its report.":"Cleanup stopped before all selected files were removed. Review the fresh totals and export its report.";}
-                else{plan=StorageAudit.scan(fs,currentManifestSha(),limits,progress);saved=writeStorageReport(plan.toJson());result=plan.cleanupAllowed?"Storage scan complete. Select disposable categories to review cleanup.":plan.complete?"Storage scan complete. Cleanup is unavailable; export the report for details.":"Storage scan incomplete. Cleanup is unavailable; export the storage report.";}
+                else{int repaired=ClientRuntime.repairRuntimeMountPoints(getFilesDir());plan=StorageAudit.scan(fs,currentManifestSha(),limits,progress);saved=writeStorageReport(new JSONObject(plan.toJson()).put("runtime_mount_points_repaired",repaired).put("android_process_exit_history",storageProcessExits()).toString());result=plan.cleanupAllowed?"Storage scan complete. Select disposable categories to review cleanup.":plan.complete?"Storage scan complete. Cleanup is unavailable; export the report for details.":"Storage scan incomplete. Cleanup is unavailable; export the storage report.";}
             }catch(OutOfMemoryError e){plan=null;storageRecoveryReserve=null;result="Storage operation stopped at its memory limit. Export the storage report.";try{saved=storageFailureReport(result);}catch(Exception ignored){} }
             catch(Exception e){plan=null;result="Storage operation stopped: "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage());try{saved=storageFailureReport(result);}catch(Exception ignored){} }
             finally{
@@ -761,6 +867,7 @@ public final class ClientService extends Service {
         if(EXPORT_REPORT.equals(action)){startReportExport(intent);return START_NOT_STICKY;}
         if(RECOVER_REPORTS.equals(action)){recoverReports();return START_NOT_STICKY;}
         if(STORAGE_SCAN.equals(action)||STORAGE_CLEAN.equals(action)){startStorage(intent,STORAGE_CLEAN.equals(action));return START_NOT_STICKY;}
+        if(STORAGE_SWEEP.equals(action)||STORAGE_SWEEP_REMOVE.equals(action)){startSweep(intent,STORAGE_SWEEP_REMOVE.equals(action));return START_NOT_STICKY;}
         if(FINISH.equals(action)){requestFinish();return START_NOT_STICKY;}
         if(STOP.equals(action)&&storageBusy){storageStopRequested.set(true);storageStatus="Cancelling storage work; waiting for owned file operations to finish…";publish();notifyStatus();return START_NOT_STICKY;}
         if(STOP.equals(action)){ClientRuntime r=runtime;if(busy&&!stopping&&r!=null&&r.requestStop()){stopping=true;stage="Stopping";detail=setupWorkerOwnsWake?"Waiting for runtime setup to stop safely.":"Waiting for the client and Wine to close.";publish();notifyStatus();}return START_NOT_STICKY;}
@@ -786,7 +893,7 @@ public final class ClientService extends Service {
         busy=true;stopping=false;blocked=false;inputReady=false;finishing=false;characterSaved=false;canReturnGround=false;canSaveLogout=false;inputSent=0;inputFailed=0;readyDeadlineUptimeMillis=0;saveDeadlineUptimeMillis=0;movementDeadlineUptimeMillis=0;sessionPhase="menu";certified=0;logs.setLength(0);frame=null;certificationErrors.clear();
         session=(RUN.equals(action)||creating)?UUID.randomUUID().toString().replace("-",""):"";
         stage=SETUP.equals(action)?"Setting up runtime":IMPORT.equals(action)?"Importing client data":"Starting CoH client";
-        detail=SETUP.equals(action)?"Preparing the private runtime. Close other apps; setup pauses if available memory is low.":IMPORT.equals(action)?"Verify and import the reviewed COH asset ZIP.":"Opening the persistent database and verifying THORHERO's saved destination before starting its MapServer and client. Native startup may take up to 40 minutes on the Thor.";
+        detail=SETUP.equals(action)?"Preparing the private runtime. Close other apps; setup pauses if available memory is low.":IMPORT.equals(action)?"Verify and import the reviewed COH asset ZIP.":"Opening the persistent database and verifying the saved character's destination before starting its MapServer and client. Native startup may take up to 40 minutes on the Thor.";
         getSharedPreferences(PREFS,MODE_PRIVATE).edit().putBoolean("was_busy",true).commit();
         selectedSession=session;
         if(setup){setupStartedUtc=System.currentTimeMillis();lastSetupCheckpointUptime=0;lastSetupPhase="";setupFailureReport=null;setupWorkerOwnsWake=true;setupAppVersion=setupAppVersion();String appId=getPackageName();setupAppId=appId.substring(0,Math.min(160,appId.length()));}

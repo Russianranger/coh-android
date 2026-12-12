@@ -1,0 +1,83 @@
+diff --git a/Game/src/UI/uiLogin.c b/Game/src/UI/uiLogin.c
+index a317dfe..d1e49fe 100644
+--- a/Game/src/UI/uiLogin.c
++++ b/Game/src/UI/uiLogin.c
+@@ -552,7 +552,28 @@ static int armportSavedHeroes(void)
+ // another zone the zone servers are kept for the wrong one). So with ARMPORT_ONE_HERO=1, once
+ // a hero has been in the world the list lets that hero enter again and refuses the rest with
+ // a message. uiQuit.c names the hero when the game leaves the world.
++//
++// Patch 0147 (owner, 2026-12-08, 14.0.3 on the Thor, with a screenshot of that message: "we need the
++// ability to log out to character screen and play a different character, I'm still blocked there"):
++// with ARMPORT_HERO_SWITCH=1 as well, another SAVED hero may enter after one has played; the
++// session then follows that hero (the guest reads its entry from the zone server, checks the hero
++// that was left and takes the other one's saved rows as its new baseline). Making or deleting a
++// hero after one has played is still refused, and so is another hero in a launch in which the
++// creator was opened: the session of a hero made in this launch proves a creation, which another
++// hero cannot take over.
+ static char armportLaunchHero[64];
++static int armportMadeHero;         // patch 0147: the creator was opened in this launch
++
++static int armportHeroSwitch(void)
++{
++    static int asked = -1;
++    if (asked < 0) {
++        const char *value = getenv("ARMPORT_HERO_SWITCH");
++        asked = value && value[0] == '1' && !value[1];
++        printf("ArmPort heroes: another saved hero after the first %s\n", asked ? "on" : "off");
++    }
++    return asked;
++}
+ 
+ void armportRememberLaunchHero(const char *name)
+ {
+@@ -562,21 +583,38 @@ void armportRememberLaunchHero(const char *name)
+         asked = value && value[0] == '1' && !value[1];
+         printf("ArmPort heroes: one hero per launch %s\n", asked ? "on" : "off");
+     }
+-    if (!asked || !name || !name[0] || armportLaunchHero[0])
++    if (!asked || !name || !name[0])
+         return;
++    if (armportLaunchHero[0]) {
++        // Patch 0147: the launch's hero is the one that was in the world last.
++        if (armportHeroSwitch() && stricmp(name, armportLaunchHero) != 0)
++            strncpyt(armportLaunchHero, name, sizeof(armportLaunchHero));
++        return;
++    }
+     strncpyt(armportLaunchHero, name, sizeof(armportLaunchHero));
+     printf("ArmPort heroes: this launch plays one hero from here on\n");
+ }
+ 
+-// 1 when a hero has been in the world in this launch and this slot is not that hero's.
++// 1 when a hero has been in the world in this launch, this slot is not that hero's, and it may not enter.
+ static int armportOtherHero(const char *name)
+ {
+-    return armportLaunchHero[0] && (!name || stricmp(name, armportLaunchHero) != 0);
++    if (!armportLaunchHero[0] || (name && stricmp(name, armportLaunchHero) == 0))
++        return 0;
++    if (name && name[0] && armportHeroSwitch() && !armportMadeHero) {
++        printf("ArmPort heroes: another saved hero enters\n");     // patch 0147
++        return 0;
++    }
++    return 1;
+ }
+ 
+ static void armportSayOneHero(void)
+ {
+     static char text[256];
++    if (armportHeroSwitch() && !armportMadeHero)    // patch 0147: only making and deleting are refused
++        _snprintf(text, sizeof(text) - 1, "A hero has played in this launch. To make or delete a hero, "
++                 "use Save character / log out in the app, then Finish and Play. "
++                 "Another saved hero can enter from here.");
++    else
+     _snprintf(text, sizeof(text) - 1, "This launch is playing %s. To play, make or delete another hero, "
+              "enter with %s and use Save character / log out in the app, then Finish and Play.",
+              armportLaunchHero, armportLaunchHero);
+@@ -1428,6 +1466,7 @@ static void createCharacterAndStuff(int slot)
+         armportSayOneHero();
+         return;
+     }
++    armportMadeHero = 1;    // ArmPort (patch 0147)
+     dialogClearQueue( 0 );
+     s_pendingPlayerNumber = slot;
+ 

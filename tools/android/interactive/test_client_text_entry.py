@@ -41,6 +41,7 @@ class AlertDialog {
  void dismiss(){if(dismiss!=null)dismiss.dismiss(this);}void confirm(){send.click(this,1);dismiss();}
 }
 class ClientRuntime {
+ static String loginName(Object owner){return "";}   // 0.13.94: no launcher login, so the field starts with COHLOCAL
  int requests;String session,value;boolean replace,accept=true;
  boolean sendText(String selected,String text,boolean clear){requests++;session=selected;value=text;replace=clear;return accept;}
 }

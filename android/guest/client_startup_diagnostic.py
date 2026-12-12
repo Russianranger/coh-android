@@ -114,7 +114,9 @@ def verify_assets(assets):
     require(type(manifest.get('format')) is int and manifest['format'] == 1 and manifest.get('scope') == SCOPE,
             'Client manifest scope differs')
     files = manifest.get('files')
-    require(isinstance(files, dict) and REQUIRED <= set(files) and len(files) <= 96,
+    # 128 since 0.13.85 (96 before): the inventory had 95 entries in 0.13.84 and gains one with
+    # each guest module; stage_app_assets.CLIENT_INVENTORY_LIMIT is the packer's copy of this bound.
+    require(isinstance(files, dict) and REQUIRED <= set(files) and len(files) <= 128,
             'Client payload inventory differs')
     hashes = {}
     for name, expected in files.items():
@@ -723,8 +725,52 @@ class XObserver:
         self.lib.XSync(self.display, False)
         return records
 
+    def attributes(self, window):
+        attributes = XWindowAttributes()
+        if not self.lib.XGetWindowAttributes(self.display, window, C.byref(attributes)):
+            return None
+        return {'id': int(window), 'x': attributes.x, 'y': attributes.y, 'w': attributes.width, 'h': attributes.height,
+                'override': attributes.override_redirect, 'mapped': attributes.map_state}
+
+    def children(self, window):
+        root, parent, count, children = C.c_ulong(), C.c_ulong(), C.c_uint(), C.POINTER(C.c_ulong)()
+        result = []
+        if self.lib.XQueryTree(self.display, window, C.byref(root), C.byref(parent), C.byref(children), C.byref(count)):
+            try:
+                result = [int(children[index]) for index in range(min(count.value, 64))]
+            finally:
+                if children: self.lib.XFree(children)
+        return result
+
+    def tree(self, depth=3):
+        """The root and its windows of some size with their children (bounded); for CI's screen size launch."""
+        def node(window, level):
+            record = self.attributes(window)
+            if record is None:
+                return None
+            name_ptr = C.c_void_p()
+            if self.lib.XFetchName(self.display, window, C.byref(name_ptr)) and name_ptr:
+                try: record['name'] = C.string_at(name_ptr).decode('utf-8', 'replace')[:60]
+                finally: self.lib.XFree(name_ptr)
+            if level < depth:
+                kids = [node(child, level + 1) for child in self.children(window)]
+                kids = [kid for kid in kids if kid is not None and (kid['w'] > 64 or kid.get('name') or kid.get('children'))]
+                if kids: record['children'] = kids[:12]
+            return record
+        result = node(self.root, 0)
+        self.lib.XSync(self.display, False)
+        return result
+
     def capture(self, path):
-        image = self.lib.XGetImage(self.display, self.root, 0, 0, 800, 600, C.c_ulong(-1).value, 2)
+        # 14.0.1: the game may run at another size than 800x600, and may change it while it runs.
+        # The evidence stays the top-left 800x600 of the desktop, or all of a smaller one (asking
+        # X for more than the root holds is an error and no image).
+        width, height = 800, 600
+        attributes = XWindowAttributes()
+        if self.lib.XGetWindowAttributes(self.display, self.root, C.byref(attributes)):
+            if 0 < attributes.width < width: width = attributes.width
+            if 0 < attributes.height < height: height = attributes.height
+        image = self.lib.XGetImage(self.display, self.root, 0, 0, width, height, C.c_ulong(-1).value, 2)
         require(bool(image), 'Cannot capture owned X desktop')
         try:
             data, colors = ppm_from_ximage(image.contents)
@@ -734,7 +780,7 @@ class XObserver:
         with path.open('xb') as output:
             output.write(data)
         return {'path': path.name, 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest(),
-                'width': 800, 'height': 600, 'distinct_colors_capped': colors,
+                'width': width, 'height': height, 'distinct_colors_capped': colors,
                 'kind': 'owned_x_desktop', 'menu_visual_validated': False}
 
     def close(self):
@@ -791,6 +837,10 @@ def startup_evidence(output, registry_output, windows, launch):
         'startup_observed': bool(main_loop and actual), 'menu_visual_validated': False}
 
 
+# One folder or file name of a map path in the window title; the last one ends before ".txt".
+MAP_TITLE_PART = r"[A-Za-z0-9_](?:[A-Za-z0-9_ .,'&()+-]*[A-Za-z0-9_)-])?"
+
+
 def current_client_title(title, launch):
     """Match the owned client's menu or canonical map title without losing its PID."""
     if (not isinstance(title, str) or len(title) > 1000 or not isinstance(launch, dict)
@@ -802,8 +852,32 @@ def current_client_title(title, launch):
     # Entering a map changes the title while the same mapped X window and
     # launched Windows PID remain alive. Accept only a relative game map path,
     # then the observed two-space separator and exact current PID suffix.
-    return re.fullmatch(r'City of Heroes : (?:[A-Za-z0-9_-]+/)+[A-Za-z0-9_-]+\.txt  PID: '
-                        + pid, title) is not None
+    # The client prints the map's name as the server sent it ("maps/" removed), and a
+    # mission's name is spelled as its task wrote it. Thor 0.13.90, the first mission
+    # entered on the phone: "MISSIONS/UNIQUE/I21_UNIQUE_MAPS/MERCY_ISLAND/OPERATIVE_KUZMIN/
+    # HIDDEN_LONGBOW_BASE.TXT". The rule asked for ".txt" in small letters, took the live
+    # window for gone and ended the session two seconds after the hero arrived. A name
+    # part still begins with a letter, digit or underscore (no "..", no drive, no leading
+    # slash) and holds no backslash or control character.
+    # 0.13.94: in a supergroup base the map has no file; its server names it by its owner
+    # (raidmapserver.c SGBaseSetInfoString). CI's first base (run 46340903734) lost its
+    # window to this rule two seconds after the client connected. With the base option on,
+    # any printable name is taken as well: the prefix, the
+    # two spaces and the launched PID are what identify the window (edit_cmd_file.c
+    # editShowTitle; a "*" follows when the client holds unsaved group changes).
+    # Run 46350231354 recorded it: "City of Heroes :   PID: 720". The client of a base has no
+    # map name at all (its world arrives as base data, not as a named file), so the name
+    # between the prefix and the PID is empty.
+    if title == 'City of Heroes :   PID: ' + pid or title == 'City of Heroes :   PID: ' + pid + '*':
+        return True
+    if re.fullmatch(r"City of Heroes : supergroupid=[1-9][0-9]{0,8},userid=0  PID: " + pid + r"\*?", title) is not None:
+        return True
+    if (os.environ.get('COH_SUPERGROUP_BASES') == '1'
+            and re.fullmatch(r"City of Heroes : [\x21-\x7e](?:[\x20-\x7e]{0,258}[\x21-\x7e])?  PID: " + pid + r"\*?",
+                             title) is not None):
+        return True
+    return re.fullmatch(r"City of Heroes : (?:" + MAP_TITLE_PART + r"/)+" + MAP_TITLE_PART
+                        + r"\.[Tt][Xx][Tt]  PID: " + pid, title) is not None
 
 
 def console_identity(output, launch):
@@ -982,6 +1056,10 @@ def apply_client_gpu_environment(owner, environment, label):
 
 
 class ClientStartupDiagnostic(presentation.PresentationDiagnostic):
+    def screen_size(self):
+        """14.0.1: the game's screen size the app chose for this launch (800x600 unless it asked)."""
+        return base.client_screen()
+
     def __init__(self, args, context):
         super().__init__(args, context)
         self.observer = None
@@ -1201,7 +1279,8 @@ class ClientStartupDiagnostic(presentation.PresentationDiagnostic):
         self.ctx.stage('actual_client_startup')
         self.observer = XObserver(self.wine_env['DISPLAY'])
         self.capture('before-client')
-        self.ctx.event('client_display_ready', session_id=self.args.session_id, width=800, height=600,
+        width, height = self.screen_size()
+        self.ctx.event('client_display_ready', session_id=self.args.session_id, width=width, height=height,
                        socket_path=str(self.presentation_socket), startup_timeout_seconds=self.args.startup_timeout_seconds)
         # The launcher's -nogui diagnostic-UI profile preserves the actual game
         # window, renderer and data validation, while suppressing native dialogs

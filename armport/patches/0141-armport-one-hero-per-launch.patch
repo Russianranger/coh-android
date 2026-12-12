@@ -1,0 +1,115 @@
+diff --git a/Game/src/UI/uiLogin.c b/Game/src/UI/uiLogin.c
+index 2366bca..a317dfe 100644
+--- a/Game/src/UI/uiLogin.c
++++ b/Game/src/UI/uiLogin.c
+@@ -544,6 +544,48 @@ static int armportSavedHeroes(void)
+     return count;
+ }
+ 
++// ArmPort (patch 0141): one hero in the world per launch. The device's session follows the hero
++// that entered the game: its zone servers, its save check and the app's buttons are that
++// hero's until the launch ends. "Quit to character select" brings the player back to this
++// list, where entering with another hero, making one or deleting one would leave the session
++// following a hero that is no longer playing (its save check then fails, and with a hero in
++// another zone the zone servers are kept for the wrong one). So with ARMPORT_ONE_HERO=1, once
++// a hero has been in the world the list lets that hero enter again and refuses the rest with
++// a message. uiQuit.c names the hero when the game leaves the world.
++static char armportLaunchHero[64];
++
++void armportRememberLaunchHero(const char *name)
++{
++    static int asked = -1;
++    if (asked < 0) {
++        const char *value = getenv("ARMPORT_ONE_HERO");
++        asked = value && value[0] == '1' && !value[1];
++        printf("ArmPort heroes: one hero per launch %s\n", asked ? "on" : "off");
++    }
++    if (!asked || !name || !name[0] || armportLaunchHero[0])
++        return;
++    strncpyt(armportLaunchHero, name, sizeof(armportLaunchHero));
++    printf("ArmPort heroes: this launch plays one hero from here on\n");
++}
++
++// 1 when a hero has been in the world in this launch and this slot is not that hero's.
++static int armportOtherHero(const char *name)
++{
++    return armportLaunchHero[0] && (!name || stricmp(name, armportLaunchHero) != 0);
++}
++
++static void armportSayOneHero(void)
++{
++    static char text[256];
++    _snprintf(text, sizeof(text) - 1, "This launch is playing %s. To play, make or delete another hero, "
++             "enter with %s and use Save character / log out in the app, then Finish and Play.",
++             armportLaunchHero, armportLaunchHero);
++    text[sizeof(text) - 1] = 0;
++    dialogStd(DIALOG_OK, text, NULL, NULL, NULL, NULL, 0);
++    sndPlay("N_Error", SOUND_GAME);
++    printf("ArmPort heroes: another hero was refused\n");
++}
++
+ static void deleteCharacterCancel(void * data)
+ {
+     selectCharacterState = SELECT_CHARACTER_CHOOSE;
+@@ -1381,6 +1423,11 @@ static PlayerSlot* playerSlotGet( int slot_idx, int *actual_slot )
+ static void createCharacterAndStuff(int slot)
+ {
+     int i;
++    if (armportLaunchHero[0])   // ArmPort (patch 0141): no new hero after one has played in this launch
++    {
++        armportSayOneHero();
++        return;
++    }
+     dialogClearQueue( 0 );
+     s_pendingPlayerNumber = slot;
+ 
+@@ -2633,7 +2680,8 @@ static void selectCharacter()
+     // Allow the character delete button to be clicked if we're on a
+     // valid character and haven't started doing anything else.
+     enableDeleteButton = selectCharacterState == SELECT_CHARACTER_CHOOSE && !bEmpty
+-        && armportSavedHeroes() > 1;   // ArmPort: the last saved hero stays
++        && armportSavedHeroes() > 1    // ArmPort: the last saved hero stays
++        && !armportLaunchHero[0];      // ArmPort (patch 0141): none after a hero has played in this launch
+ 
+     legalCharacterFlags = bLegalCharacterSelected ? HB_DRAW_BACKING : (HB_DISABLED|HB_DRAW_BACKING);
+     legalCharacterFlagsTransfer = bLegalCharacterSelectedTransfer ? HB_DRAW_BACKING : (HB_DISABLED|HB_DRAW_BACKING);
+@@ -2787,7 +2835,11 @@ static void selectCharacter()
+     lockedEntry = !bAlmostLegalCharacterSelected || lockedByVIPShard;
+     if( drawHybridNext( DIR_RIGHT_LOGIN, lockedEntry, enter_str ) || (enterWithCurrentSelectedCharacter && !lockedEntry))
+     {
+-        if (bLegalCharacterSelected)
++        if (bLegalCharacterSelected && armportOtherHero(slot->name))
++        {
++            armportSayOneHero();    // ArmPort (patch 0141)
++        }
++        else if (bLegalCharacterSelected)
+         {
+             LWC_STAGE required_stage = LWC_GetRequiredDataStageForMap(slot->map_name);
+ 
+diff --git a/Game/src/UI/uiLogin.h b/Game/src/UI/uiLogin.h
+index 2873f95..b454aa0 100644
+--- a/Game/src/UI/uiLogin.h
++++ b/Game/src/UI/uiLogin.h
+@@ -22,6 +22,8 @@ int loginToDbServer(int id,char *err_msg);
+ void respondToDbServerLogin(int idx, char *err_msg, char *server_name);
+ int loginToAuthServer(int retry);
+ void restartLoginScreen(void);
++// ArmPort (patch 0141): the hero that was in the world when the game left it (uiQuit.c).
++void armportRememberLaunchHero(const char *name);
+ void restartCharacterSelectScreen(void);
+ void resetCharacterCreationFlag(void);
+ void createCharacter(void);
+diff --git a/Game/src/UI/uiQuit.c b/Game/src/UI/uiQuit.c
+index 39828a9..0038d62 100644
+--- a/Game/src/UI/uiQuit.c
++++ b/Game/src/UI/uiQuit.c
+@@ -56,6 +56,9 @@ void quitToLogin(void * data)
+ 
+     if(e)
+     {
++        // ArmPort (patch 0141): a saved hero (it has a database id) was in the game.
++        if (e->db_id > 0 && e->pchar)
++            armportRememberLaunchHero(e->name);
+         e->logout_login = 0;
+         e->logout_timer = 0;
+     }
