@@ -623,6 +623,60 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 14.0.6 (121): actions as bubbles, rings arranged slice by slice; the vendor is researched, not built
+
+**Thor, 14.0.5** (owner, 2026-12-12 03:51 CST, no export): "This worked". So on the device: a second hero
+saved in another zone enters, each hero keeps its controller layout, three rows of powers, tap names.
+Requests in the same message: keep this handoff current; "work on removal of powers that are granted as
+veteran rewards and place them on vendors like we discussed"; "similar to the power sets, to have those
+actions as bubbles that can be dragged and dropped, and the ability to edit the radial menus easily. There
+are some radial menus that incorporate several travel powers at once when in reality a hero will likely only
+have one or two"; pause at 97% usage and resume Monday 2026-12-14 00:30 CST (a resume message is scheduled
+for this session; I cannot read the usage meter).
+
+**App (this release).**
+- `CpHudView`: `showActions(boolean)`: the list shows `actionRows(perRow)` (every `CpAction.catalog()` entry,
+  one `group` a row) instead of the hero's powers. A list bubble carries `Spot.action` (an action id;
+  `power:NAME` for a power); dropped on a block it is set for the trigger set shown.
+- `setEditRing(id)`: the eight slices of a ring replace the buttons (`editRingDraw`, centre at the lower
+  middle, slice 0 at the top, clockwise). List bubble onto a slice sets it (a ring is refused: "A ring cannot
+  open another ring"); slice onto slice exchanges; a slice let go beside the ring is emptied; the HUD cannot
+  be moved in this mode. A tap on a slice: `describeSlice` ("Travel ring · slice 2: Super Speed · this hero
+  does not have it" when the game lists powers and that one is missing); a tap on the chosen slice:
+  `EditListener.sliceTapped`.
+- `CpScheme.Draft.keepPowers(ring, names)`: empties the slices with a power by name that is not in `names`.
+- `CpHudEditor`: bar buttons "List: powers / actions" and "Arranging: buttons / NAME ring" (`chooseRing`,
+  which also offers "Empty the slices with powers this hero does not have" while a ring is arranged);
+  `sliceTapped` menu (a power of this hero, another action, a power or an inspiration by name, nothing).
+  Menus address a slice as `@ring#index` in `where` and `assign`.
+- Tests: `ringedit` case in `test_consoleport_java.py` (rows, drops, refusals, exchange, emptying, the
+  arranger's bar and clean-up, saved result).
+
+**The vendor: what the data says (nothing built yet).**
+- The powers a hero has today come from `ARMPORT_UNLOCK_ALL` making every store product owned. Thor export
+  20261210-045439, hero 2: 107 saved power rows, 42 in the Temporary_Powers category and about 65 Inherent.
+- `defs/powers/temporary_powers_temporary_powers.powers`: 40 costume powers (`Alt_*_Costume`) with
+  `AutoIssue kTrue` and `BuyRequires CODE productOwned?` (codes `cuvg*`, `cuvb*`).
+- `defs/powers/inherent_inherent.powers`: 40 powers with `BuyRequires ... productOwned?` (prestige travel
+  powers and jump packs `cucp*`, vanity and combat pets, `Alt_*` travel powers `ctps*`, Mystic Fortune,
+  Secondary Mutation, self destruction, Team_Transporter, `cotrjepa` rocket pack, and others; several also
+  accept an auth bit).
+- The loyalty tree's own powers (Sands of Mu, Nemesis Staff, Blackwand, the axe, base and team teleports,
+  pets) are given through reward tables (`defs/reward/vet*.reward`, `choices.choice`, `tables.itemset`,
+  tokens such as `TokenVSandsOfMu`), not through `productOwned?`.
+- Stores (`defs/stores`, `items.def`) sell items, not powers. A dialog page can give reward tables
+  (`MapServer/src/storyarc/dialogdef.c`: `DialogPageDef` has `Rewards`, `AddTokens`, `RemoveTokens`), and
+  reward tables can give powers. Persistent NPCs are placed by a `PersistentNPC` property in a map layer
+  (`maps/City_Zones/City_01_01/City_01_01_layer_PersistentNPC.txt`) naming a `.npc` under `scripts.loc`.
+- Open design questions: (1) data route (a `.npc`, a contact with a `DialogDef`, reward tables, and a map
+  layer entry in Atlas Park and Mercy Island) changes definition and map files, which the trusted bins and
+  the external maps pipeline are built from; (2) code route (server patch 0003: create the NPC at zone
+  start on maps 1 and 71, answer its click with a dialog built in C, grant with the server's own power
+  functions) leaves the data alone. (3) Taking the powers away: stop `productOwned?` answering true for the
+  codes these 80 powers use (an `ARMPORT_POWER_VENDOR` switch beside `ARMPORT_UNLOCK_ALL`), and find out
+  whether the server revokes an auto-issued power whose `BuyRequires` fails or whether saved rows must be
+  removed once. The vendor has to exist before the powers are taken away.
+
 ## 14.0.5 (120): a second hero in another zone, a layout per hero, three rows of powers, tap names
 
 Owner, 2026-12-09 22:58 CST, 14.0.4 on the Thor (exports 20261210-045418 setup, -045439 session): "I tried

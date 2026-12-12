@@ -1,7 +1,7 @@
 name: ArmPort Thor APK (M5 candidate)
 
 # User-authorized M5 development: build and sign COH Atlas
-# Gameplay 14.0.5, the 0.13.36 app plus the ARM64 client option, for the M5
+# Gameplay 14.0.6, the 0.13.36 app plus the ARM64 client option, for the M5
 # Thor play test. Uploads a workflow artifact; publish_release=true (only for a
 # user-approved candidate) also publishes it as a GitHub pre-release.
 on:
@@ -238,7 +238,7 @@ jobs:
               'target', 'status', 'source_commit', 'ndk_version', 'compiler', 'files', 'patches',
               'ioctl_command_filter_patch', 'corresponding_sources')}))
           EOF
-      - name: Build and sign COH Atlas Gameplay 14.0.5
+      - name: Build and sign COH Atlas Gameplay 14.0.6
         env: {COH_INTERACTIVE_KEYSTORE_PASSWORD: android}
         run: |
           mkdir -p out/thor
@@ -265,7 +265,7 @@ jobs:
             --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
             --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --keystore "$RUNNER_TEMP/coh-retained-signing/coh-client-interactive.jks" \
-            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-14.0.5.apk "${server_args[@]}"
+            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-14.0.6.apk "${server_args[@]}"
       - name: Remove retained signing material
         if: always()
         run: rm -rf "$RUNNER_TEMP/coh-retained-signing"
@@ -293,7 +293,7 @@ jobs:
           EOF
       - uses: actions/upload-artifact@v4
         with:
-          name: coh-atlas-gameplay-14.0.5-apk
+          name: coh-atlas-gameplay-14.0.6-apk
           path: out/thor/
           retention-days: 30
           if-no-files-found: error
@@ -308,25 +308,46 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: coh-atlas-gameplay-14.0.5-apk
+          name: coh-atlas-gameplay-14.0.6-apk
           path: apk
-      - name: Publish the 14.0.5 release
+      - name: Publish the 14.0.6 release
         env: {GH_TOKEN: '${{ github.token }}'}
         run: |
           set -euo pipefail
           cd apk
-          test -f COH-Atlas-Gameplay-14.0.5.apk
-          sha256sum COH-Atlas-Gameplay-14.0.5.apk > COH-Atlas-Gameplay-14.0.5.apk.sha256
+          test -f COH-Atlas-Gameplay-14.0.6.apk
+          sha256sum COH-Atlas-Gameplay-14.0.6.apk > COH-Atlas-Gameplay-14.0.6.apk.sha256
           # The pack this APK pins (its build report's record names the pack's release).
           pack=$(python3 -c "import json, sys; r = json.load(open('thor-apk-build-report.json')).get('navigation_map_pack'); print('https://github.com/' + sys.argv[1] + '/releases/tag/' + r['release_tag'] if r else 'its release (see the test sheet)')" "$GITHUB_REPOSITORY")
           cat > notes.md <<EOF
-          COH Atlas Gameplay 14.0.5 for the AYN Thor: single-player City of Heroes, client and servers on the device.
+          COH Atlas Gameplay 14.0.6 for the AYN Thor: single-player City of Heroes, client and servers on the device.
 
           Source ${GITHUB_SHA} on ${GITHUB_REF_NAME}; APK run ${GITHUB_RUN_ID}; qualified app runtime ${M4_RUN_ID}.
           In-place update over the installed app; it keeps app data, the saved hero and imported assets.
           The next release after 14.0.3 (Android version code 119 after 118), published as a full release like it.
 
-          New in 14.0.5 (owner, 2026-12-09, after 14.0.4 on the Thor: "I tried logging into a second
+          New in 14.0.6 (owner, 2026-12-12, after 14.0.5 on the Thor: "This worked"; "For the
+          controller mapping ... I would also like, similar to the power sets, to have those
+          actions as bubbles that can be dragged and dropped, and the ability to edit the radial
+          menus easily. There are some radial menus that incorporate several travel powers at
+          once when in reality a hero will likely only have one or two"):
+          - The arranging screen's list can show the actions instead of the hero's powers
+            ("List: powers / actions"): every action as a bubble, a group a row (rings, the three
+            trays, movement, targeting, windows, pets, controller and mouse, inspirations). Drag
+            one onto a block; tap one for its name.
+          - A ring can be arranged in place of the buttons ("Arranging: buttons / ... ring"): its
+            eight slices are shown; drag a power or an action onto a slice, drag a slice onto
+            another to exchange them, drag a slice out of the ring to empty it. A tap on a slice
+            names what it holds and says when this hero does not have that power; a second tap
+            opens its menu.
+          - In a ring, "Empty the slices with powers this hero does not have" clears them in one
+            step (with a layout per hero, each hero keeps its own rings).
+          - Not in this release: the vendor for the store and veteran powers. The powers a hero
+            gets from "Unlock all content" today are 40 costume powers and about 40 prestige
+            powers, travel powers and pets; taking them away needs the vendor first.
+          - Not shown in CI: all of the above on a device (their rules run in desktop tests).
+
+          From 14.0.5 (owner, 2026-12-09, after 14.0.4 on the Thor: "I tried logging into a second
           character, but it crashed right when the zone loaded"; "we need a way to setup control
           templates per character"; "I would like powers to be displayed up to 3 rows, and that
           tapping on a power or existing control puts a message showing what the power name or
@@ -693,7 +714,7 @@ jobs:
           Unchanged: any character name the game accepts, one hero per saved game; every zone can
           start; at most two zone servers (three with the optional one); supergroup bases are not served; the full-window view, gear button
           and controller.
-          Test sheet: THOR-TEST-14.0.5.md.
+          Test sheet: THOR-TEST-14.0.6.md.
           EOF
           if [ "$SERVER_OPTION" = true ]; then
             echo "Servers: the CI-built MapServer with trusted prepared data by default (device-run in 0.13.69); unticking Fast server runs the 0.13.36 MapServer." >> notes.md
@@ -702,7 +723,7 @@ jobs:
           else
             echo "Servers: shipping MapServer, so the prepared server caches still load. The Fast server option has no effect in this build." >> notes.md
           fi
-          gh release create "coh-atlas-gameplay-v14.0.5" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --latest --title "COH Atlas Gameplay 14.0.5" --notes-file notes.md \
-            COH-Atlas-Gameplay-14.0.5.apk COH-Atlas-Gameplay-14.0.5.apk.sha256
-          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v14.0.5"
+          gh release create "coh-atlas-gameplay-v14.0.6" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --latest --title "COH Atlas Gameplay 14.0.6" --notes-file notes.md \
+            COH-Atlas-Gameplay-14.0.6.apk COH-Atlas-Gameplay-14.0.6.apk.sha256
+          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v14.0.6"

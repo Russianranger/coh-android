@@ -57,7 +57,7 @@ final class CpHudEditor implements CpHudView.EditListener {
     private final Host host;
     private CpScheme.Draft draft;
     private HorizontalScrollView bar;
-    private Button setButton,themeButton;
+    private Button setButton,themeButton,listButton,ringButton;
     private TextView keys;
     private boolean open;
 
@@ -77,6 +77,9 @@ final class CpHudEditor implements CpHudView.EditListener {
         add(row,"HUD to the middle",()->{draft.place(0,0);hud.rebuildEdit();});
         // 14.0.4: the row of powers shows one power set at a time; this jumps to one.
         add(row,"Power set…",this::choosePowerSet);
+        // 14.0.6: the list shows the hero's powers or the actions, as bubbles to drag; a ring can be arranged in place of the buttons.
+        listButton=add(row,"",()->{hud.showActions(!hud.showsActions());labels();});
+        ringButton=add(row,"",this::chooseRing);
         // 14.0.5: each hero has its own layout; another hero's (or the default one) can be taken as a start.
         add(row,"Copy from…",this::copyFrom);
         keys=new TextView(activity);keys.setTextColor(Color.rgb(201,209,220));keys.setTextSize(12);keys.setPadding(16,0,16,0);row.addView(keys);
@@ -94,6 +97,41 @@ final class CpHudEditor implements CpHudView.EditListener {
         int set=hud.editSet();
         setButton.setText("Showing: "+(set==0?"no trigger":"hold "+CpScheme.setLabel(set))+" (tap to change)");
         themeButton.setText(THEME_LABELS[Math.max(0,CpScheme.THEMES.indexOf(draft.theme))]);
+        listButton.setText(hud.showsActions()?"List: actions (tap for powers)":"List: powers (tap for actions)");
+        ringButton.setText(hud.editRing()==null?"Arranging: buttons (tap for a ring)":"Arranging: "+CpAction.RING_NAMES.get(hud.editRing())+" ring");
+    }
+    /** 14.0.6: arrange the buttons or one of the rings; in a ring, drop what this hero does not have. */
+    private void chooseRing(){
+        final List<String> items=new ArrayList<>();final List<String> rings=new ArrayList<>();
+        items.add("The buttons");rings.add(null);
+        for(String ring:CpAction.RINGS){items.add("The "+CpAction.RING_NAMES.get(ring)+" ring");rings.add(ring);}
+        final String now=hud.editRing();
+        if(now!=null)items.add("Empty the slices with powers this hero does not have ("+CpAction.RING_NAMES.get(now)+" ring)");
+        new AlertDialog.Builder(activity).setTitle("Arrange").setItems(items.toArray(new String[0]),(dialog,which)->{
+            if(!open)return;
+            if(which<rings.size()){hud.setEditRing(rings.get(which));labels();return;}
+            CpHudState game=host.state();
+            if(game.powers().isEmpty()){Toast.makeText(activity,"The game lists a hero's powers once that hero is in the world.",Toast.LENGTH_LONG).show();return;}
+            List<String> names=new ArrayList<>();for(String[] power:game.powers())names.add(power[0]);
+            int emptied=draft.keepPowers(now,names);
+            hud.rebuildEdit();refreshKeys();
+            Toast.makeText(activity,emptied==0?"Every power in this ring is one this hero has.":emptied+(emptied==1?" slice":" slices")+" emptied. Save keeps it.",Toast.LENGTH_SHORT).show();
+        }).setNegativeButton("Cancel",null).show();
+    }
+    @Override public void sliceTapped(final String ring,final int index){
+        if(!open)return;
+        final String target="@"+ring+"#"+index;
+        CpAction now=CpAction.find(draft.rings.get(ring).get(index));
+        final String[] items={"A power of this hero…","Another action…","A power by name…","An inspiration by name…","Nothing"};
+        new AlertDialog.Builder(activity).setTitle(where(target,0)+": "+(now==null?"empty":now.label)).setItems(items,(dialog,which)->{
+            switch(which){
+                case 0:powerOfHero(target,0);break;
+                case 1:pick(target,0,"Another action",ids(1));break;
+                case 2:askName(target,0,"power","Power name, as the game shows it (for example Fire Blast)");break;
+                case 3:askName(target,0,"insp","Inspiration name, as the game shows it (for example Respite)");break;
+                default:assign(target,0,null);
+            }
+        }).setNegativeButton("Cancel",null).show();
     }
     private void scale(float step){
         draft.scale=Math.round(Math.max(CpScheme.MIN_SCALE,Math.min(CpScheme.MAX_SCALE,draft.scale+step))*100)/100f;hud.rebuildEdit();
@@ -163,20 +201,7 @@ final class CpHudEditor implements CpHudView.EditListener {
         new AlertDialog.Builder(activity).setTitle(title).setItems(items,(dialog,which)->{
             switch(which){
                 case 0:pick(button,set,"A tray slot",ids(0));break;
-                case 1:{
-                    // 14.0.4: by power set when the game names the sets (client patch 0149) and there is more than one.
-                    final CpHudState game=host.state();
-                    final List<String> sets=game.powerSets();
-                    if(game.powers().isEmpty())Toast.makeText(activity,"The game lists a hero's powers once that hero is in the world. Until then, use \"A power by name\".",Toast.LENGTH_LONG).show();
-                    else if(sets.size()<2)pickPower(button,set,"A power of this hero",game.powers());
-                    else{
-                        String[] names=new String[sets.size()];
-                        for(int i=0;i<names.length;i++)names[i]=(sets.get(i).isEmpty()?"Other powers":sets.get(i))+" ("+game.powersOf(sets.get(i)).size()+")";
-                        new AlertDialog.Builder(activity).setTitle("A power of this hero: which set?").setItems(names,(d,index)->
-                            pickPower(button,set,sets.get(index).isEmpty()?"Other powers":sets.get(index),game.powersOf(sets.get(index)))).setNegativeButton("Cancel",null).show();
-                    }
-                    break;
-                }
+                case 1:powerOfHero(button,set);break;
                 case 2:pick(button,set,"Another action",ids(1));break;
                 case 3:pick(button,set,"A ring",ids(2));break;
                 case 4:askName(button,set,"power","Power name, as the game shows it (for example Fire Blast)");break;
@@ -184,6 +209,19 @@ final class CpHudEditor implements CpHudView.EditListener {
                 default:assign(button,set,null);
             }
         }).setNegativeButton("Cancel",null).show();
+    }
+    /** 14.0.4: by power set when the game names the sets (client patch 0148) and there is more than one. */
+    private void powerOfHero(final String button,final int set){
+        final CpHudState game=host.state();
+        final List<String> sets=game.powerSets();
+        if(game.powers().isEmpty())Toast.makeText(activity,"The game lists a hero's powers once that hero is in the world. Until then, use \"A power by name\".",Toast.LENGTH_LONG).show();
+        else if(sets.size()<2)pickPower(button,set,"A power of this hero",game.powers());
+        else{
+            String[] names=new String[sets.size()];
+            for(int i=0;i<names.length;i++)names[i]=(sets.get(i).isEmpty()?"Other powers":sets.get(i))+" ("+game.powersOf(sets.get(i)).size()+")";
+            new AlertDialog.Builder(activity).setTitle("A power of this hero: which set?").setItems(names,(d,index)->
+                pickPower(button,set,sets.get(index).isEmpty()?"Other powers":sets.get(index),game.powersOf(sets.get(index)))).setNegativeButton("Cancel",null).show();
+        }
     }
     private void choosePowerSet(){
         final CpHudState game=host.state();
@@ -200,7 +238,11 @@ final class CpHudEditor implements CpHudView.EditListener {
         if(ids.isEmpty())Toast.makeText(activity,"None of these powers has a name a bind can carry; use \"A power by name\".",Toast.LENGTH_LONG).show();
         else pick(button,set,title,ids);
     }
-    private static String where(String button,int set){return (set==0?"":CpScheme.setLabel(set)+" + ")+CpInput.buttonLabel(button);}
+    /** A button with its trigger set, or (14.0.6) a slice of a ring, written "@ring#index". */
+    private static String where(String button,int set){
+        if(button.startsWith("@")){int hash=button.indexOf('#');return CpAction.RING_NAMES.get(button.substring(1,hash))+" ring · slice "+(Integer.parseInt(button.substring(hash+1))+1);}
+        return (set==0?"":CpScheme.setLabel(set)+" + ")+CpInput.buttonLabel(button);
+    }
     /** kind 0: the thirty tray slots; 1: every other action that is not a ring; 2: the rings. */
     private static List<String> ids(int kind){
         List<String> ids=new ArrayList<>();
@@ -231,7 +273,8 @@ final class CpHudEditor implements CpHudView.EditListener {
     }
     private void assign(String button,int set,String id){
         if(!open||id!=null&&!CpAction.valid(id))return;
-        draft.buttons.get(button).set(set,id);
+        if(button.startsWith("@")){int hash=button.indexOf('#');draft.rings.get(button.substring(1,hash)).set(Integer.parseInt(button.substring(hash+1)),id);}
+        else draft.buttons.get(button).set(set,id);
         hud.rebuildEdit();refreshKeys();
     }
 }

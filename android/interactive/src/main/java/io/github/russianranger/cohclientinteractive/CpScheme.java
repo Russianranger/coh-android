@@ -130,6 +130,24 @@ public final class CpScheme {
             for(String b:BUTTONS)buttons.put(b,new ArrayList<>(Arrays.asList(null,null,null,null)));
             for(String r:CpAction.RINGS)rings.put(r,new ArrayList<>(Collections.nCopies(RING_SIZE,(String)null)));
         }
+        /**
+         * 14.0.6 (owner, 2026-12-12: "some radial menus ... incorporate several travel powers at once when
+         * in reality a hero will likely only have one or two"): empties the slices of a ring that use a
+         * power by name the hero does not have. names: the display names of the hero's powers. Returns
+         * how many slices were emptied.
+         */
+        public int keepPowers(String ring,Collection<String> names){
+            List<String> slices=rings.get(ring);
+            if(slices==null)return 0;
+            Set<String> have=new HashSet<>();
+            for(String name:names)have.add(name.toLowerCase(Locale.ROOT));
+            int emptied=0;
+            for(int i=0;i<slices.size();i++){
+                String id=slices.get(i);
+                if(id!=null&&id.startsWith("power:")&&!have.contains(id.substring(6).toLowerCase(Locale.ROOT))){slices.set(i,null);emptied++;}
+            }
+            return emptied;
+        }
         public Draft(CpScheme from){
             this();
             for(String b:BUTTONS)buttons.put(b,new ArrayList<>(from.buttons.get(b)));

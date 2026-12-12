@@ -936,7 +936,7 @@ public final class CpDesktopTest {
         CpHudView view=new CpHudView(activity);
         CpInput in=new CpInput(new Record(),view::invalidate,new Clock());in.configure(CpScheme.defaults());view.bind(in);
         view.setState(state);
-        view.beginEdit(new CpScheme.Draft(CpScheme.defaults()),new CpHudView.EditListener(){public void blockTapped(String button,int set){} public void draftChanged(){}});
+        view.beginEdit(new CpScheme.Draft(CpScheme.defaults()),new CpHudView.EditListener(){public void blockTapped(String button,int set){} public void sliceTapped(String ring,int index){} public void draftChanged(){}});
         view.onDraw(new android.graphics.Canvas());
         int down=android.view.MotionEvent.ACTION_DOWN,up=android.view.MotionEvent.ACTION_UP;
         // First page: Archery (9, one row), Devices, Fitness at y 176, 246, 316. Fitness has two powers, 58 apart about the middle.
@@ -952,6 +952,116 @@ public final class CpDesktopTest {
         System.out.println("herolayouts ok");
     }
 
+    /** 14.0.6: the actions as bubbles to drag, and a ring arranged slice by slice. */
+    static void ringEdit()throws IOException{
+        // The actions by group, a group a row, rows of 19 on a 1280 wide view.
+        List<List<String[]>> rows=CpHudView.actionRows(19);
+        Set<String> seen=new HashSet<>();int count=0;
+        for(List<String[]> row:rows){need(!row.isEmpty()&&row.size()<=19,"row size");for(String[] item:row){need(item[2].equals(row.get(0)[2]),"one group a row");need(CpAction.find(item[3])!=null&&CpAction.find(item[3]).label.equals(item[0]),"an action: "+item[3]);seen.add(item[3]);count++;}}
+        need(count==CpAction.catalog().size()&&seen.size()==count,"every action once: "+count);
+        need(rows.get(0).get(0)[2].equals("Rings")&&rows.get(0).size()==4&&rows.get(1).get(0)[2].equals("Power trays")&&rows.get(1).size()==19&&rows.get(2).size()==11,"rings, then the trays over two rows");
+        // keepPowers: the travel ring of the default layout has eight powers by name; a hero with two keeps two.
+        CpScheme.Draft d=new CpScheme.Draft(CpScheme.defaults());
+        need(d.keepPowers("travel",Arrays.asList("sprint","Fly","Brawl"))==6,"six emptied");
+        need("power:Sprint".equals(d.rings.get("travel").get(0))&&d.rings.get("travel").get(1)==null&&"power:Fly".equals(d.rings.get("travel").get(2))&&d.rings.get("travel").get(7)==null,"what stays: "+d.rings.get("travel"));
+        need(d.keepPowers("travel",Arrays.asList("Sprint","Fly"))==0&&d.keepPowers("windows",new ArrayList<String>())==0&&d.keepPowers("nowhere",new ArrayList<String>())==0,"nothing more; other actions stay");
+        d.build();
+
+        android.app.Activity activity=new android.app.Activity();
+        CpHudView view=new CpHudView(activity);
+        CpInput in=new CpInput(new Record(),view::invalidate,new Clock());in.configure(CpScheme.defaults());view.bind(in);
+        view.setState(CpHudState.parse("COHHUD 1\nseq 2\ngame 1 5\nui 0\npset Flight\npower fly Fly\npset Inherent\npower spr Sprint\nend\n".getBytes(StandardCharsets.UTF_8)));
+        final CpScheme.Draft draft=new CpScheme.Draft(CpScheme.defaults());
+        final List<String> taps=new ArrayList<>();
+        view.beginEdit(draft,new CpHudView.EditListener(){public void blockTapped(String button,int set){taps.add(button);} public void sliceTapped(String ring,int index){taps.add(ring+"#"+index);} public void draftChanged(){}});
+        int down=android.view.MotionEvent.ACTION_DOWN,move=android.view.MotionEvent.ACTION_MOVE,up=android.view.MotionEvent.ACTION_UP;
+        // The actions in the list: the first row is the four rings, 58 apart about the middle, at y 176.
+        need(!view.showsActions(),"powers first");
+        view.showActions(true);view.onDraw(new android.graphics.Canvas());
+        view.onTouchEvent(new android.view.MotionEvent(down,640-87,176));view.onTouchEvent(new android.view.MotionEvent(up,640-87,176));
+        need("Travel ring · Rings · drag it onto a block".equals(view.editInfo()),"an action named: "+view.editInfo());
+        // Dragged onto A (938,640): A opens the travel ring.
+        view.onTouchEvent(new android.view.MotionEvent(down,640-87,176));view.onTouchEvent(new android.view.MotionEvent(move,800,400));view.onTouchEvent(new android.view.MotionEvent(move,938,640));
+        view.onDraw(new android.graphics.Canvas());
+        view.onTouchEvent(new android.view.MotionEvent(up,938,640));
+        need("ring:travel".equals(draft.buttons.get("A").get(0))&&view.editInfo().contains("[alone: Travel ring]"),"an action dropped on A: "+draft.buttons.get("A"));
+        // A ring arranged: eight slices about (640, 720-150), 104 out, slice 0 at the top.
+        view.setEditRing("travel");view.onDraw(new android.graphics.Canvas());
+        need("travel".equals(view.editRing())&&view.chosenSlice()==-1&&view.editInfo()==null,"ring mode");
+        float cx=640,cy=570;
+        // A tap on slice 1 (Super Speed, to the upper right) says what it holds and that this hero lacks it; a second tap asks for its menu.
+        float x1=cx+(float)(104*Math.cos(Math.toRadians(-45))),y1=cy+(float)(104*Math.sin(Math.toRadians(-45)));
+        view.onTouchEvent(new android.view.MotionEvent(down,x1,y1));view.onTouchEvent(new android.view.MotionEvent(up,x1,y1));
+        need("Travel ring · slice 2: Super Speed · this hero does not have it".equals(view.editInfo())&&view.chosenSlice()==1&&taps.isEmpty(),"a slice named: "+view.editInfo());
+        view.onTouchEvent(new android.view.MotionEvent(down,x1,y1));view.onTouchEvent(new android.view.MotionEvent(up,x1,y1));
+        need(taps.equals(Collections.singletonList("travel#1")),"the slice's menu: "+taps);
+        // Slice 2 holds Fly, which the hero has.
+        view.onTouchEvent(new android.view.MotionEvent(down,cx+104,cy));view.onTouchEvent(new android.view.MotionEvent(up,cx+104,cy));
+        need("Travel ring · slice 3: Fly".equals(view.editInfo()),"a power the hero has: "+view.editInfo());
+        // An action dragged from the list onto slice 0 (top): Jump is in the third page's... found by its bubble.
+        view.showActions(true);view.onDraw(new android.graphics.Canvas());
+        // A ring cannot hold a ring: the first bubble of the first row is the travel ring.
+        view.onTouchEvent(new android.view.MotionEvent(down,640-87,176));view.onTouchEvent(new android.view.MotionEvent(move,640,300));view.onTouchEvent(new android.view.MotionEvent(up,cx,cy-104));
+        need("power:Sprint".equals(draft.rings.get("travel").get(0))&&"A ring cannot open another ring".equals(view.editInfo()),"refused: "+view.editInfo());
+        // The hero's power Sprint (second row of the powers: Flight has Fly, Inherent has Sprint) onto slice 1.
+        view.showActions(false);view.onDraw(new android.graphics.Canvas());
+        view.onTouchEvent(new android.view.MotionEvent(down,640,246));view.onTouchEvent(new android.view.MotionEvent(move,700,400));view.onTouchEvent(new android.view.MotionEvent(move,x1,y1));
+        view.onDraw(new android.graphics.Canvas());
+        view.onTouchEvent(new android.view.MotionEvent(up,x1,y1));
+        need("power:Sprint".equals(draft.rings.get("travel").get(1))&&"Travel ring · slice 2: Sprint".equals(view.editInfo()),"a power dropped on a slice: "+view.editInfo());
+        // Slice 2 (Fly) dragged onto slice 0: exchanged.
+        view.onTouchEvent(new android.view.MotionEvent(down,cx+104,cy));view.onTouchEvent(new android.view.MotionEvent(move,cx+40,cy-60));view.onTouchEvent(new android.view.MotionEvent(up,cx,cy-104));
+        need("power:Fly".equals(draft.rings.get("travel").get(0))&&"power:Sprint".equals(draft.rings.get("travel").get(2)),"exchanged: "+draft.rings.get("travel"));
+        // Slice 4 (bottom) dragged out of the ring: emptied. The HUD does not move in ring mode.
+        float beforeX=draft.x;
+        view.onTouchEvent(new android.view.MotionEvent(down,cx,cy+104));view.onTouchEvent(new android.view.MotionEvent(move,300,400));view.onTouchEvent(new android.view.MotionEvent(up,200,420));
+        need(draft.rings.get("travel").get(4)==null&&view.editInfo().equals("Travel ring · slice 5: empty"),"emptied: "+view.editInfo());
+        view.onTouchEvent(new android.view.MotionEvent(down,200,420));view.onTouchEvent(new android.view.MotionEvent(move,400,440));view.onTouchEvent(new android.view.MotionEvent(up,400,440));
+        need(draft.x==beforeX,"the HUD stays");
+        draft.build();
+        // Back to the buttons.
+        view.setEditRing(null);view.onDraw(new android.graphics.Canvas());
+        view.onTouchEvent(new android.view.MotionEvent(down,938,640));view.onTouchEvent(new android.view.MotionEvent(up,938,640));
+        need("A".equals(view.chosenButton())&&view.editRing()==null,"the buttons again");
+        view.setEditRing("nowhere");need(view.editRing()==null,"an unknown ring");
+
+        // The arranger: the list switch, the ring choice, the slice menu and the clean-up.
+        final android.widget.FrameLayout root=new android.widget.FrameLayout(activity);
+        final CpScheme[] saved={null};
+        final CpHudState game=CpHudState.parse("COHHUD 1\nseq 3\ngame 1 5\nui 0\npower fly Fly\npower spr Sprint\nend\n".getBytes(StandardCharsets.UTF_8));
+        CpHudEditor editor=new CpHudEditor(activity,root,view,new CpHudEditor.Host(){
+            public CpHudState state(){return game;}
+            public void save(CpScheme next,boolean alsoDefault){saved[0]=next;}
+            public int hero(){return 0;} public String heroName(){return "this hero";} public boolean ownLayout(){return false;}
+            public List<CpHeroSchemes.Entry> copies(){return new ArrayList<>();} public CpScheme copy(int from){return CpScheme.defaults();}
+            public void closed(){}
+        });
+        editor.open(CpScheme.defaults());
+        android.widget.LinearLayout bar=(android.widget.LinearLayout)((android.view.ViewGroup)root.children.get(0)).children.get(0);
+        List<String> labels=new ArrayList<>();for(android.view.View child:bar.children)labels.add(((android.widget.TextView)child).getText().toString());
+        int list=labels.indexOf("List: powers (tap for actions)"),ring=labels.indexOf("Arranging: buttons (tap for a ring)");
+        need(list>0&&ring>0,"bar: "+labels);
+        bar.children.get(list).performClick();
+        need(view.showsActions()&&((android.widget.TextView)bar.children.get(list)).getText().toString().equals("List: actions (tap for powers)"),"the list switch");
+        bar.children.get(ring).performClick();
+        need(android.app.AlertDialog.lastItems.length==5&&android.app.AlertDialog.lastItems[0].equals("The buttons")&&android.app.AlertDialog.lastItems[1].equals("The Travel ring"),"what to arrange");
+        android.app.AlertDialog.choose(1);
+        need("travel".equals(view.editRing())&&((android.widget.TextView)bar.children.get(ring)).getText().toString().equals("Arranging: Travel ring"),"the travel ring");
+        // The slice menu: nothing.
+        editor.sliceTapped("travel",3);
+        need(android.app.AlertDialog.lastItems.length==5&&android.app.AlertDialog.lastItems[4].equals("Nothing"),"slice menu");
+        android.app.AlertDialog.choose(4);
+        // The clean-up: of the seven left, the hero has Sprint and Fly.
+        bar.children.get(ring).performClick();
+        need(android.app.AlertDialog.lastItems.length==6&&android.app.AlertDialog.lastItems[5].toString().startsWith("Empty the slices with powers this hero does not have"),"the clean-up is offered in a ring");
+        android.app.AlertDialog.choose(5);
+        bar.children.get(bar.children.size()-1).performClick();
+        need(saved[0]!=null,"saved");
+        List<String> travel=saved[0].rings.get("travel");
+        need("power:Sprint".equals(travel.get(0))&&"power:Fly".equals(travel.get(2))&&Collections.frequency(travel,null)==6,"the ring after the clean-up: "+travel);
+        System.out.println("ringedit ok");
+    }
+
     /** 14.0.1: the arrange mode of the HUD (touch), its colours and its place, and the arranger's bar and menus. */
     static void arrange()throws IOException{
         Clock clock=new Clock();Record sink=new Record();
@@ -965,6 +1075,7 @@ public final class CpDesktopTest {
         view.beginEdit(draft,new CpHudView.EditListener(){
             public void blockTapped(String button,int set){taps.add(button+"/"+set);}
             public void draftChanged(){changes[0]++;}
+            public void sliceTapped(String ring,int index){taps.add(ring+"#"+index);}
         });
         need(view.editing()&&view.isClickable(),"arranging: the view takes touch");
         view.onDraw(new android.graphics.Canvas());          // blocks are where they were drawn (1280x720: design units are pixels)
@@ -1325,6 +1436,7 @@ public final class CpDesktopTest {
         if(only.isEmpty()||only.equals("follow"))follow();
         if(only.isEmpty()||only.equals("powersets"))powerSets();
         if(only.isEmpty()||only.equals("herolayouts"))heroLayouts();
+        if(only.isEmpty()||only.equals("ringedit"))ringEdit();
         if(only.equals("bindhash"))System.out.print(String.format("%08x",CpBindFile.generate(CpScheme.defaults()).hash()));
         if(only.equals("bindtext"))System.out.print(CpBindFile.generate(CpScheme.defaults()).text());
     }
@@ -1388,6 +1500,8 @@ class ConsolePortJava(unittest.TestCase):
     def test_the_arrangers_powers_are_grouped_by_power_set(self): self.run_case('powersets')
 
     def test_each_hero_has_its_own_layout_and_the_arranger_shows_three_rows_of_powers(self): self.run_case('herolayouts')
+
+    def test_actions_are_bubbles_to_drag_and_a_ring_is_arranged_slice_by_slice(self): self.run_case('ringedit')
 
     def test_the_controller_takes_the_layout_of_the_hero_the_game_names(self):
         controller = (JAVA / 'CpController.java').read_text()

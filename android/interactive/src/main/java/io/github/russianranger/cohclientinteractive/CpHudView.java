@@ -77,13 +77,19 @@ final class CpHudView extends View {
     interface EditListener {
         /** A second tap on the block that is chosen: the editor shows its menu. */
         void blockTapped(String button,int set);
+        /** 14.0.6: a second tap on the slice of the ring being arranged: the editor shows its menu. */
+        void sliceTapped(String ring,int index);
         /** The draft changed by a drag (an exchange, a power dropped, the HUD moved). */
         void draftChanged();
     }
     /** A block or a power in the row, where it was last drawn (view pixels). */
     private static final class Spot {
         final String button,power,key,set;final float cx,cy,r;
+        /** 14.0.6: a bubble of the list carries this action id ("power:NAME" for a power); a slice of the ring being arranged has its index. */
+        String action;int slice=-1;
         Spot(String button,String power,String key,String set,float cx,float cy,float r){this.button=button;this.power=power;this.key=key;this.set=set;this.cx=cx;this.cy=cy;this.r=r;}
+        Spot action(String id){action=id;return this;}
+        Spot slice(int index){slice=index;return this;}
     }
     private CpScheme.Draft draft;
     private CpScheme editScheme;
@@ -100,6 +106,42 @@ final class CpHudView extends View {
      */
     private String editInfo;
     private String chosenButton;
+    /**
+     * 14.0.6 (owner, 2026-12-12: "similar to the power sets, to have those actions as bubbles that can be
+     * dragged and dropped, and the ability to edit the radial menus easily"): the list shows the actions
+     * (by their group) instead of the hero's powers; a ring is arranged in place of the buttons (its id,
+     * else null) and which of its slices is chosen.
+     */
+    private boolean paletteActions;
+    private String editRing;
+    private int chosenSlice=-1;
+    void showActions(boolean actions){paletteActions=actions;palettePage=0;invalidate();}
+    boolean showsActions(){return paletteActions;}
+    void setEditRing(String ring){editRing=ring!=null&&CpAction.RINGS.contains(ring)?ring:null;chosenSlice=-1;chosenButton=null;editInfo=null;dragFrom=null;dragOver=null;dragging=false;invalidate();}
+    String editRing(){return editRing;}
+    int chosenSlice(){return chosenSlice;}
+    /** The actions as rows of the list: a row holds one group, {label, "", group, id} each. */
+    static List<List<String[]>> actionRows(int perRow){
+        Map<String,List<String[]>> groups=new LinkedHashMap<>();
+        for(CpAction action:CpAction.catalog()){
+            List<String[]> list=groups.get(action.group);
+            if(list==null)groups.put(action.group,list=new ArrayList<>());
+            list.add(new String[]{action.label,"",action.group,action.id});
+        }
+        List<List<String[]>> rows=new ArrayList<>();int size=Math.max(1,perRow);
+        for(List<String[]> list:groups.values())for(int from=0;from<list.size();from+=size)rows.add(new ArrayList<>(list.subList(from,Math.min(list.size(),from+size))));
+        return rows;
+    }
+    /** A slice in words; a power by name the hero in the world does not have is said so. */
+    String describeSlice(CpScheme scheme,String ring,int index){
+        CpAction action=CpAction.find(scheme.slice(ring,index));
+        String out=CpAction.RING_NAMES.get(ring)+" ring · slice "+(index+1)+": "+(action==null?"empty":action.label);
+        if(action!=null&&action.powerName()!=null&&!state.powers().isEmpty()){
+            boolean has=false;for(String[] power:state.powers())has|=power[0].equalsIgnoreCase(action.powerName());
+            if(!has)out+=" · this hero does not have it";
+        }
+        return out;
+    }
     String editInfo(){return editInfo;}
     String chosenButton(){return chosenButton;}
     /** A block in words: what it does with no trigger and with each trigger set. */
@@ -120,10 +162,10 @@ final class CpHudView extends View {
 
     boolean editing(){return draft!=null;}
     void beginEdit(CpScheme.Draft next,EditListener listener){
-        draft=next;editListener=listener;editSet=0;palettePage=0;editInfo=null;chosenButton=null;dragFrom=null;dragOver=null;dragging=false;movingHud=false;
+        draft=next;editListener=listener;editSet=0;palettePage=0;editInfo=null;chosenButton=null;paletteActions=false;editRing=null;chosenSlice=-1;dragFrom=null;dragOver=null;dragging=false;movingHud=false;
         setClickable(true);rebuildEdit();
     }
-    void endEdit(){draft=null;editScheme=null;editListener=null;editInfo=null;chosenButton=null;blocks.clear();palette.clear();setClickable(false);invalidate();}
+    void endEdit(){draft=null;editScheme=null;editListener=null;editInfo=null;chosenButton=null;editRing=null;chosenSlice=-1;blocks.clear();palette.clear();setClickable(false);invalidate();}
     void setEditSet(int set){editSet=Math.max(0,Math.min(3,set));if(chosenButton!=null&&editScheme!=null)editInfo=describe(editScheme,chosenButton,editSet);invalidate();}
     int editSet(){return editSet;}
     /** After the editor changed the draft (a menu choice, size, opacity, colours). */
@@ -153,7 +195,7 @@ final class CpHudView extends View {
             case MotionEvent.ACTION_MOVE:
                 dragX=x;dragY=y;
                 if(!dragging&&!movingHud&&Math.hypot(x-downX,y-downY)>ViewConfiguration.get(getContext()).getScaledTouchSlop()){
-                    if(dragFrom!=null)dragging=true;else movingHud=true;
+                    if(dragFrom!=null)dragging=true;else if(editRing==null)movingHud=true;
                 }
                 if(dragging)dragOver=spotAt(blocks,x,y);
                 if(movingHud&&getWidth()>0&&getHeight()>0){
@@ -162,10 +204,28 @@ final class CpHudView extends View {
                 }
                 invalidate();return true;
             case MotionEvent.ACTION_UP:
-                if(dragging){
+                if(dragging&&editRing!=null){
+                    // 14.0.6: a ring is arranged. A bubble of the list onto a slice sets it; a slice onto
+                    // another exchanges them; a slice let go beside the ring is emptied.
+                    Spot target=spotAt(blocks,x,y);
+                    List<String> slices=draft.rings.get(editRing);
+                    String refused=null;
+                    if(dragFrom!=null&&dragFrom.action!=null&&target!=null){
+                        CpAction carried=CpAction.find(dragFrom.action);
+                        if(carried==null)refused="This name cannot be used in a bind";
+                        else if(carried.kind==CpAction.Kind.RING)refused="A ring cannot open another ring";
+                        else{slices.set(target.slice,dragFrom.action);chosenSlice=target.slice;}
+                    }else if(dragFrom!=null&&dragFrom.slice>=0){
+                        if(target==null){slices.set(dragFrom.slice,null);chosenSlice=dragFrom.slice;}
+                        else if(target.slice!=dragFrom.slice){String other=slices.get(target.slice);slices.set(target.slice,slices.get(dragFrom.slice));slices.set(dragFrom.slice,other);chosenSlice=target.slice;}
+                    }
+                    rebuildEdit();if(editListener!=null)editListener.draftChanged();
+                    if(refused!=null)editInfo=refused;
+                    else if(chosenSlice>=0&&editScheme!=null)editInfo=describeSlice(editScheme,editRing,chosenSlice);
+                }else if(dragging){
                     Spot target=spotAt(blocks,x,y);
                     if(target!=null&&dragFrom!=null){
-                        if(dragFrom.power!=null)draft.buttons.get(target.button).set(editSet,"power:"+dragFrom.power);
+                        if(dragFrom.action!=null)draft.buttons.get(target.button).set(editSet,dragFrom.action);
                         else if(!target.button.equals(dragFrom.button))draft.swap(dragFrom.button,editSet,target.button,editSet);
                         rebuildEdit();if(editListener!=null)editListener.draftChanged();
                         // What the block does now, in words.
@@ -174,15 +234,19 @@ final class CpHudView extends View {
                 }else if(movingHud){if(editListener!=null)editListener.draftChanged();}
                 else if(pageR>0&&Math.hypot(x-pageLeftX,y-pageY)<=pageR*1.4f){palettePage=Math.max(0,palettePage-1);}
                 else if(pageR>0&&Math.hypot(x-pageRightX,y-pageY)<=pageR*1.4f){palettePage=Math.min(palettePages-1,palettePage+1);}
-                else if(dragFrom!=null&&dragFrom.power!=null){
-                    // A tap on one of the hero's powers names it.
-                    chosenButton=null;
-                    editInfo=dragFrom.power+(dragFrom.set==null||dragFrom.set.isEmpty()?"":" · "+dragFrom.set)+" · drag it onto a block";
+                else if(dragFrom!=null&&dragFrom.action!=null){
+                    // A tap on one of the hero's powers, or on an action, names it.
+                    chosenButton=null;chosenSlice=-1;
+                    editInfo=dragFrom.power+(dragFrom.set==null||dragFrom.set.isEmpty()?"":" · "+dragFrom.set)+" · drag it onto a "+(editRing==null?"block":"slice");
+                }else if(dragFrom!=null&&dragFrom.slice>=0){
+                    // The first tap on a slice says what it holds; a tap on the slice that is chosen opens its menu.
+                    if(dragFrom.slice==chosenSlice&&editListener!=null)editListener.sliceTapped(editRing,dragFrom.slice);
+                    else{chosenSlice=dragFrom.slice;if(editScheme!=null)editInfo=describeSlice(editScheme,editRing,dragFrom.slice);}
                 }else if(dragFrom!=null&&dragFrom.button!=null){
                     // The first tap on a block says what it does; a tap on the block that is chosen opens its menu.
                     if(dragFrom.button.equals(chosenButton)&&editListener!=null)editListener.blockTapped(dragFrom.button,editSet);
                     else{chosenButton=dragFrom.button;if(editScheme!=null)editInfo=describe(editScheme,dragFrom.button,editSet);}
-                }else{chosenButton=null;editInfo=null;}
+                }else{chosenButton=null;chosenSlice=-1;editInfo=null;}
                 dragFrom=null;dragOver=null;dragging=false;movingHud=false;invalidate();return true;
             case MotionEvent.ACTION_CANCEL:
                 if(movingHud){draft.place(moveFromX,moveFromY);rebuildEdit();}
@@ -282,18 +346,23 @@ final class CpHudView extends View {
         fill.setShader(null);fill.setStyle(Paint.Style.FILL);fill.setColor(0x73000000);canvas.drawRect(0,0,getWidth(),getHeight(),fill);
         float unit=Math.min(getWidth()/1280f,getHeight()/720f);
         text.setTextAlign(Paint.Align.CENTER);text.setColor(0xffe9edf3);text.setTextSize(15*unit);text.setShadowLayer(2*unit,0,unit,0xff000000);
-        if(editInfo==null)canvas.drawText("Tap a power or a block for its name · tap the block again for its menu · drag a block onto another to exchange them · drag anywhere else to move the HUD",getWidth()/2f,112*unit,text);
-        // The hero's powers, as the game lists them (none without a hero in the world).
+        if(editInfo==null)canvas.drawText(editRing!=null?"Drag a power or an action onto a slice · tap a slice for its name, again for its menu · drag a slice out to empty it":"Tap a power or a block for its name · tap the block again for its menu · drag a block onto another to exchange them · drag anywhere else to move the HUD",getWidth()/2f,112*unit,text);
+        // The hero's powers, as the game lists them (none without a hero in the world), or the actions (14.0.6).
         palette.clear();pageR=0;
         List<String[]> powers=state.powers();
-        if(!powers.isEmpty()){
+        if(paletteActions||!powers.isEmpty()){
             float r=24*unit,step=58*unit,left=84*unit,usable=getWidth()-2*left,rowStep=70*unit;
             int perPage=Math.max(1,(int)(usable/step));
             // 14.0.4: a row holds powers of one power set. 14.0.5: up to PALETTE_ROWS rows at a time, each
             // under its set's name; the arrows go through the pages, and the arranger's "Power set" button
-            // jumps to the page of a set (showPowerSet).
+            // jumps to the page of a set (showPowerSet). 14.0.6: the same for the actions, a group a row.
             palettePerRow=perPage;
-            List<List<List<String[]>>> pages=state.powerPages(perPage,PALETTE_ROWS);
+            List<List<List<String[]>>> pages;
+            if(paletteActions){
+                List<List<String[]>> rows=actionRows(perPage);
+                pages=new ArrayList<>();
+                for(int from=0;from<rows.size();from+=PALETTE_ROWS)pages.add(new ArrayList<>(rows.subList(from,Math.min(rows.size(),from+PALETTE_ROWS))));
+            }else pages=state.powerPages(perPage,PALETTE_ROWS);
             palettePages=Math.max(1,pages.size());
             if(palettePage>=palettePages)palettePage=palettePages-1;
             List<List<String[]>> shown=pages.get(palettePage);
@@ -307,19 +376,25 @@ final class CpHudView extends View {
                 text.setTextSize(15*unit);text.setColor(0xffe9edf3);
                 for(int n=0;n<row.size();n++){
                     String[] power=row.get(n);float cx=start+n*step;
+                    if(paletteActions){
+                        slot(canvas,power[3],cx,y,r/s,0x99ffffff,2,1f,false,r/s);
+                        palette.add(new Spot(null,power[0],power[1],setName,cx,y,r).action(power[3]));
+                        continue;
+                    }
                     Bitmap own=pictures.get(power[1]);
                     if(own!=null)drawPicture(canvas,own,cx,y,r,255);
                     else{fill.setColor(CpAction.POWER);canvas.drawCircle(cx,y,r,fill);
                         text.setTextSize(r*.8f);canvas.drawText(power[0].substring(0,1).toUpperCase(Locale.ROOT),cx,y+r*.28f,text);text.setTextSize(15*unit);}
                     stroke.setPathEffect(null);stroke.setStrokeWidth(2*unit);stroke.setColor(0x99ffffff);canvas.drawCircle(cx,y,r,stroke);
-                    palette.add(new Spot(null,power[0],power[1],setName,cx,y,r));
+                    palette.add(new Spot(null,power[0],power[1],setName,cx,y,r).action("power:"+power[0]));
                 }
             }
+            text.setTextSize(15*unit);text.setColor(0xffe9edf3);
             if(palettePages>1){
                 pageR=18*unit;pageLeftX=40*unit;pageRightX=getWidth()-40*unit;pageY=first+(shown.size()-1)*rowStep/2f;
                 for(int arrow=0;arrow<2;arrow++){
                     float cx=arrow==0?pageLeftX:pageRightX;
-                    fill.setColor(0xd90a0d14);canvas.drawCircle(cx,pageY,pageR,fill);stroke.setColor(0xff8b95a5);canvas.drawCircle(cx,pageY,pageR,stroke);
+                    fill.setShader(null);fill.setColor(0xd90a0d14);canvas.drawCircle(cx,pageY,pageR,fill);stroke.setColor(0xff8b95a5);canvas.drawCircle(cx,pageY,pageR,stroke);
                     text.setTextSize(22*unit);canvas.drawText(arrow==0?"<":">",cx,pageY+7*unit,text);text.setTextSize(15*unit);
                 }
                 text.setTextSize(12*unit);canvas.drawText((palettePage+1)+" of "+palettePages,pageRightX,pageY+pageR+16*unit,text);text.setTextSize(15*unit);
@@ -337,6 +412,7 @@ final class CpHudView extends View {
             text.setTextSize(15*unit);text.setColor(0xffe9edf3);
         }
         text.clearShadowLayer();
+        if(editRing!=null){editRingDraw(canvas,scheme,unit);return;}
         panel(canvas);
         blocks.clear();
         for(Object[] c:CLUSTERS){
@@ -357,7 +433,8 @@ final class CpHudView extends View {
         banner(canvas,"Arranging: "+(editSet==0?"no trigger held":"hold "+CpScheme.setLabel(editSet)),editSet==0?mix(theme,0xffffffff,.55f):SET_COLORS[editSet]);
         if(dragging&&dragFrom!=null){
             // What is carried, under the finger.
-            if(dragFrom.power!=null){
+            if(dragFrom.action!=null&&dragFrom.key.isEmpty())slot(canvas,dragFrom.action,dragX,dragY,30,0xffffffff,3,.9f,true,30);
+            else if(dragFrom.power!=null){
                 Bitmap own=pictures.get(dragFrom.key);
                 if(own!=null)drawPicture(canvas,own,dragX,dragY,30*s,230);
                 else{fill.setShader(null);fill.setColor(CpAction.POWER);fill.setAlpha(230);canvas.drawCircle(dragX,dragY,30*s,fill);fill.setAlpha(255);}
@@ -511,6 +588,33 @@ final class CpHudView extends View {
         fill.setShader(null);fill.setStyle(Paint.Style.FILL);fill.setColor(0xd908090f);canvas.drawRoundRect(rect,14*s,14*s,fill);
         stroke.setPathEffect(null);stroke.setStrokeWidth(1*s);stroke.setColor(color);canvas.drawRoundRect(rect,14*s,14*s,stroke);
         text.setColor(color);canvas.drawText(label,X(640),Y(513),text);
+    }
+
+    /** 14.0.6: the ring being arranged, in the lower half where the buttons are otherwise: eight slices to drop on. */
+    private void editRingDraw(Canvas canvas,CpScheme scheme,float unit){
+        float cx=getWidth()/2f,cy=Math.max(getHeight()*.72f,getHeight()-150*unit),reach=104*unit,r=27*unit;
+        blocks.clear();
+        fill.setShader(null);fill.setStyle(Paint.Style.FILL);fill.setColor(0xe60a0d14);canvas.drawCircle(cx,cy,reach+r+14*unit,fill);
+        stroke.setPathEffect(null);stroke.setStrokeWidth(2*unit);stroke.setColor(0xff8a7440);canvas.drawCircle(cx,cy,reach+r+14*unit,stroke);
+        for(int i=0;i<CpScheme.RING_SIZE;i++){
+            double angle=Math.toRadians(-90+i*45);
+            float x=cx+(float)(reach*Math.cos(angle)),y=cy+(float)(reach*Math.sin(angle));
+            boolean over=dragOver!=null&&dragOver.slice==i||!dragging&&chosenSlice==i,from=dragging&&dragFrom!=null&&dragFrom.slice==i;
+            slot(canvas,scheme.slice(editRing,i),x,y,r/s,over?0xffffffff:0xffe0b85a,over?5:3,from?.35f:1f,over,r/s);
+            blocks.add(new Spot(null,null,null,null,x,y,r).slice(i));
+        }
+        text.setColor(0xffc9b27a);text.setTextSize(14*unit);canvas.drawText(CpAction.RING_NAMES.get(editRing).toUpperCase(Locale.ROOT)+" RING",cx,cy-6*unit,text);
+        text.setColor(0xff9aa5b4);text.setTextSize(11*unit);canvas.drawText("drag onto a slice",cx,cy+12*unit,text);canvas.drawText("drag a slice out to empty it",cx,cy+28*unit,text);
+        text.setTextSize(15*unit);text.setColor(0xffe9edf3);
+        if(dragging&&dragFrom!=null){
+            if(dragFrom.slice>=0)slot(canvas,scheme.slice(editRing,dragFrom.slice),dragX,dragY,r/s,0xffffffff,3,.9f,true,r/s);
+            else if(dragFrom.action!=null&&dragFrom.key.isEmpty())slot(canvas,dragFrom.action,dragX,dragY,r/s,0xffffffff,3,.9f,true,r/s);
+            else if(dragFrom.power!=null){
+                Bitmap own=pictures.get(dragFrom.key);
+                if(own!=null)drawPicture(canvas,own,dragX,dragY,r,230);
+                else{fill.setShader(null);fill.setColor(CpAction.POWER);fill.setAlpha(230);canvas.drawCircle(dragX,dragY,r,fill);fill.setAlpha(255);}
+            }
+        }
     }
 
     // ---- ring --------------------------------------------------------------------------------

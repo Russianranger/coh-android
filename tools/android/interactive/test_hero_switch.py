@@ -254,7 +254,7 @@ class Wiring(unittest.TestCase):
         self.assertIn('case "pset":{String[] n=lines[i].split(" ",2);if(n.length==2)named.add(new String[]{"pset","",n[1]});}break;', state)
         view = (JAVA / 'CpHudView.java').read_text()
         # 14.0.5: up to three such rows a page.
-        self.assertIn('List<List<List<String[]>>> pages=state.powerPages(perPage,PALETTE_ROWS);', view)
+        self.assertIn('}else pages=state.powerPages(perPage,PALETTE_ROWS);', view)   # 14.0.6: or the actions
         editor = (JAVA / 'CpHudEditor.java').read_text()
         self.assertIn('add(row,"Power set…",this::choosePowerSet);', editor)
 
