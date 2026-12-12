@@ -2570,6 +2570,8 @@ def main():
             # 14.0.4: as the app (ClientRuntime): another saved hero may enter from the character list
             # and the session follows it (client patch 0147, character_zoning.switch_hero).
             command.insert(command.index('/usr/bin/python3'), 'COH_HERO_SWITCH=1')
+            # 14.0.7: the server tries the VIP Vendor's take and give back at a hero's first login.
+            command.insert(command.index('/usr/bin/python3'), 'COH_VENDOR_SELFTEST=1')
         if early_zone_requested():
             require(stock_travel_requested(), "The early zone start needs the game's own zone travel")
             command.insert(command.index('/usr/bin/python3'), 'COH_EARLY_ZONE=1')

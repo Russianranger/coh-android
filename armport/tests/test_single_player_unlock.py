@@ -1,6 +1,7 @@
 """0.13.85: the account unlock switches (client patch 0136, server patch
 patches/mapserver-single-player/0002). Text checks only; both are compiled in CI."""
 import json
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -23,7 +24,8 @@ class SinglePlayerUnlock(unittest.TestCase):
         client, server = CLIENT.read_text(), SERVER.read_text()
         self.assertEqual(client, server)
         self.assertEqual([line[6:] for line in client.splitlines() if line.startswith('+++ b/')],
-                         [producer.ACCOUNTDATA])
+                         # 14.0.7: the VIP Vendor's server files ride in the same patch (the client build does not compile them).
+                         [producer.ACCOUNTDATA, producer.DBCOMM, producer.CONTACTINTERACTION, producer.PNPC])
         self.assertEqual((ROOT / 'armport/patches/series').read_text().split()[135], CLIENT.name)   # the 136th patch; later ones follow it
         # Nothing is removed: with both switches unset every function runs its original lines.
         self.assertEqual([line for line in client.splitlines()
@@ -35,16 +37,18 @@ class SinglePlayerUnlock(unittest.TestCase):
         self.assertIn('*state = (value && value[0] == \'1\' && value[1] == 0) ? 1 : 0;', text)
         self.assertIn('return armport_switch("ARMPORT_UNLOCK_ALL", &state);', text)
         self.assertIn('return armport_switch("ARMPORT_PRIMALIST", &state);', text)
-        self.assertEqual(text.count('getenv('), 1)
+        self.assertEqual(text.count('getenv('), 2)   # 14.0.7: and ARMPORT_VENDOR_SELFTEST in pnpc.c
         self.assertIn('return armport_switch("ARMPORT_CREATION_SETS", &state);', text)       # 14.0.4
         # Every other added statement is behind one of the switches.
-        guards = [line.strip() for line in lines if line.strip().startswith('if (')]
+        # (Of the account file; 14.0.7: the VIP Vendor's server files have their own test below.)
+        account = added(CLIENT.read_text().split('\ndiff --git ')[0])
+        guards = [line.strip() for line in account if line.strip().startswith('if (')]
         self.assertEqual(sorted(set(guards) - {'if (*state < 0)'}), sorted([
             'if (node && armport_unlock_all())', 'if (nodeName && armport_unlock_all())',
             'if (tier && armport_unlock_all())', 'if (tierName && armport_unlock_all())',
             'if (level && armport_unlock_all())', 'if (levelName && armport_unlock_all())',
             'if (armport_unlock_all())', 'if (skuIdEquals(sku_id, skuIdFromString("ctatprim")))',
-            'if (armport_creation_sets())',
+            'if (armport_creation_sets())', 'if (armport_power_vendor() && armport_vendor_sku(sku_id.c))',
             'if (strnicmp(code, codes + n, 8) == 0)']))
 
     def test_the_creation_switch_owns_the_power_set_and_archetype_products_and_no_others(self):
@@ -95,6 +99,71 @@ class SinglePlayerUnlock(unittest.TestCase):
         self.assertGreaterEqual(len(others), 10)
         self.assertEqual(sorted(others & set(listed)), [])
 
+    def test_the_vip_vendor_holds_the_store_and_veteran_powers_and_stops_their_products(self):
+        # 14.0.7 (owner, 2026-12-12): the powers that came by themselves are taken off and offered by
+        # the Merit Vendors as "VIP Vendor". Text checks; the code is compiled and run in CI.
+        patch = (ROOT / 'patches/mapserver-single-player/0002-unlock-account-content.patch').read_text()
+        added = '\n'.join(line[1:] for line in patch.splitlines() if line.startswith('+') and not line.startswith('+++'))
+        self.assertEqual([line[6:] for line in patch.splitlines() if line.startswith('+++ b/')],
+                         ['Common/account/AccountData.c', 'MapServer/src/dbcomm/dbcomm.c',
+                          'MapServer/src/storyarc/contactInteraction.c', 'MapServer/src/storyarc/pnpc.c'])
+        # The product codes answer "not owned" before the unlock switch is asked, except during a grant.
+        vendor = added.index('if (armport_power_vendor() && armport_vendor_sku(sku_id.c))')
+        self.assertLess(vendor, added.index('    if (armport_unlock_all())\n        return true;', vendor))
+        self.assertIn('return armport_vendor_granting != 0;', added)
+        self.assertIn('return armport_switch("ARMPORT_POWER_VENDOR", &state);', added)
+        take = added[added.index('static int armportVendorTake(Entity *e, int index)'):added.index('static void armportVendorGiveBack')]
+        self.assertLess(take.index('armport_vendor_granting = 1;'), take.index('character_AddRewardPower(e->pchar, base);'))
+        self.assertLess(take.index('character_AddRewardPower(e->pchar, base);'), take.index('armport_vendor_granting = 0;'))
+        # The three Merit Vendors, renamed; a click and an answer go to the vendor; the one removal at login.
+        for name in ('Merit_Vendor_Atlas_Female', 'Merit_Vendor_Atlas_Male', 'Merit_Vendor_Mercy_Male'):
+            self.assertEqual(added.count('"' + name + '"'), 2, name)
+        self.assertIn('strcpy(ent->name, "VIP Vendor");', added)
+        self.assertIn('if (armportVendorTouched(client->entity, npc))', added)
+        self.assertIn('if (armportVendorAnswer(player, link))\n        return;', added)
+        self.assertIn('armportVendorLogin(e);', added)
+        login = added[added.index('void armportVendorLogin(Entity *e)'):]
+        self.assertLess(login.index('if (getRewardToken(e, "ArmportVipVendorReset"))\n        return;'), login.index('armportVendorGiveBack(e, i); removed++;'))
+        self.assertLess(login.index('armportVendorGiveBack(e, i); removed++;'), login.index('giveRewardToken(e, "ArmportVipVendorReset");'))
+        self.assertIn('if (link != CONTACTLINK_BYE)\n            return 0;', added)
+        # A dialog holds eleven answers: eight powers and three more lines.
+        self.assertIn('#define ARMPORT_VENDOR_PAGE 8', added)
+        table = added[added.index('static const ArmportVendorPower armport_vendor_powers[] = {'):added.index('#define ARMPORT_VENDOR_COUNT')]
+        listed = re.findall(r'\{ (\d), "([A-Za-z_0-9.:-]+)" \}', table)
+        self.assertEqual(len(listed), 108)
+        self.assertEqual(len({name.lower() for _list, name in listed}), 108)
+        self.assertEqual([sum(1 for l, _n in listed if l == str(k)) for k in range(5)], [40, 21, 28, 9, 10])
+        codes_block = added[added.index('static int armport_vendor_sku(const char *code)'):added.index('for (n = 0; n + 8 < (int)sizeof(codes); n += 8)', added.index('static int armport_vendor_sku'))]
+        codes = re.findall(r'"([a-z0-9]{8})"', codes_block)
+        self.assertEqual((len(codes), len(set(codes))), (77, 77))
+        contract = (ROOT / 'android/guest/armport_server_metrics_contract.py').read_text()
+        self.assertIn("'MapServer/src/storyarc/pnpc.c', 'MapServer/src/storyarc/contactInteraction.c'", contract)
+        guest = (ROOT / 'android/guest/local_character_server.py').read_text()
+        self.assertIn("environment['ARMPORT_POWER_VENDOR'] = '1'; unlock['applied'].append('ARMPORT_POWER_VENDOR')", guest)
+        defs = ROOT / 'upstream/i24/data/defs'
+        if not (defs / 'powers/inherent_inherent.powers').is_file():
+            self.skipTest('the game definitions are not checked out here')
+        known, gated, wanted = set(), {}, set()
+        for name in ('inherent_inherent.powers', 'temporary_powers_temporary_powers.powers'):
+            text = (defs / 'powers' / name).read_text(errors='replace')
+            for found in re.finditer(r'(?ms)^Power\s+(\S+)\s*\n\{(.*?)^\}', text):
+                known.add(found.group(1).lower())
+                buy = re.findall(r'(?im)^\s*BuyRequires\s+(.*)$', found.group(2))
+                if buy and re.search(r'(?i)productowned', buy[0]):
+                    gated[found.group(1).lower()] = buy[0]
+                    wanted.update(code.lower() for code in re.findall(r'(?i)\b([a-z0-9]{8})\s+productowned', buy[0]))
+        names = {name.lower() for _list, name in listed}
+        self.assertEqual(sorted(names - known), [])                 # every listed power exists
+        self.assertEqual(sorted(set(gated) - names), [])            # every power behind a product is listed
+        self.assertEqual(sorted(wanted), sorted(codes))             # and exactly their products are stopped
+        self.assertEqual(len(gated), 80)
+        tables = (defs / 'reward/tables.itemset').read_text(errors='replace')
+        veteran = {'inherent.inherent.' + name.lower() for name in re.findall(r'(?im)^\s*Power\s+Inherent\s+Inherent\s+(prestige_\S+)', tables)}
+        self.assertEqual(sorted(veteran - names), [])               # the reward tables' veteran powers too
+        # None of the 34 creation codes is stopped.
+        creation = added[added.index('static const char codes[] =', added.index('if (armport_creation_sets())')):]
+        self.assertEqual(sorted(set(codes) & set(re.findall(r'"([a-z0-9]{8})"', creation.split(';')[0]))), [])
+
     def test_the_primalist_product_follows_its_own_switch_only(self):
         text = CLIENT.read_text()
         start = text.index('+    if (skuIdEquals(sku_id, skuIdFromString("ctatprim")))')
@@ -114,6 +183,8 @@ class SinglePlayerUnlock(unittest.TestCase):
         build['build_input']['patched_sha256'][contract.UNLOCK_SOURCES[0]] = '0' * 64
         with self.assertRaisesRegex(ValueError, 'outside the reviewed unlock patch'):
             contract.account_unlock_changed(build)
+        for name in contract.UNLOCK_SOURCES[1:]:                    # 14.0.7: four files
+            build['build_input']['patched_sha256'][name] = '0' * 64
         build['build_input'].update(
             account_unlock_patch={'path': producer.UNLOCK_PATCH, 'sha256': contract.UNLOCK_PATCH},
             contract={'account_unlock': json.loads(json.dumps(entry))})

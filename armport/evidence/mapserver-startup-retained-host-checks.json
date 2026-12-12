@@ -3,7 +3,7 @@
   "role": "armport_server_metrics_source_checks",
   "status": "passed",
   "variant": "retained_progress",
-  "build_input_sha256": "3c9df96ccb2ffc7710127312b20098a6dd53f914f6eb91c39a0699de06b47d2e",
+  "build_input_sha256": "ad0c29ad6035f06861fc2cb70a2dd94476f32739f482186ee4ef12e3cf3437ce",
   "source_sha256": {
     "MapServer/src/svr/svr_init.c": "c995b18cbf5d9c1a9c2c86fe13c43d6fa6898210b76aef3df21768b9cadeeaed",
     "libs/UtilitiesLib/src/utils/file.c": "c8c4172c7fd7054041ce976f3fc46667adc9794c4864aa850ccba7d3d9529b71",
@@ -25,7 +25,10 @@
     "MapServer/src/group/groupnetsend.c": "0a69491e1f2d9c6447553e0b4d137f4144d5f5d464c0c7a14f73f256e69bb0ca",
     "MapServer/src/gameComm/NpcNames.c": "231e148f52cd6f49555e83c16b4257602361c544d7bb04cdda9a9aeed81729a9",
     "MapServer/src/player/parseClientInput.c": "56b187cd6d5074a7079a49304c82efd489dfbac46f4688278641a046e8352efd",
-    "Common/account/AccountData.c": "100abb65e64856f6729b858c2670b088f84546e14476ab6f50336dc962cf6609",
+    "Common/account/AccountData.c": "86c3eeaab02b6ea39c9ccd37aae51ce8677d003985dfc7f947e4cdf034d39f10",
+    "MapServer/src/storyarc/pnpc.c": "ecb20f9c039aa8a67bfdad45c4baf38bb6c3d7359e6ca3d4763961c16acf14b0",
+    "MapServer/src/storyarc/contactInteraction.c": "331013dc7a31f4a7bc559c63880dd91d6e171e059e1abedcc766f8576357f874",
+    "MapServer/src/dbcomm/dbcomm.c": "965ad0112aa98830d04501c5ac37617a28fdde86ff4ddbba4ce56f74f309ae6e",
     "MapServer/src/beacon/beacon.c": "1488570791d10746645106e4a66d9a40a1803f4f132a06c4023bcde2d3ef50f5"
   },
   "original_sha256": {
@@ -44,6 +47,9 @@
     "MapServer/src/gameComm/NpcNames.c": "7601b15354605e06033d2a7024f8edce8bb036f7730a60919427a35fd17928f7",
     "MapServer/src/player/parseClientInput.c": "6faf4a9d063c52b7463cf2c6a5cda198dd7a540dfac001ef1a22164d9ce1f313",
     "Common/account/AccountData.c": "038259178820f9a78040d39b4d8810933e31a67a798676fb37a0ca658682c391",
+    "MapServer/src/storyarc/pnpc.c": "de25fbb7d45e41172c9174074648cb18d348cb36d7e143f52b8fc8622167d015",
+    "MapServer/src/storyarc/contactInteraction.c": "df72d01fa6aff3427a84d54dce9e562ab64ed7e62a5498ddab78bd9af7bc4631",
+    "MapServer/src/dbcomm/dbcomm.c": "cfca70ab79291ba327857530490ddf8293b73a666f2939597d66103f8d08b761",
     "MapServer/src/beacon/beacon.c": "344e764aafe480a26996cf6cda117dec20af7d3cfe582fe599899d9b717cfc5c"
   },
   "fixture_sha256": {
