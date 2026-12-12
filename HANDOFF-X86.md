@@ -623,6 +623,54 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 14.0.7 (122): the VIP Vendor
+
+Owner, 2026-12-12 08:32: "Take everything as planned … build the vendor as planned" (plan: "VIP Vendor: the plan"
+below). Not yet tested on the Thor; neither is 14.0.6.
+
+**What it is.** All in client patch 0136 == `patches/mapserver-single-player/0002-unlock-account-content.patch`
+(now 4 files: AccountData.c, dbcomm.c, contactInteraction.c, pnpc.c). Switch `ARMPORT_POWER_VENDOR=1`, set by
+`local_character_server.map_metrics_environment` wherever the trusted server is used (no app option).
+- `pnpc.c`: catalogue `armport_vendor_powers[]`, 108 powers in 5 lists (costume 40, travel 21, pets 28, veteran 9,
+  other 10; source list `/home/claude/scratch/vendor_catalogue.json`, checked against the power definitions by
+  `test_single_player_unlock.py`). PNPCs `Merit_Vendor_Atlas_Female`, `Merit_Vendor_Atlas_Male`,
+  `Merit_Vendor_Mercy_Male` are named "VIP Vendor" and `PNPCTouched` opens a contact dialog built in code
+  (`armportVendorHome/List/AllPage`, links `0x4150xxxx`-`0x4154xxxx`, 8 a page); `ContactDialogResponsePkt` hands
+  links to `armportVendorAnswer`. Take = `character_AddRewardPower`, give back = `character_RemoveBasePower`.
+- `AccountData.c`: with the switch on, the 77 product codes behind those powers are not owned
+  (`armport_vendor_sku`), except while the vendor itself is giving (`armport_vendor_granting`), so
+  `character_GrantAutoIssuePowers` gives none of them, with or without "Unlock all content".
+- `dbcomm.c`: `armportVendorLogin(e)` after the auto-issue: once per hero, removes every catalogue power held.
+  **The mark is reward token `TestToken`** (`ARMPORT_VENDOR_TOKEN`). A token is stored only when
+  `rewardtokens.reward` defines it; my first name (`ArmportVipVendorReset`) was silently not stored and the
+  removal ran at every login. TestToken is a defined player token nothing else in the data uses.
+- CI only: `COH_VENDOR_SELFTEST=1` (set by `interactive_host.py` in stock travel sessions) makes the login take
+  and give back the first costume power and take the first veteran power, printing `ARMPORT_VIP_VENDOR_V1 selftest`.
+- Guest: `vip_vendor_change_recorded()` records `vip_vendor_changes` and does not fail a session whose only
+  changed table is `powers` while the switch is applied (the first login on 14.0.7 legitimately changes it).
+- Console rule: `fflush(fileGetStdout())`, never `fflush(stdout)`, in map-server patches.
+
+| Run | What | Result |
+| --- | --- | --- |
+| 48987815066 | build at `05507cfda` | success |
+| 48998147121 | switch probe | **failure**: guest "Committed existing character rows changed after reopen: powers". Console: `reset db_id=1 removed=1 known=108 catalogue=108`; `selftest … costume_taken=1 costume_after_give_back=0 veteran_taken=1` |
+| 49001953703 | build at `c92d9aee5` (guest accepts recorded vendor changes) | success |
+| 49011520752 | switch probe | **failure**: host "Saved powers differ from the pre-reopen baseline"; reset and selftest lines repeated at every login (token not stored) |
+| 49015584831 | build at `026017846` (token TestToken) | success |
+| 49025383011 | switch probe, trusted servers | success, first try |
+| 49030115050 | mission on the spare, `controller` | success, first try |
+| 49033362557 | trusted (APK source) | success, first try |
+| 49036879896 | APK, published (full release, latest) | 94,114,392 bytes, sha256 `8048b060eb8e51902b07457d2979bec57bbabaf60beef9313667e2f372a4bab4`, signer unchanged; `MapServer.exe` in the package contains "VIP Vendor", `ARMPORT_VIP_VENDOR_V1`, `TestToken`, the catalogue names |
+
+**Not shown anywhere.** The conversation (no test talks to the NPC; the self-test calls the same take/give-back
+functions). The removal on a hero holding dozens of these powers. Mercy Island. That the passing runs ran the
+removal once (their console is not printed; concluded from equal saved powers). Giving all 108 one by one.
+`removed=1` on a brand-new hero in 49011520752 is most likely the self-test's veteran power from the login
+before (the token was not stored then); not confirmed, the line does not print names.
+**Known:** the client may still label the NPC "Merit Vendor" (minimap/client string); removed powers leave empty
+tray slots and controller buttons. **If the owner reports powers returning at login:** look for which product
+code is missing from `armport_vendor_sku`. **If the removal repeats:** the token.
+
 ## 14.0.6 (121): actions as bubbles, rings arranged slice by slice; the vendor is researched, not built
 
 **Thor, 14.0.5** (owner, 2026-12-12 03:51 CST, no export): "This worked". So on the device: a second hero
