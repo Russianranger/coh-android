@@ -623,6 +623,43 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 14.0.8 (123): vendor powers stay away, Set level, Controller tab, comic menu, asset checklist
+
+**Thor, 14.0.7 (owner, 2026-12-12/13; exports 20261213-003230/-003240, extracted in `/home/claude/scratch/exp1407`).**
+The vendor works in Mercy Island and Atlas Park (name "VIP Vendor", prompt on clicking the NPC; the workbench with
+the blue hand beside it is the game's own merit table). First login removed 73 (Ralakar, db 1) and 71 (Prima, db 2)
+powers. About 14 were on the heroes afterwards; every one the owner gave back by hand is in the catalogue
+(`ArmPort:VipVendor gave back …` in the entity log). Cause: their BuyRequires read `<Pack> auth> <code> productOwned? ||`
+and the local account has the old auth bits, so `character_GrantAutoIssuePowers` gave them again (it also runs from
+`giveRewardToken`, i.e. right after my own removal mark, from badge awards and level-ups).
+
+**Changes** (patch 0136 == server patch 0002, now 6 files: + `Common/entity/character_base.c`, `MapServer/src/cmdparse/cmdserver.c`;
+the file lists are in `prepare_server_metrics_source.py`, `armport_server_metrics_contract.py`, `test_single_player_unlock.py`;
+the patch must only add lines, a test checks it):
+- `character_GrantAutoIssuePowers`: `#if SERVER && !armportVendorKeepsPower(ppowBase)` (pnpc.c: 1 for a catalogue power
+  while the vendor switch is on). The vendor gives with `character_AddRewardPower`, which does not pass there.
+- `cmdOldServerInit`: with `ARMPORT_LEVEL_COMMAND=1` (set by the guest beside the vendor switch) `levelup_xp` gets access
+  level 0. App: `ClientCommands.Command.SET_LEVEL` ("/levelup_xp N", N 2..50, `levelProblem`), the transport's own copy
+  of the rule in `InteractiveRfbClient.gameCommandAllowed`, Commands tab "Set level…" (`showSetLevel`).
+- App: fifth tab Controller (`buildControllerPage`; tabs in two rows), `comicBubble`/`comicFace` (speech-bubble
+  buttons, "casual" family, no font file), `AssetPackStore.checklist/releaseFile` (each volume by release file name).
+
+| Run | What | Result |
+| --- | --- | --- |
+| 49223296422 | build at `f365da3f2` | success |
+| 49237108659 | switch probe, trusted servers | success, first try |
+| 49243911364 | mission on the spare, `controller` | success, first try |
+| 49250375305 | trusted (APK source) | success, first try |
+| 49256534325 | APK, published (full release, latest) | 94,118,488 bytes, sha256 `538ef82f336d4baf667919c2eac67b679cfdaff735097b86097efd618c787bd0`, signer unchanged; `MapServer.exe` in the package contains `ARMPORT_LEVEL_COMMAND`, `levelup_xp`, "VIP Vendor" |
+
+**Not shown anywhere.** A hero holding the 14 powers (CI heroes are new; whether the CI account has the auth bits is
+unknown, so CI does not show the fix working, only that nothing broke). `/levelup_xp` typed into the game (the access
+change is compiled, never exercised). Every app change on a device. The vendor conversation.
+**Not done, still on the owner's list:** (a) create a new hero from the character list without Save / log out (client
+patches 0141/0147 refuse it today; guest `switch_hero` handles saved heroes only); (b) accolade powers: the owner wants
+to earn them; the Accolades set has 20 powers with no BuyRequires and his heroes hold few badges, so which powers he
+means is unknown; he was asked for names. Heroes already marked (`TestToken`) are not cleaned a second time.
+
 ## 14.0.7 (122): the VIP Vendor
 
 Owner, 2026-12-12 08:32: "Take everything as planned … build the vendor as planned" (plan: "VIP Vendor: the plan"
