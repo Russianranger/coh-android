@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build COH Atlas Gameplay 14.0.8 with the ARM64 client option.
+"""Build COH Atlas Gameplay 14.0.9 with the ARM64 client option.
 
 User approval (2026-10-26, Claude lead session): build and sign this APK for the
 M5 Thor play test. It is an in-place update of the installed 0.13.36 app: same
@@ -16,7 +16,7 @@ Inputs are pinned:
 Changes against the donor:
 - classes.dex is recompiled from this repository's app sources (0.13.36
   sources plus the reviewed M4 ARM64-option diff);
-- version metadata becomes 14.0.8 / 123, and the binary manifest is checked
+- version metadata becomes 14.0.9 / 124, and the binary manifest is checked
   to differ only in its version fields;
 - stage_app_assets adds the ARM64 client, its guest helpers and the manifest
   entries and the explicitly listed guest helpers;
@@ -46,8 +46,8 @@ import server_pipeline
 ROOT = Path(__file__).resolve().parents[2]
 APP_ID = 'io.github.russianranger.cohclientinteractive'
 ANDROID = '{http://schemas.android.com/apk/res/android}'
-VERSION_NAME, VERSION_CODE = '14.0.8', 123
-APK_NAME = 'COH-Atlas-Gameplay-14.0.8.apk'
+VERSION_NAME, VERSION_CODE = '14.0.9', 124
+APK_NAME = 'COH-Atlas-Gameplay-14.0.9.apk'
 DONOR_NAME = 'COH-Atlas-Gameplay-0.13.36.apk'
 DONOR_RELEASE = 'coh-atlas-gameplay-v0.13.36'
 DONOR_ASSET_ID = 635975286
@@ -121,6 +121,9 @@ REVIEWED_JAVA_CHANGES = frozenset({
 # Overlay menu and controller mapping (ported from the owner's TRASC launcher); Java only, no resources.
 # 0.13.90: ClientCrash.java (the app's own crash trace and Android's exit records for recovered exports).
 ADDED_JAVA_SOURCES = frozenset({
+    # 14.0.9: the second-screen companion (the panel, and what the game reports for it).
+    'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpCompanion.java',
+    'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpCompanionState.java',
     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientCrash.java',
     # 0.13.94: ClientLogin.java (the launcher's own login: its rules and the password key).
     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientLogin.java',

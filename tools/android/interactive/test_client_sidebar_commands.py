@@ -308,7 +308,7 @@ class SidebarCommandTests(unittest.TestCase):
         host.write_text(HOST.replace('PRODUCTION_METHODS', '\n'.join(methods))
             .replace('BUILD_CONTROLS', text[start:end] + text[fps:fps_end] + text[commands:commands_end]))
         subprocess.run(['java', '-m', 'jdk.compiler/com.sun.tools.javac.Main', '--release', '8',
-            '-d', str(cls.path), str(JAVA/'ClientInput.java'), str(JAVA/'ClientCommands.java'), str(JAVA/'ControllerInput.java'),
+            '-d', str(cls.path), str(JAVA/'ClientInput.java'), str(JAVA/'ClientCommands.java'), str(JAVA/'CpAction.java'), str(JAVA/'ControllerInput.java'),
             str(JAVA/'ControllerBridge.java'), str(host)],
             check=True, capture_output=True, text=True)
 

@@ -66,6 +66,7 @@ public final class ClientActivity extends Activity {
     private boolean controllerCapturing,mappingsOpen;
     // ConsolePort controller layer (integrations/consoleport): trigger sets, rings and the button HUD.
     private CpController consolePort;private CheckBox consolePortBox;
+    private CpCompanion companion;private CheckBox companionBox;
     // Floating gear and overlay menu (ported from TRASC's ClientActivity).
     private static final String CONTROLS_PREFIX="coh.";
     private FrameLayout controlsHost,menuLayer;
@@ -166,6 +167,14 @@ public final class ClientActivity extends Activity {
         controller=new ControllerManager(this,new File(getFilesDir(),ControllerProfile.FILE_NAME),controllerOutput);
         if(!controller.loadError().isEmpty())Toast.makeText(this,controller.loadError()+" · using the default bindings",Toast.LENGTH_LONG).show();
         consolePort=new CpController(this,root,root.indexOfChild(cursor),controller,controllerOutput,getFilesDir(),consolePortHost());
+        // 14.0.9 (owner, 2026-12-14): the second-screen companion; nothing of it exists without a second display or with its option off.
+        companion=new CpCompanion(this,getFilesDir(),new CpCompanion.Host(){
+            @Override public CpHudState hud(){return consolePort==null?CpHudState.EMPTY:consolePort.gameState();}
+            @Override public boolean send(ClientCommands.Command command,String name){
+                return inputActive&&service!=null&&!textDialogVisible&&service.requestGameCommand(command,name);}
+            @Override public void openBindings(){if(consolePort!=null)consolePort.showDialog();}
+            @Override public void openArranger(){if(consolePort!=null&&consolePort.enabled()){setMenuOpen(false);consolePort.showEditor();}}
+        });
         if(!consolePort.loadError().isEmpty())Toast.makeText(this,consolePort.loadError()+" · using the default ConsolePort bindings",Toast.LENGTH_LONG).show();
         consolePort.setEnabled(ClientRuntime.consolePortEnabled(this));
         // Mouse look has the pointer parked: a finger on the game asks for the cursor.
@@ -211,6 +220,17 @@ public final class ClientActivity extends Activity {
         }));
         controls.addView(text("ConsolePort: hold LT, RT or both for the first, second and third power trays; the D-pad opens rings for travel, inspirations, pets and windows; Start opens this menu. The keyboard is the top of the Windows ring (hold D-pad down, push the right stick up, let go). On the login screen, the character list and the other full-screen menus A clicks, B goes back, X is Enter and Y opens the text dialog. The binds load into the game each time a hero enters the world (about three seconds of typing). Tick the option before Play: the game then tells the app where the hero is, and the HUD shows recharge and toggles.",12,false));
         controls.addView(text("Default controller: Left stick: WASD · X: jump · Right stick: cursor · A: click/talk · B: Esc · Shoulders: right click / turn view · D-pad: arrows · L3: text · Start: Enter. Triggers are unbound. The COH power trays preset adds hold LT for 1–0 and Select for this menu; Back or the gear also opens it.",12,false));
+        controls.addView(text("Second screen",15,true));
+        companionBox=new CheckBox(this);companionBox.setText("Second-screen companion: on a device with a second display, a panel there shows the hero's powers and inspirations (tap to use), the zone map, and enhancements, salvage and recipes. It needs the ConsolePort-style controller ticked before Play.");
+        companionBox.setTextColor(Color.rgb(221,234,245));companionBox.setTextSize(13);
+        companionBox.setChecked(companion!=null&&companion.enabled());
+        companionBox.setOnCheckedChangeListener((button,checked)->{
+            if(companion==null)return;
+            companion.setEnabled(checked);
+            if(checked&&!companion.available())Toast.makeText(this,"No second display found. The option stays on and the panel appears when one is there.",Toast.LENGTH_LONG).show();
+        });
+        controls.addView(companionBox);
+        controls.addView(text("Without a second display this option does nothing. Tapping a power or an inspiration types its command into the game's chat, so it takes a moment and does not work while a menu or a text entry is open.",12,false));
         controls.addView(text("Legacy controls",15,true));
         controls.addView(button("Controller mappings (legacy)",this::controllerDialog));
         controls.addView(text("The legacy mappings are used while the ConsolePort-style controller is unticked.",12,false));
@@ -810,8 +830,8 @@ public final class ClientActivity extends Activity {
         if(service==null||!service.requestSaveLogout()){movementSuppressed=before;refreshMovementControls();}
     }
     private int dp(int value){return Math.round(value*getResources().getDisplayMetrics().density);}
-    @Override protected void onStart(){super.onStart();inputHandler.post(inputTick);bound=bindService(new Intent(this,ClientService.class),connection,BIND_AUTO_CREATE);}
-    @Override protected void onStop(){inputHandler.removeCallbacks(inputTick);cancelControlsGesture();releaseControls(true);stopControllerCapture();display.setInputEnabled(false);inputActive=false;display.setCaptureListener(null);captureEnabled=false;if(service!=null){service.setUiVisible(false);service.removeListener(listener);}service=null;if(bound){unbindService(connection);bound=false;}super.onStop();}
+    @Override protected void onStart(){super.onStart();if(companion!=null)companion.start();inputHandler.post(inputTick);bound=bindService(new Intent(this,ClientService.class),connection,BIND_AUTO_CREATE);}
+    @Override protected void onStop(){if(companion!=null)companion.stop();inputHandler.removeCallbacks(inputTick);cancelControlsGesture();releaseControls(true);stopControllerCapture();display.setInputEnabled(false);inputActive=false;display.setCaptureListener(null);captureEnabled=false;if(service!=null){service.setUiVisible(false);service.removeListener(listener);}service=null;if(bound){unbindService(connection);bound=false;}super.onStop();}
     private boolean profileIdle(ClientService.State next){
         return next!=null&&service!=null&&!next.busy&&!next.storageBusy&&!next.reportExporting
                 &&!next.blocked&&!exporting&&!ClientRuntime.operationInProgress();
@@ -1427,5 +1447,5 @@ public final class ClientActivity extends Activity {
         }catch(RuntimeException failure){Toast.makeText(this,"Export could not start. The private report is retained.",Toast.LENGTH_LONG).show();}
     }
     @Override protected void onSaveInstanceState(Bundle out){out.putString("export",pendingExport);out.putString("storage_export",pendingStorageExport);out.putString("export_source",pendingExportSource);out.putString("export_destination",pendingExportDestination==null?null:pendingExportDestination.toString());out.putString("action",pendingAction);out.putString("import_uri",pendingImport==null?null:pendingImport.toString());out.putBoolean("import_waiting",importWaiting);super.onSaveInstanceState(out);}
-    @Override protected void onDestroy(){if(activeTextDialog!=null)activeTextDialog.dismiss();if(storageDialog!=null)storageDialog.dismiss();inputHandler.removeCallbacks(hideLayer);if(layerBanner!=null)layerBanner.animate().cancel();if(consolePort!=null)consolePort.close();if(controller!=null)controller.close();super.onDestroy();}
+    @Override protected void onDestroy(){if(companion!=null)companion.destroy();if(activeTextDialog!=null)activeTextDialog.dismiss();if(storageDialog!=null)storageDialog.dismiss();inputHandler.removeCallbacks(hideLayer);if(layerBanner!=null)layerBanner.animate().cancel();if(consolePort!=null)consolePort.close();if(controller!=null)controller.close();super.onDestroy();}
 }

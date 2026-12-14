@@ -349,6 +349,19 @@ public final class InteractiveRfbClient implements Closeable {
     }
     static boolean gameCommandAllowed(String line) {
         if ("/enterbase".equals(line) || "/exitbase".equals(line) || "/bind_load".equals(line)) return true;
+        // 14.0.9: "/powexec_name NAME" and "/inspexec_name NAME" (the second-screen companion). The name is
+        // the game's own display name: 1 to 40 of letters, digits, single spaces and ' - : . ! & (CpAction.nameProblem).
+        for (String use : new String[]{"/powexec_name ", "/inspexec_name "}) {
+            if (line == null || !line.startsWith(use)) continue;
+            String name = line.substring(use.length());
+            if (name.isEmpty() || name.length() > 40 || name.charAt(0) == ' ' || name.charAt(name.length() - 1) == ' '
+                    || name.contains("  ")) return false;
+            for (int i = 0; i < name.length(); i++) {
+                char c = name.charAt(i);
+                if (!(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || " '-:.!&".indexOf(c) >= 0)) return false;
+            }
+            return true;
+        }
         // 14.0.8: "/levelup_xp <2..50>" (Commands tab, Set level), a plain number without a leading zero.
         if (line != null && line.startsWith("/levelup_xp ")) {
             String level = line.substring("/levelup_xp ".length());

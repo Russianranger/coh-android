@@ -16,6 +16,9 @@ public final class ClientCommands {
         /** 14.0.8 (owner, 2026-12-13): the hero's level, to try later powers and reach level 10 for a supergroup.
          *  The server takes /levelup_xp from the hero only with ARMPORT_LEVEL_COMMAND=1 (patch 0136). */
         SET_LEVEL("set_level","/levelup_xp",true),
+        /** 14.0.9 (the second-screen companion): a power or an inspiration by the name the game shows (CpAction.nameProblem). */
+        USE_POWER("use_power","/powexec_name",true),
+        USE_INSPIRATION("use_inspiration","/inspexec_name",true),
         /** ConsolePort controller layer: the game reads keybinds.txt beside it (the app's generated binds). */
         LOAD_BINDS("load_binds","/bind_load",false);
         public final String safeName,chat;public final boolean takesName;
@@ -36,6 +39,7 @@ public final class ClientCommands {
     }
     /** null when the command can take this argument as typed, else what is wrong. */
     public static String argumentProblem(Command command,String argument){
+        if(command==Command.USE_POWER||command==Command.USE_INSPIRATION)return CpAction.nameProblem(argument);
         return command==Command.SET_LEVEL?levelProblem(argument):supergroupNameProblem(argument);
     }
 
@@ -66,6 +70,8 @@ public final class ClientCommands {
     public static String[] sent(Command command,String name){
         switch(command){
             case CREATE_SUPERGROUP:return new String[]{"Supergroup command sent","/sgcreate "+name+" was typed into the game. The game answers in its chat window only; if it made the supergroup, Enter base will work."};
+            case USE_POWER:return new String[]{"Power used from the second screen",command.chat+" "+name+" was typed into the game."};
+            case USE_INSPIRATION:return new String[]{"Inspiration used from the second screen",command.chat+" "+name+" was typed into the game."};
             case SET_LEVEL:return new String[]{"Level command sent","/levelup_xp "+name+" was typed into the game. The hero gets the experience of level "+name+"; visit a trainer to take each level and its powers. Nothing happens if the hero is already past that level's experience."};
             case ENTER_BASE:return new String[]{"Enter base sent","/enterbase was typed into the game. A loading screen follows while the base's server starts. Nothing happens if the hero has no supergroup."};
             case LOAD_BINDS:return new String[]{"Controller binds loaded","/bind_load was typed into the game. It reads the ConsolePort bind file; the game's chat says \"Keybinds loaded\" when it found it."};

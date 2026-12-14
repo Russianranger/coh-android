@@ -67,6 +67,8 @@ public final class CpHudState {
     private final int[] trays=new int[3];
     /** Display name in lower case → picture key: the hero's powers and the inspirations carried. */
     private final Map<String,String> powerIcons=new HashMap<>(),inspIcons=new HashMap<>();
+    /** 14.0.9: every inspiration the hero carries, as {display name, picture key}, one entry each, in the file's order. */
+    private final List<String[]> inspList=new ArrayList<>();
     private CpHudState(){seq=-1;dialog=false;gameKnown=false;inGame=false;heroId=0;lookKnown=false;look=false;bindsHero=0;sideKnown=false;side=0;bindsFileKnown=false;bindsFile=0;chat=false;}
     private CpHudState(int seq,boolean dialog,boolean gameKnown,boolean inGame,int heroId,boolean lookKnown,boolean look,int bindsHero,boolean sideKnown,int side,
             boolean bindsFileKnown,int bindsFile,boolean chat){
@@ -132,7 +134,7 @@ public final class CpHudState {
             if(n[0].equals("pset")){powerSet=name.length()>64?name.substring(0,64):name;continue;}
             if(!CpIconStore.validKey(n[1])||name.isEmpty()||name.length()>64)continue;
             if(n[0].equals("power")&&state.powerIcons.put(name.toLowerCase(Locale.ROOT),n[1])==null&&state.powerList.size()<256)state.powerList.add(new String[]{name,n[1],powerSet});
-            else if(n[0].equals("insp"))state.inspIcons.put(name.toLowerCase(Locale.ROOT),n[1]);
+            else if(n[0].equals("insp")){state.inspIcons.put(name.toLowerCase(Locale.ROOT),n[1]);if(state.inspList.size()<40)state.inspList.add(new String[]{name,n[1]});}
         }
         return state;
     }
@@ -156,6 +158,8 @@ public final class CpHudState {
      * the set is "" from a game that does not name it (before client patch 0149).
      */
     public List<String[]> powers(){return Collections.unmodifiableList(powerList);}
+    /** 14.0.9 (the second-screen companion): the inspirations carried, as {display name, picture key}; the same name once for each one carried. */
+    public List<String[]> inspirations(){return Collections.unmodifiableList(inspList);}
     /**
      * 14.0.4 (owner, 2026-12-08: "There should be a way to change the powers to drag and drop based on power
      * set"): the names of the sets the listed powers belong to, in the game's order, each once.

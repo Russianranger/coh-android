@@ -32,7 +32,7 @@ JAVA = ROOT / 'android/interactive/src/main/java/io/github/russianranger/cohclie
 MOCKUP = ROOT / 'integrations/consoleport/reference/consoleport_hud_mockup.dc.html'
 PACKAGE = 'io.github.russianranger.cohclientinteractive'
 CP_SOURCES = ('CpAction', 'CpBindFile', 'CpBindingsDialog', 'CpController', 'CpFollow', 'CpHeroSchemes', 'CpHudEditor', 'CpHudState', 'CpHudView', 'CpIcons',
-              'CpIconStore', 'CpInput', 'CpLook', 'CpScheme', 'CpSvgPath')
+              'CpIconStore', 'CpInput', 'CpLook', 'CpScheme', 'CpSvgPath', 'CpCompanionState')
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(ROOT / 'tools/android/interactive'))
 from test_storage_ui import production_method
@@ -1415,6 +1415,48 @@ public final class CpDesktopTest {
         System.out.println("pictures ok");
     }
 
+    // 14.0.9: what the game reports for the second-screen companion (client patch 0150).
+    static void companion()throws Exception{
+        String text="COHCOMPANION 1\nseq 7\ngame 1 12\nzone City_01_01\nbounds -1000 -2000 3000 2000 1\npos 1000 0 0 1000\nmappic map_city_01_01\n"
+            +"mark 4 3000 -2000 Atlas Park Station\nmark 6 -1000 2000 \nmark 2 0 0 Atlas Plaza\nfuture line of a newer game\n"
+            +"boost 25 0 Damage\nspow Fire Blast\nslot 20 1 Accuracy\nslot 21 0 Damage\nspow Fly\nslot 5 0 Flight Speed\n"
+            +"salvage 3 Alchemical Silver\nrecipe 1 Damage (Recipe)\nend\n";
+        CpCompanionState s=CpCompanionState.parse(text.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        need(s!=null&&s.seq==7&&s.inGame&&s.heroId==12&&s.zone.equals("City_01_01")&&s.hasBounds&&s.sections==1,"head");
+        need(s.minX==-1000&&s.minZ==-2000&&s.maxX==3000&&s.maxZ==2000&&s.hasPosition&&s.x==1000&&s.z==0,"bounds and position");
+        need("map_city_01_01".equals(s.mapPicture),"picture");
+        need(s.marks().size()==3&&s.marks().get(0).type==CpCompanionState.MARK_TRAIN&&s.marks().get(0).name.equals("Atlas Park Station")
+            &&s.marks().get(1).type==CpCompanionState.MARK_MISSION&&s.marks().get(1).name.isEmpty(),"marks");
+        // The game draws x mirrored: the largest world x is the picture's left edge; z runs down the picture.
+        float[] a=s.onMap(3000,-2000),b=s.onMap(-1000,2000),c=s.onMap(1000,0);
+        need(a[0]==0f&&a[1]==0f&&b[0]==1f&&b[1]==1f&&c[0]==0.5f&&c[1]==0.5f,"on the map: "+a[0]+" "+a[1]+" "+b[0]+" "+b[1]+" "+c[0]+" "+c[1]);
+        // Facing +z is down the picture (180 degrees); facing +x is to the picture's left (-90).
+        need(Math.abs(Math.abs(s.headingOnMap())-180f)<0.01f,"heading "+s.headingOnMap());
+        CpCompanionState west=CpCompanionState.parse("COHCOMPANION 1\nbounds 0 0 10 10 1\npos 1 1 1000 0\nend\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        need(Math.abs(west.headingOnMap()+90f)<0.01f,"heading west "+west.headingOnMap());
+        need(s.boosts().size()==1&&s.boosts().get(0).first==25&&s.boosts().get(0).name.equals("Damage")&&s.boosts().get(0).power.isEmpty(),"tray enhancement");
+        need(s.slotted().size()==3&&s.slotted().get(0).power.equals("Fire Blast")&&s.slotted().get(0).second==1&&s.slotted().get(2).power.equals("Fly")
+            &&s.slotted().get(2).name.equals("Flight Speed"),"slotted");
+        need(s.salvage().size()==1&&s.salvage().get(0).first==3&&s.salvage().get(0).name.equals("Alchemical Silver")
+            &&s.recipes().size()==1&&s.recipes().get(0).name.equals("Damage (Recipe)"),"salvage and recipes");
+        // Refused: no head, no end, too long, nothing.
+        need(CpCompanionState.parse(null)==null&&CpCompanionState.parse(new byte[0])==null
+            &&CpCompanionState.parse("COHHUD 1\nend\n".getBytes())==null&&CpCompanionState.parse("COHCOMPANION 1\nseq 1\n".getBytes())==null
+            &&CpCompanionState.parse(new byte[CpCompanionState.MAX_BYTES+1])==null,"refused");
+        // Bad numbers and bounds the wrong way round are ignored, not fatal; without bounds there is no place on the map.
+        CpCompanionState odd=CpCompanionState.parse("COHCOMPANION 1\nbounds 5 5 1 1 1\npos x y 0 0\nmark a b c d\nboost z 0 Name\nmappic ../evil\ngame 0 0\nend\n".getBytes());
+        need(odd!=null&&!odd.hasBounds&&!odd.hasPosition&&odd.marks().isEmpty()&&odd.boosts().isEmpty()&&odd.mapPicture==null&&!odd.inGame&&odd.onMap(0,0)==null
+            &&odd.headingOnMap()==0f,"odd lines");
+        // A zone map is larger than an icon: the icon parser refuses it, the map parser takes it up to MAP_SIDE.
+        byte[] picture=new byte[16+200*100*4];
+        System.arraycopy("COHICON1".getBytes(),0,picture,0,8);picture[8]=(byte)200;picture[10]=100;
+        need(CpIconStore.parse(picture)==null&&CpIconStore.parse(picture,CpIconStore.MAP_SIDE)!=null&&CpIconStore.parse(picture,CpIconStore.MAP_SIDE).width==200
+            &&CpIconStore.parse(picture,CpIconStore.MAP_SIDE+1)==null,"map picture");
+        // The inspirations carried, one entry each.
+        CpHudState hud=CpHudState.parse("COHHUD 1\nseq 1\ngame 1 3\ninsp insp_heal_1 Respite\ninsp insp_heal_1 Respite\ninsp insp_dmg_1 Enrage\nend\n".getBytes());
+        need(hud!=null&&hud.inspirations().size()==3&&hud.inspirations().get(2)[0].equals("Enrage")&&hud.inspirations().get(2)[1].equals("insp_dmg_1"),"inspirations");
+        System.out.println("companion ok");
+    }
     public static void main(String[] args)throws Exception{
         String only=args.length>0?args[0]:"";
         if(only.isEmpty()||only.equals("actions"))actions();
@@ -1437,6 +1479,7 @@ public final class CpDesktopTest {
         if(only.isEmpty()||only.equals("powersets"))powerSets();
         if(only.isEmpty()||only.equals("herolayouts"))heroLayouts();
         if(only.isEmpty()||only.equals("ringedit"))ringEdit();
+        if(only.isEmpty()||only.equals("companion"))companion();
         if(only.equals("bindhash"))System.out.print(String.format("%08x",CpBindFile.generate(CpScheme.defaults()).hash()));
         if(only.equals("bindtext"))System.out.print(CpBindFile.generate(CpScheme.defaults()).text());
     }
@@ -1502,6 +1545,8 @@ class ConsolePortJava(unittest.TestCase):
     def test_each_hero_has_its_own_layout_and_the_arranger_shows_three_rows_of_powers(self): self.run_case('herolayouts')
 
     def test_actions_are_bubbles_to_drag_and_a_ring_is_arranged_slice_by_slice(self): self.run_case('ringedit')
+    # 14.0.9: the second-screen companion's file, the map's mirrored x, larger pictures, the inspirations carried.
+    def test_the_second_screen_companions_file_and_map_geometry(self): self.run_case('companion')
 
     def test_the_controller_takes_the_layout_of_the_hero_the_game_names(self):
         controller = (JAVA / 'CpController.java').read_text()

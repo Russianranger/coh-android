@@ -62,7 +62,7 @@ class SinglePlayerUnlock(unittest.TestCase):
         import re
         text = CLIENT.read_text()
         primalist = text.index('+    if (skuIdEquals(sku_id, skuIdFromString("ctatprim")))')
-        everything = text.index('+    if (armport_unlock_all())\n+        return true;', primalist)
+        everything = text.index('+    if (armport_unlock_all())\n+        return !armport_accolade_sku(sku_id.c);', primalist)
         creation = text.index('+    if (armport_creation_sets())', everything)
         self.assertLess(creation, text.index(' AccountGetStoreProductCount( invSet, sku_id, false ) > 0', creation))
         self.assertIn('const char *code = sku_id.c;', text)
@@ -119,7 +119,7 @@ class SinglePlayerUnlock(unittest.TestCase):
                       (ROOT / 'android/guest/local_character_server.py').read_text())
         # The product codes answer "not owned" before the unlock switch is asked, except during a grant.
         vendor = added.index('if (armport_power_vendor() && armport_vendor_sku(sku_id.c))')
-        self.assertLess(vendor, added.index('    if (armport_unlock_all())\n        return true;', vendor))
+        self.assertLess(vendor, added.index('    if (armport_unlock_all())\n        return !armport_accolade_sku(sku_id.c);', vendor))
         self.assertIn('return armport_vendor_granting != 0;', added)
         self.assertIn('return armport_switch("ARMPORT_POWER_VENDOR", &state);', added)
         take = added[added.index('static int armportVendorTake(Entity *e, int index)'):added.index('static void armportVendorGiveBack')]
@@ -190,6 +190,19 @@ class SinglePlayerUnlock(unittest.TestCase):
         start = text.index('+    if (skuIdEquals(sku_id, skuIdFromString("ctatprim")))')
         block = text[start:start + 260]
         self.assertLess(block.index('return armport_primalist() != 0;'), block.index('if (armport_unlock_all())'))
+        # 14.0.9 (owner: "I definitely want to earn them, not just get them"): with everything unlocked the
+        # store's accolade products stay unowned. Every such code of the game's data begins "ctpsac",
+        # and no power set or archetype product does.
+        self.assertIn('+    if (armport_unlock_all())\n+        return !armport_accolade_sku(sku_id.c);', text)
+        self.assertIn("+    return code && (code[0] | 32) == 'c' && (code[1] | 32) == 't' && (code[2] | 32) == 'p'\n"
+                      "+        && (code[3] | 32) == 's' && (code[4] | 32) == 'a' && (code[5] | 32) == 'c';", text)
+        badges = ROOT / 'upstream/i24/data/defs/badges/badges_update2500.def'
+        if badges.is_file():
+            bought = re.findall(r'Requires\s+(\w+)\s+Productowned\?', badges.read_text(errors='replace'), re.I)
+            self.assertGreaterEqual(len(bought), 17)
+            self.assertTrue(all(code.lower().startswith('ctpsac') for code in bought), bought)
+            sets = ''.join(path.read_text(errors='replace') for path in (ROOT / 'upstream/i24/data/defs/powers').glob('*.powersets'))
+            self.assertNotIn('ctpsac', sets.lower())
         # Counts of consumable products are not touched.
         self.assertNotIn('AccountGetStoreProductCount', '\n'.join(added(text)).replace(
             '(AccountGetStoreProductCount) are not changed', ''))

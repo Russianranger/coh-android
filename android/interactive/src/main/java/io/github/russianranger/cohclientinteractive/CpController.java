@@ -93,6 +93,8 @@ final class CpController {
     private final java.util.Map<String,long[]> pictureFailures=new java.util.HashMap<>();
     private byte[] shownBytes;
     private CpHudState game=CpHudState.EMPTY;
+    /** 14.0.9: the state the game wrote last, for the second-screen companion (EMPTY without one). */
+    CpHudState gameState(){return game;}
     /** The last hero the game named in this session (0: none yet). It stays while the state file is stale. */
     private int heroId;
     private final Runnable poll=new Runnable(){@Override public void run(){

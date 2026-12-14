@@ -5003,8 +5003,38 @@ class LocalCharacterReopenServer(LocalCharacterServer):
     def inventory(self):
         rows = super().inventory()
         if getattr(self, 'hero_baselines', None) and isinstance(self.baseline, list):
+            rows = self.set_aside_new_heroes(rows)
             self.accept_deleted_heroes(rows)
         return rows
+
+    def set_aside_new_heroes(self, rows):
+        """14.0.9: heroes made in the character list after one has played (client patch 0149).
+
+        Their rows are not the session's until one of them has entered the game and its first
+        save is in the database (character_zoning.switch_hero). Until then every check sees the
+        heroes of the launch, as before; what is set aside is recorded. Only with the hero
+        switch on, and never in a session that began with a hero made in the creator.
+        """
+        if (os.environ.get('COH_HERO_SWITCH') != '1' or not self.creation_report.get('connected_on_atlas')
+                or getattr(self, 'created_in_session', False)):
+            return rows
+        known = {row['containerid'] for row in self.baseline}
+        extra = [row for row in rows if type(row) is dict and row.get('containerid') not in known]
+        if not extra:
+            return rows
+        require(len(extra) <= 8 and all(hero_id(row.get('containerid')) and row.get('authname') == ACCOUNT
+                and row.get('authid') == self.baseline[0].get('authid') and valid_character_name(row.get('name'))
+                and row['containerid'] > max(known) for row in extra),
+                'An unexpected character appeared in the database; preserve all characters and export the report')
+        pending = self.__dict__.setdefault('new_heroes', {})
+        for row in extra:
+            if row['containerid'] not in pending:
+                pending[row['containerid']] = row
+                self.ctx.event('hero_made_in_session', format=1, session_id=self.owner.args.session_id,
+                               character_id=row['containerid'], name=row['name'], account=ACCOUNT)
+        self.creation_report.setdefault('heroes', {'format': 1})['made_in_session'] = [
+            {'character_id': key, 'name': value['name']} for key, value in sorted(pending.items())]
+        return [row for row in rows if row not in extra]
 
     def accept_deleted_heroes(self, inventory):
         """Saved heroes the player deleted in the game's character list leave the baseline (0.13.94).
@@ -5776,6 +5806,7 @@ class LocalCharacterReopenServer(LocalCharacterServer):
             'selected_rows_preserved': True, 'login_count': snapshot['login_count'],
             'before_login_count': self.baseline_snapshot['login_count'],
             'logins_in_session': self.creation_report.get('logins_in_session', 1),
+            **({'hero_made_in_session': True} if self.creation_report.get('hero_made_in_session') is True else {}),
             'evidence_scope': 'existing_committed_character_native_ready_then_requested_logout_and_preserved_committed_rows'}
         credit = getattr(self, 'native_reward_credit', None)
         if credit is not None:

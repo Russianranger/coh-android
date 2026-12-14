@@ -1,0 +1,39 @@
+diff --git a/Game/src/UI/uiLogin.c b/Game/src/UI/uiLogin.c
+index d1e49fe..0107d3d 100644
+--- a/Game/src/UI/uiLogin.c
++++ b/Game/src/UI/uiLogin.c
+@@ -611,9 +611,9 @@ static void armportSayOneHero(void)
+ {
+     static char text[256];
+     if (armportHeroSwitch() && !armportMadeHero)    // patch 0147: only making and deleting are refused
+-        _snprintf(text, sizeof(text) - 1, "A hero has played in this launch. To make or delete a hero, "
++        _snprintf(text, sizeof(text) - 1, "A hero has played in this launch. To delete a hero, "
+                  "use Save character / log out in the app, then Finish and Play. "
+-                 "Another saved hero can enter from here.");
++                 "Another saved hero can enter from here, and a new one can be made.");
+     else
+     _snprintf(text, sizeof(text) - 1, "This launch is playing %s. To play, make or delete another hero, "
+              "enter with %s and use Save character / log out in the app, then Finish and Play.",
+@@ -1461,12 +1461,20 @@ static PlayerSlot* playerSlotGet( int slot_idx, int *actual_slot )
+ static void createCharacterAndStuff(int slot)
+ {
+     int i;
+-    if (armportLaunchHero[0])   // ArmPort (patch 0141): no new hero after one has played in this launch
++    // ArmPort (patch 0141): no new hero after one has played in this launch. Patch 0149 (owner,
++    // 2026-12-13: "go to the character select screen and create a new hero without having to
++    // shutdown the entire server"): with ARMPORT_HERO_SWITCH=1 a hero may be made after one has
++    // played; the guest takes the new hero as the session's once its first save is in the
++    // database. A launch whose first hero was made in the creator stays as it was (patch 0147).
++    if (armportLaunchHero[0] && !(armportHeroSwitch() && !armportMadeHero))
+     {
+         armportSayOneHero();
+         return;
+     }
+-    armportMadeHero = 1;    // ArmPort (patch 0147)
++    if (!armportLaunchHero[0])
++        armportMadeHero = 1;    // ArmPort (patch 0147)
++    else
++        printf("ArmPort heroes: a new hero is made after one has played\n");
+     dialogClearQueue( 0 );
+     s_pendingPlayerNumber = slot;
+ 

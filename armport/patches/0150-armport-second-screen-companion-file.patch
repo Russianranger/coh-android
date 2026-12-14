@@ -1,0 +1,331 @@
+diff --git a/Game/src/UI/uiAutomap.c b/Game/src/UI/uiAutomap.c
+index e32da6e..e909e2a 100644
+--- a/Game/src/UI/uiAutomap.c
++++ b/Game/src/UI/uiAutomap.c
+@@ -3560,3 +3560,99 @@ void automap_drawMapHeader(ArchitectMapHeader * header, F32 x, F32 y, F32 z, F32
+         }
+     }
+ }
++
++#if defined(__aarch64__) && defined(__MINGW32__)
++// ArmPort (patch 0150, owner, 2026-12-14: "a second screen companion ... with either maps,
++// controller settings, list of powers, enhancements, inspirations"): the map's part of the
++// companion file that UI/uiTray.c writes for the device app. Lines, appended at `at`:
++//   zone City_01_01            the map file's name without its ending
++//   bounds -3072 -2048 3072 4096 1    world min x, min z, max x, max z of the first section; sections
++//   pos 128 -340 707 -707      the hero's world x and z, and its facing (x and z of the forward
++//                              vector, times 1000)
++//   mark 4 -200 512 Atlas Park Station   a marker: type (the ICON_ values of uiAutomap.h), world x
++//                              and z, name. The static markers of the zone (stations, gates, stores,
++//                              neighbourhoods), then the thumbtack, the waypoint and the active task
++// `picture` receives the name of the zone map's sprite ("map_City_01_01"), as automap_drawMap
++// names it. Reads only: nothing of the map window's state is changed. Returns the new `at`.
++static void armportMapText(char *b, int size, int *at, const char *s)
++{
++    int n;
++    for (n = 0; s && s[n] && *at < size - 1; n++)
++        b[(*at)++] = s[n];
++}
++
++static void armportMapName(char *b, int size, int *at, const char *s)
++{
++    int n;
++    for (n = 0; s && s[n] && n < 48 && *at < size - 1; n++)
++        b[(*at)++] = (s[n] >= 32 && s[n] < 127) ? s[n] : ' ';
++}
++
++static void armportMapMark(char *b, int size, int *at, const Destination *d, int type)
++{
++    char line[96];
++    if (!d || *at + 160 >= size)
++        return;
++    _snprintf(line, sizeof(line) - 1, "mark %d %d %d ", type, (int)d->world_location[3][0], (int)d->world_location[3][2]);
++    line[sizeof(line) - 1] = 0;
++    armportMapText(b, size, at, line);
++    if (d->name[0])
++        armportMapName(b, size, at, d->dontTranslateName ? d->name : textStd(d->name));
++    armportMapText(b, size, at, "\n");
++}
++
++static int armportMapHere(const Destination *d)
++{
++    return d && d->navOn && (!d->mapName[0] || stricmp(gMapName, d->mapName) == 0);
++}
++
++int armportCompanionMapLines(char *b, int size, int at, char *picture, int picture_size)
++{
++    char filename[256], line[160];
++    char *base;
++    Entity *e = playerPtr();
++    Extent *sections = minimap_getSections();
++    int count = minimap_getSectioncount(), i, listed = 0;
++    const Vec3 *mat;
++
++    if (picture && picture_size > 0)
++        picture[0] = 0;
++    if (!b || !e || !gMapName[0] || at + 256 >= size)
++        return at;
++    strcpy_s(SAFESTR(filename), getFileName(gMapName));
++    base = strtok(filename, ".");
++    if (!base || !base[0])
++        return at;
++    armportMapText(b, size, &at, "zone ");
++    armportMapName(b, size, &at, base);
++    armportMapText(b, size, &at, "\n");
++    if (picture && picture_size > 8) {
++        _snprintf(picture, picture_size - 1, "map_%s", base);
++        picture[picture_size - 1] = 0;
++    }
++    if (sections && count > 0) {
++        _snprintf(line, sizeof(line) - 1, "bounds %d %d %d %d %d\n", (int)sections[0].min[0], (int)sections[0].min[2],
++                  (int)sections[0].max[0], (int)sections[0].max[2], count);
++        line[sizeof(line) - 1] = 0;
++        armportMapText(b, size, &at, line);
++    }
++    mat = ENTMAT(e);
++    _snprintf(line, sizeof(line) - 1, "pos %d %d %d %d\n", (int)mat[3][0], (int)mat[3][2],
++              (int)(mat[2][0] * 1000.f), (int)(mat[2][2] * 1000.f));
++    line[sizeof(line) - 1] = 0;
++    armportMapText(b, size, &at, line);
++    for (i = 0; i < staticIconCount && i < MAX_STATIC_ICONS && listed < 96; i++) {
++        if (staticIcons[i].required)
++            continue;
++        armportMapMark(b, size, &at, &staticIcons[i], staticIcons[i].type);
++        listed++;
++    }
++    if (armportMapHere(&thumbtack))
++        armportMapMark(b, size, &at, &thumbtack, ICON_THUMBTACK);
++    if (armportMapHere(&waypointDest))
++        armportMapMark(b, size, &at, &waypointDest, ICON_MISSION_WAYPOINT);
++    if (armportMapHere(&activeTaskDest))
++        armportMapMark(b, size, &at, &activeTaskDest, ICON_MISSION);
++    return at;
++}
++#endif
+diff --git a/Game/src/UI/uiTray.c b/Game/src/UI/uiTray.c
+index 6f57762..7586fca 100644
+--- a/Game/src/UI/uiTray.c
++++ b/Game/src/UI/uiTray.c
+@@ -3547,6 +3547,8 @@ void  tray_toggleSticky( CurTrayType tray )
+ #if defined(__aarch64__) && defined(__MINGW32__)
+ #include <utilitieslib/utils/wininclude.h>
+ #include <utilitieslib/utils/sysutil.h>
++#include "bases/DetailRecipe.h"            // patch 0150: recipe names for the companion's file
++#include "entity/boost.h"
+ // ArmPort (patch 0140): the tray and dialog state for the device app's ConsolePort button HUD
+ // (integrations/consoleport). With ARMPORT_HUD_FILE set, a small text file is rewritten at most
+ // five times a second when its content changed, and every five seconds when it did not (the
+@@ -3827,6 +3829,205 @@ static void armportHudWrite(int length)
+         DeleteFileA(armport_hud.tmp);
+ }
+ 
++// ---- patch 0150: the second-screen companion's file ---------------------------------------
++// Owner, 2026-12-14: "a second screen companion ... maps, controller settings, list of powers,
++// enhancements, inspirations". Beside the state file, consoleport-companion.txt is rewritten
++// (temporary file, then rename) at most once a second, when something changed:
++//   COHCOMPANION 1
++//   seq 4
++//   game 1 12                 as in the state file
++//   zone / bounds / pos / mark     the map's lines (UI/uiAutomap.c, armportCompanionMapLines)
++//   mappic map_city_01_01     the zone map's picture is written (consoleport-icon-KEY.rgba, up
++//                             to 1024 pixels a side); absent for a mission or a base
++//   boost 25 0 Damage         an enhancement in the tray: level, combines, name
++//   spow Fire Blast           a power with enhancements in its slots, then
++//   slot 25 0 Damage          each of them
++//   salvage 3 Alchemical Silver      a count and a name
++//   recipe 1 Damage/Range (Recipe)
++//   end
++// The powers and the inspirations are in the state file already.
++extern int armportCompanionMapLines(char *b, int size, int at, char *picture, int picture_size);
++#define ARMPORT_COMPANION_MAX (24 * 1024)
++static struct {
++    DWORD last_poll, last_write;
++    int seq, last_length, text_length, picture_state;       // picture_state: 0 not there yet, 1 written, 2 refused
++    int picture_tries;                                       // a zone that is still loading reads no texture: asked again
++    char picture[64], picture_key[ARMPORT_HUD_ICON_KEY + 1];
++    char body[ARMPORT_COMPANION_MAX], last[ARMPORT_COMPANION_MAX], text[ARMPORT_COMPANION_MAX + 96];
++} armport_companion;
++
++static void armportCompanionWrite(int length)
++{
++    static const char name[] = "consoleport-companion.txt";
++    char path[MAX_PATH], tmp[MAX_PATH];
++    DWORD written = 0;
++    int folder = 0, at = 0, n;
++    BOOL ok;
++    HANDLE file;
++
++    for (n = 0; armport_hud.path[n]; n++)
++        if (armport_hud.path[n] == '\\' || armport_hud.path[n] == '/')
++            folder = n + 1;
++    if (folder + (int)sizeof(name) + 8 >= MAX_PATH)
++        return;
++    memcpy(path, armport_hud.path, folder);
++    at = folder;
++    armportHudAppend(path, MAX_PATH, &at, name);
++    path[at] = 0;
++    memcpy(tmp, path, at);
++    armportHudAppend(tmp, MAX_PATH, &at, ".tmp");
++    tmp[at] = 0;
++    file = CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
++    if (file == INVALID_HANDLE_VALUE)
++        return;
++    ok = WriteFile(file, armport_companion.text, (DWORD)length, &written, NULL);
++    CloseHandle(file);
++    if (!ok || written != (DWORD)length || !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING))
++        DeleteFileA(tmp);
++}
++
++// "WORD A B NAME\n" when there is room for a whole line.
++static void armportCompanionItem(char *b, int size, int *at, const char *word, int first, int second, int both,
++                                 const char *name)
++{
++    if (!name || !name[0] || *at + 112 >= size)
++        return;
++    armportHudAppend(b, size, at, word);
++    armportHudInt(b, size, at, first);
++    if (both) {
++        armportHudAppend(b, size, at, " ");
++        armportHudInt(b, size, at, second);
++    }
++    armportHudAppend(b, size, at, " ");
++    armportHudName(b, size, at, name);
++    armportHudAppend(b, size, at, "\n");
++}
++
++// The zone map's picture, once per zone: the sprite automap_drawMap shows, read like the icons.
++static void armportCompanionPicture(const char *picture)
++{
++    AtlasTex *tex;
++    U8 *pixels;
++    int n, width = 0, height = 0;
++    char *key = armport_companion.picture_key;
++
++    if (!picture || !picture[0])
++        return;
++    if (strcmp(picture, armport_companion.picture)) {
++        strncpy(armport_companion.picture, picture, sizeof(armport_companion.picture) - 1);
++        armport_companion.picture[sizeof(armport_companion.picture) - 1] = 0;
++        armport_companion.picture_state = 0;
++        armport_companion.picture_tries = 0;
++    }
++    if (armport_companion.picture_state)
++        return;
++    if (++armport_companion.picture_tries >= 20)
++        armport_companion.picture_state = 2;
++    for (n = 0; picture[n] && n < ARMPORT_HUD_ICON_KEY; n++) {
++        char c = picture[n];
++        key[n] = (c >= 'A' && c <= 'Z') ? (char)(c + 32)
++               : ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') ? c : '_';
++    }
++    key[n] = 0;
++    tex = atlasLoadTexture(picture);
++    pixels = tex ? armportAtlasSpritePixels(tex, 1024, &width, &height) : NULL;
++    if (pixels) {
++        if (armportHudIconWrite(key, pixels, width, height))
++            armport_companion.picture_state = 1;
++        free(pixels);
++    }
++    if (armport_companion.picture_state)
++        printf("ARMPORT_COMPANION_MAP_V1 key=%s width=%d height=%d written=%d tries=%d\n", key, width, height,
++               armport_companion.picture_state == 1, armport_companion.picture_tries);
++}
++
++static void armportCompanionPoll(DWORD now)
++{
++    char *b = armport_companion.body;
++    int size = ARMPORT_COMPANION_MAX, at = 0, i, j, k, length;
++    char picture[64];
++    Entity *e;
++
++    if (armport_companion.last_poll && (DWORD)(now - armport_companion.last_poll) < 1000)
++        return;
++    armport_companion.last_poll = now ? now : 1;
++    e = playerPtr();
++    if (e && e->pl && e->pchar && !shell_menu()) {
++        armportHudAppend(b, size, &at, "game 1 ");
++        armportHudInt(b, size, &at, e->db_id > 0 ? e->db_id : 0);
++        armportHudAppend(b, size, &at, "\n");
++        picture[0] = 0;
++        at = armportCompanionMapLines(b, size, at, picture, sizeof(picture));
++        armportCompanionPicture(picture);
++        if (picture[0] && armport_companion.picture_state == 1 && at + 64 < size) {
++            armportHudAppend(b, size, &at, "mappic ");
++            armportHudAppend(b, size, &at, armport_companion.picture_key);
++            armportHudAppend(b, size, &at, "\n");
++        }
++        for (i = 0; i < e->pchar->iNumBoostSlots && i < CHAR_BOOST_MAX; i++) {
++            const Boost *boost = e->pchar->aBoosts[i];
++            if (boost && boost->ppowBase && boost->ppowBase->pchDisplayName)
++                armportCompanionItem(b, size, &at, "boost ", boost->iLevel + 1, boost->iNumCombines, 1,
++                                     textStd(boost->ppowBase->pchDisplayName));
++        }
++        for (i = 0; i < eaSize(&e->pchar->ppPowerSets); i++) {
++            PowerSet *set = e->pchar->ppPowerSets[i];
++            for (j = 0; set && j < eaSize(&set->ppPowers); j++) {
++                Power *power = set->ppPowers[j];
++                int named = 0;
++                if (!power || !power->ppowBase || !power->ppowBase->pchDisplayName)
++                    continue;
++                for (k = 0; k < eaSize(&power->ppBoosts); k++) {
++                    const Boost *boost = power->ppBoosts[k];
++                    if (!boost || !boost->ppowBase || !boost->ppowBase->pchDisplayName || at + 240 >= size)
++                        continue;
++                    if (!named) {
++                        armportHudAppend(b, size, &at, "spow ");
++                        armportHudName(b, size, &at, textStd(power->ppowBase->pchDisplayName));
++                        armportHudAppend(b, size, &at, "\n");
++                        named = 1;
++                    }
++                    armportCompanionItem(b, size, &at, "slot ", boost->iLevel + 1, boost->iNumCombines, 1,
++                                         textStd(boost->ppowBase->pchDisplayName));
++                }
++            }
++        }
++        for (i = 0; i < eaSize(&e->pchar->salvageInv); i++) {
++            const SalvageInventoryItem *item = e->pchar->salvageInv[i];
++            if (item && item->salvage && item->amount > 0 && item->salvage->ui.pchDisplayName)
++                armportCompanionItem(b, size, &at, "salvage ", (int)item->amount, 0, 0,
++                                     textStd(item->salvage->ui.pchDisplayName));
++        }
++        for (i = 0; i < eaSize(&e->pchar->recipeInv); i++) {
++            const RecipeInventoryItem *item = e->pchar->recipeInv[i];
++            if (item && item->recipe && item->amount > 0 && item->recipe->ui.pchDisplayName)
++                armportCompanionItem(b, size, &at, "recipe ", (int)item->amount, 0, 0,
++                                     textStd(item->recipe->ui.pchDisplayName));
++        }
++    } else {
++        armportHudAppend(b, size, &at, "game 0 0\n");
++    }
++    if (at == armport_companion.last_length && !memcmp(b, armport_companion.last, at)) {
++        if (armport_companion.text_length && (DWORD)(now - armport_companion.last_write) >= 5000) {
++            armport_companion.last_write = now;
++            armportCompanionWrite(armport_companion.text_length);
++        }
++        return;
++    }
++    memcpy(armport_companion.last, b, at);
++    armport_companion.last_length = at;
++    length = 0;
++    armportHudAppend(armport_companion.text, sizeof(armport_companion.text), &length, "COHCOMPANION 1\nseq ");
++    armportHudInt(armport_companion.text, sizeof(armport_companion.text), &length, ++armport_companion.seq);
++    armportHudAppend(armport_companion.text, sizeof(armport_companion.text), &length, "\n");
++    memcpy(armport_companion.text + length, b, at);
++    length += at;
++    armportHudAppend(armport_companion.text, sizeof(armport_companion.text), &length, "end\n");
++    armport_companion.text_length = length;
++    armport_companion.last_write = now;
++    armportCompanionWrite(length);
++}
++
+ // Called once per frame from the main loop (game.c, beside patch 0121's poll).
+ void armportHudStatePoll(void)
+ {
+@@ -3856,6 +4057,7 @@ void armportHudStatePoll(void)
+         return;
+     armport_hud.last_poll = now ? now : 1;
+     armport_hud_icons.budget = 2;           // patch 0142: picture files written in this poll
++    armportCompanionPoll(now);              // patch 0150: the second-screen companion's file
+ 
+     e = playerPtr();
+     in_game = e && e->pl && e->pchar && !shell_menu();

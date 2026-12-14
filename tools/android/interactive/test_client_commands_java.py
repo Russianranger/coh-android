@@ -25,7 +25,17 @@ public final class CommandsHost {
  public static void main(String[] args){
   ClientCommands.Command create=ClientCommands.Command.CREATE_SUPERGROUP,enter=ClientCommands.Command.ENTER_BASE,exit=ClientCommands.Command.EXIT_BASE;
   ClientCommands.Command binds=ClientCommands.Command.LOAD_BINDS;
-  need(ClientCommands.Command.values().length==5,"five commands");
+  need(ClientCommands.Command.values().length==7,"seven commands");
+  // 14.0.9 (the second-screen companion): a power or an inspiration by the name the game shows.
+  for(ClientCommands.Command use:new ClientCommands.Command[]{ClientCommands.Command.USE_POWER,ClientCommands.Command.USE_INSPIRATION}){
+    need(use.takesName&&use.chat.equals(use==ClientCommands.Command.USE_POWER?"/powexec_name":"/inspexec_name"),"use");
+    for(String good:new String[]{"Fly","Fire Blast","Mark of the Beast","O2 Boost","Dr. Q's Aid","Rise & Shine!","Break Free","A234567890123456789012345678901234567890".substring(0,40)})
+      need((use.chat+" "+good).equals(ClientCommands.line(use,good))&&ClientCommands.allowed(use.chat+" "+good)&&InteractiveRfbClient.gameCommandAllowed(use.chat+" "+good),"use "+good);
+    for(String bad:new String[]{null,""," Fly","Fly ","Fire  Blast","Fly;quit","Fly\n","Fly$","Fly/","Fly\"x","A2345678901234567890123456789012345678901"})
+      need(ClientCommands.line(use,bad)==null&&(bad==null||!ClientCommands.allowed(use.chat+" "+bad)&&!InteractiveRfbClient.gameCommandAllowed(use.chat+" "+bad)),"no use "+bad);
+    need(!ClientCommands.allowed(use.chat)&&!InteractiveRfbClient.gameCommandAllowed(use.chat),"use bare");
+  }
+  need(!InteractiveRfbClient.gameCommandAllowed("/powexec_slot 1")&&!InteractiveRfbClient.gameCommandAllowed("/powexec_name"),"other exec");
   ClientCommands.Command level=ClientCommands.Command.SET_LEVEL;
   need(level.chat.equals("/levelup_xp")&&level.takesName&&level.safeName.equals("set_level"),"level");
   for(String good:new String[]{"2","9","10","49","50"})need(("/levelup_xp "+good).equals(ClientCommands.line(level,good))&&ClientCommands.allowed("/levelup_xp "+good)&&InteractiveRfbClient.gameCommandAllowed("/levelup_xp "+good),"level "+good);
@@ -87,7 +97,7 @@ class ClientCommandsJava(unittest.TestCase):
             source = work / 'io/github/russianranger/cohclientinteractive'
             source.mkdir(parents=True)
             (source / 'CommandsHost.java').write_text(HARNESS)
-            subprocess.run(['javac', '-encoding', 'UTF-8', '-d', str(work / 'out'), str(JAVA / 'ClientCommands.java'),
+            subprocess.run(['javac', '-encoding', 'UTF-8', '-d', str(work / 'out'), str(JAVA / 'ClientCommands.java'), str(JAVA / 'CpAction.java'),
                             str(JAVA / 'InteractiveRfbClient.java'), str(source / 'CommandsHost.java')],
                            check=True, capture_output=True, text=True)
             done = subprocess.run(['java', '-cp', str(work / 'out'), 'io.github.russianranger.cohclientinteractive.CommandsHost'],

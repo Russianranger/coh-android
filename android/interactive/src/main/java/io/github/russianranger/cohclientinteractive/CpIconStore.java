@@ -33,11 +33,14 @@ public final class CpIconStore {
     }
     public static String fileName(String key){return "consoleport-icon-"+key+".rgba";}
     /** null when the bytes are not one whole picture. */
-    public static Icon parse(byte[] data){
-        if(data==null||data.length<HEAD+4)return null;
+    public static Icon parse(byte[] data){return parse(data,MAX_SIDE);}
+    /** 14.0.9: a zone map for the second-screen companion is larger than an icon (MAP_SIDE at most). */
+    public static final int MAP_SIDE=1024;
+    public static Icon parse(byte[] data,int maxSide){
+        if(data==null||data.length<HEAD+4||maxSide<1||maxSide>MAP_SIDE)return null;
         for(int i=0;i<MAGIC.length;i++)if(data[i]!=MAGIC[i])return null;
         int width=(data[8]&255)|(data[9]&255)<<8,height=(data[10]&255)|(data[11]&255)<<8;
-        if(width<1||height<1||width>MAX_SIDE||height>MAX_SIDE||data[12]!=0||data[13]!=0||data[14]!=0||data[15]!=0)return null;
+        if(width<1||height<1||width>maxSide||height>maxSide||data[12]!=0||data[13]!=0||data[14]!=0||data[15]!=0)return null;
         if(data.length!=HEAD+width*height*4)return null;
         int[] argb=new int[width*height];
         for(int i=0,at=HEAD;i<argb.length;i++,at+=4)

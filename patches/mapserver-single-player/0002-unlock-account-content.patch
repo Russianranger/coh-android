@@ -1,5 +1,5 @@
 diff --git a/Common/account/AccountData.c b/Common/account/AccountData.c
-index 8e70e7f..83132a5 100644
+index 8e70e7f..ab02802 100644
 --- a/Common/account/AccountData.c
 +++ b/Common/account/AccountData.c
 @@ -27,6 +27,74 @@
@@ -166,8 +166,20 @@ index 8e70e7f..83132a5 100644
      return accountStatusFlags & ( ACCOUNT_STATUS_FLAG_IS_VIP | ACCOUNT_STATUS_FLAG_DEBUG_VIP );
  }
  
-@@ -562,6 +656,36 @@ S64 accountLoyaltyRewardGetInfluenceCap(int pointEarned, AccountInventorySet* in
+@@ -560,8 +654,48 @@ S64 accountLoyaltyRewardGetInfluenceCap(int pointEarned, AccountInventorySet* in
+ /////////////////////////////////////////////////////////
+ // Account Store 
  
++// ArmPort 14.0.9 (owner, 2026-12-13: "I definitely want to earn them, not just get them"): the
++// store's accolade products ("ctpsac..": defs/badges/badges_update2500.def, the StoreBought*
++// badges, each a "<code> Productowned?" at level 3) are not owned even with everything unlocked.
++// Owned, they gave a new hero nine accolade powers. 1 for such a code.
++static int armport_accolade_sku(const char *code)
++{
++    return code && (code[0] | 32) == 'c' && (code[1] | 32) == 't' && (code[2] | 32) == 'p'
++        && (code[3] | 32) == 's' && (code[4] | 32) == 'a' && (code[5] | 32) == 'c';
++}
++
  bool AccountHasStoreProduct(AccountInventorySet* invSet, SkuId sku_id)
  {
 +    // ArmPort: the Primalist's product follows its own switch only (see the top of this file).
@@ -176,7 +188,7 @@ index 8e70e7f..83132a5 100644
 +    if (armport_power_vendor() && armport_vendor_sku(sku_id.c))
 +        return armport_vendor_granting != 0;
 +    if (armport_unlock_all())
-+        return true;
++        return !armport_accolade_sku(sku_id.c);
 +    // ArmPort 14.0.4 (owner, 2026-12-08: "Powersets at character creation should always be unlocked"):
 +    // with ARMPORT_CREATION_SETS=1 the products that open a power set or an archetype are owned,
 +    // and nothing else is. They are named one by one: every SetAccountProduct / SetAccountRequires

@@ -4149,7 +4149,24 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         self._settle_resumes(logs, now_ms, settle=True)
         inventory = self.inventory()
         target = [row for row in inventory if row.get('name') == name and row.get('authname') == character.ACCOUNT]
-        require(len(target) == 1 and target[0].get('containerid') in self.hero_baselines
+        # 14.0.9 (owner, 2026-12-13): a hero made in the character list after one has played. Its row
+        # was set aside (set_aside_new_heroes); it becomes a hero of the launch, and the session's,
+        # once its first save is in the database (LoginCount 1: the zone server saves every hero
+        # it holds, a short while after it entered). Until then this is asked again every poll.
+        made = [row for row in getattr(self, 'new_heroes', {}).values() if row.get('name') == name] if not target else []
+        if made:
+            require(len(made) == 1 and len(inventory) == len(self.baseline),
+                    'The hero that entered the game is not a hero of this launch; preserve all data and export the report')
+            first = self.character_rows(made[0]['containerid']).get('ents', [])
+            if not (len(first) == 1 and type(first[0].get('logincount')) is int and first[0]['logincount'] > 0):
+                waiting_new = self.__dict__.setdefault('new_hero_waiting', {})
+                if name not in waiting_new:
+                    waiting_new[name] = time.monotonic()
+                    self.ctx.event('hero_made_in_session_waiting_for_first_save', format=1,
+                                   session_id=self.owner.args.session_id, character_id=made[0]['containerid'], name=name)
+                return False
+            target = made
+        require(len(target) == 1 and (made or target[0].get('containerid') in self.hero_baselines)
                 and target[0]['containerid'] != left_id and len(inventory) == len(self.baseline),
                 'The hero that entered the game is not a saved hero of this launch; preserve all data and export the report')
         target_id = target[0]['containerid']
@@ -4179,6 +4196,14 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         counts = self.__dict__.setdefault('hero_login_counts',
                                           {key: value['login_count'] for key, value in self.hero_baselines.items()})
         counts[left_id] = saved['login_count'] if saved is not None else before['login_count'] + logins
+        if made:
+            # From here it is a hero of the launch like the others; it had no login before this one.
+            fresh = [item for item in character.LocalCharacterServer.inventory(self) if item.get('containerid') == target_id]
+            require(len(fresh) == 1 and fresh[0].get('name') == name and fresh[0].get('authname') == character.ACCOUNT,
+                    'The hero made in this session changed its identity; preserve all data and export the report')
+            self.baseline = sorted(self.baseline + fresh, key=lambda item: item['containerid'])
+            self.new_heroes.pop(target_id, None)
+            counts[target_id] = 0
         known = counts.get(target_id)
         row = {'from_character_id': left_id, 'from_name': left_name, 'from_map_id': left_map,
                'from_logins_in_session': logins, 'from_before_login_count': before['login_count'],
@@ -4203,6 +4228,11 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
             counts.setdefault(key, value['login_count'])
         counts[target_id] = self.baseline_snapshot['login_count']
         row['to_before_login_count'] = self.baseline_snapshot['login_count']
+        if made:
+            row['to_made_in_session'] = True
+            self.creation_report['hero_made_in_session'] = True
+        else:
+            self.creation_report.pop('hero_made_in_session', None)
         # The entry of this hero is the session's ready record from here on (the save check binds the
         # logout the app asks for to it: local_character_server.stock_zone_binding).
         ready = None
@@ -4645,5 +4675,7 @@ def save_verified(proof, session):
     if not all(proof.get(k) is proof['recovery_requested'] for k in recovery):
         return False
     before, after, logins = proof.get('before_login_count'), proof.get('login_count'), proof.get('logins_in_session', 1)
-    return (type(before) is int and 0 < before < 2**31 - 1 and type(logins) is int and 1 <= logins <= MAX_LOGINS
+    # 14.0.9: a hero made in the character list after another had played had no login before this one.
+    floor = 0 if proof.get('hero_made_in_session') is True else 1
+    return (type(before) is int and floor <= before < 2**31 - 1 and type(logins) is int and 1 <= logins <= MAX_LOGINS
             and type(after) is int and after == before + logins)
