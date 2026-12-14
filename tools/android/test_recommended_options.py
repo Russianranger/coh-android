@@ -194,8 +194,25 @@ class OptionCategories(unittest.TestCase):
 
     def test_three_tabs_with_the_commands_first(self):
         activity = self.activity
-        self.assertIn('String[] tabNames={"Play","Options","Setup","Commands"};', activity)
-        self.assertIn('buildPlayPage(menuPages[0]);buildOptionsPage(menuPages[1]);buildSetupPage(menuPages[2]);buildCommandsPage(menuPages[3]);', activity)
+        # 14.0.8 (owner, 2026-12-13): a fifth tab, Controller, with the ConsolePort and legacy controls from Setup.
+        self.assertIn('String[] tabNames={"Play","Options","Setup","Commands","Controller"};', activity)
+        self.assertIn('buildPlayPage(menuPages[0]);buildOptionsPage(menuPages[1]);buildSetupPage(menuPages[2]);buildCommandsPage(menuPages[3]);buildControllerPage(menuPages[4]);', activity)
+        start = activity.index('    private void buildControllerPage(LinearLayout controls){')
+        page = activity[start:activity.index('\n    }\n', start)]
+        for item in ('consolePortBox=new CheckBox(this);', 'button("ConsolePort bindings"', 'button("Arrange the controller HUD (on the game)"',
+                     'button("Controller mappings (legacy)",this::controllerDialog)'):
+            self.assertIn(item, page)
+        start = activity.index('    private void buildSetupPage(LinearLayout controls){')
+        setup = activity[start:activity.index('\n    }\n', start)]
+        self.assertNotIn('ConsolePort', setup); self.assertNotIn('controllerDialog', setup)
+        self.assertIn('button("Move options button",this::controlsPositionDialog)', setup)
+        # The comic look: every button is a speech bubble in the hand-lettered family; no font file is added.
+        self.assertIn('b.setBackground(comicBubble(COMIC_PAPER,true));', activity)
+        self.assertIn('private Typeface comicFace(boolean bold){return Typeface.create("casual",bold?Typeface.BOLD:Typeface.NORMAL);}', activity)
+        # Setup lists each pack part by its release file name.
+        store = (ROOT / 'android/app/src/main/java/io/github/russianranger/cohdiagnostic/AssetPackStore.java').read_text()
+        self.assertIn('return "COH-Assets-"+version+"-"+Character.toUpperCase(volume.charAt(0))+volume.substring(1)+".zip";', store)
+        self.assertIn('AssetPackStore.status(application)+AssetPackStore.checklist(application,AssetPackStore.ASSETS);', activity)
         self.assertIn('selectTab(controlsPreferences.getInt(CONTROLS_PREFIX+"tab",0));', activity)
         # What is happening stays above the tabs.
         self.assertLess(activity.index('status=text("Connecting",17,true);controls.addView(status);'),
@@ -219,7 +236,7 @@ class OptionCategories(unittest.TestCase):
             self.assertEqual(fps.count(item), 1, item)
         start = activity.index('    private void buildSetupPage(LinearLayout controls){')
         setup = activity[start:activity.index('\n    }\n', start)]
-        for item in ('setup=button(', 'importAssets=button(', 'button("Controller mappings"', 'recoverReports=button(',
+        for item in ('setup=button(', 'importAssets=button(', 'recoverReports=button(',
                      'storage=button(', 'startTest=button(', 'captureContact=button(', 'logs=text(',
                      'resumeCreation=button('):
             self.assertEqual(setup.count(item), 1, item)

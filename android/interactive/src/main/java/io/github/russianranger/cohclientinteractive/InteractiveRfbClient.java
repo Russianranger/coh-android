@@ -349,6 +349,14 @@ public final class InteractiveRfbClient implements Closeable {
     }
     static boolean gameCommandAllowed(String line) {
         if ("/enterbase".equals(line) || "/exitbase".equals(line) || "/bind_load".equals(line)) return true;
+        // 14.0.8: "/levelup_xp <2..50>" (Commands tab, Set level), a plain number without a leading zero.
+        if (line != null && line.startsWith("/levelup_xp ")) {
+            String level = line.substring("/levelup_xp ".length());
+            if (level.isEmpty() || level.length() > 2 || level.charAt(0) == '0') return false;
+            for (int i = 0; i < level.length(); i++) if (level.charAt(i) < '0' || level.charAt(i) > '9') return false;
+            int value = Integer.parseInt(level);
+            return value >= 2 && value <= 50;
+        }
         if (line == null || !line.startsWith("/sgcreate ")) return false;
         String name = line.substring("/sgcreate ".length());
         if (name.length() < 3 || name.length() > 32 || name.charAt(0) == ' '

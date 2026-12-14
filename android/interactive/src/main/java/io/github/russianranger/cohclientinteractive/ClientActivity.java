@@ -40,6 +40,7 @@ public final class ClientActivity extends Activity {
     private Button travelZone, recoverReports;
     private TextView zoningStatus;
     private Button createSupergroup,enterBase,exitBase;private TextView commandsNote;
+    private Button setLevel;
     private Button setup,importAssets,run,createFresh,resumeCreation,switchHero,stop,export,storage,finish,typeText,returnGround,saveLogout,captureContact,openTaskContact,captureAcceptedTask,completeTask,captureCompletedTask;
     private Button enterKey,showFps,fps10,fps30,fps60;
     private TextView recommendedStatus,optionsNotice;
@@ -141,17 +142,19 @@ public final class ClientActivity extends Activity {
         detail=text("Connecting to the private runtime service…",13,false);controls.addView(detail);
         counter=text("Waiting for the client",12,false);controls.addView(counter);
         optionsNotice=text("",12,true);optionsNotice.setVisibility(View.GONE);controls.addView(optionsNotice);
-        LinearLayout tabRow=new LinearLayout(this);controls.addView(tabRow);
-        String[] tabNames={"Play","Options","Setup","Commands"};menuTabs=new Button[tabNames.length];menuPages=new LinearLayout[tabNames.length];
+        // 14.0.8 (owner, 2026-12-13): five tabs, the fifth "Controller". Two rows in the 300 dp panel: three and two.
+        LinearLayout tabRow=new LinearLayout(this);controls.addView(tabRow);LinearLayout tabRow2=new LinearLayout(this);controls.addView(tabRow2);
+        String[] tabNames={"Play","Options","Setup","Commands","Controller"};menuTabs=new Button[tabNames.length];menuPages=new LinearLayout[tabNames.length];
         for(int i=0;i<tabNames.length;i++){final int index=i;
-            menuTabs[i]=button(tabNames[i],()->selectTab(index));tabRow.addView(menuTabs[i],new LinearLayout.LayoutParams(0,-2,1));
-            // Four tabs share the 300 dp panel: one line each, with the side padding of a narrow button.
+            menuTabs[i]=button(tabNames[i],()->selectTab(index));
+            LinearLayout.LayoutParams tabLayout=new LinearLayout.LayoutParams(0,-2,1);tabLayout.setMargins(dp(2),dp(2),dp(2),dp(2));(i<3?tabRow:tabRow2).addView(menuTabs[i],tabLayout);
+            // The tabs share the 300 dp panel: one line each, with the side padding of a narrow button.
             menuTabs[i].setSingleLine(true);menuTabs[i].setMinWidth(0);menuTabs[i].setMinimumWidth(0);menuTabs[i].setTextSize(12);
-            menuTabs[i].setPadding(dp(4),menuTabs[i].getPaddingTop(),dp(4),menuTabs[i].getPaddingBottom());
+            menuTabs[i].setPadding(dp(4),dp(8),dp(4),dp(8));
             menuPages[i]=new LinearLayout(this);menuPages[i].setOrientation(LinearLayout.VERTICAL);controls.addView(menuPages[i]);
         }
         menuScroll=scroll;
-        buildPlayPage(menuPages[0]);buildOptionsPage(menuPages[1]);buildSetupPage(menuPages[2]);buildCommandsPage(menuPages[3]);
+        buildPlayPage(menuPages[0]);buildOptionsPage(menuPages[1]);buildSetupPage(menuPages[2]);buildCommandsPage(menuPages[3]);buildControllerPage(menuPages[4]);
         selectTab(controlsPreferences.getInt(CONTROLS_PREFIX+"tab",0));
         display.setInputListener(new ClientSurface.InputListener(){
             @Override public void onPointer(String session,int x,int y,int buttons){if(service!=null)service.sendPointer(session,x,y,buttons);}
@@ -191,6 +194,27 @@ public final class ClientActivity extends Activity {
     }
     /** 0.13.95 (owner, 2026-11-30): buttons that type a chat command into the game, as Save character /
      *  log out does, so the game's chat is needed less. Every text-based command goes on this tab. */
+    /** 14.0.8 (owner, 2026-12-13): the Controller tab: the ConsolePort layer, its bindings and HUD (they were on Setup), and the legacy mappings. */
+    private void buildControllerPage(LinearLayout controls){
+        controls.addView(text("ConsolePort controller",15,true));
+        consolePortBox=new CheckBox(this);consolePortBox.setText("ConsolePort-style controller (beta): LT and RT switch the buttons to more sets, the D-pad opens rings, the right stick turns the camera (R3: free cursor), a button HUD shows it all");
+        consolePortBox.setTextColor(Color.rgb(221,234,245));consolePortBox.setTextSize(13);
+        consolePortBox.setChecked(ClientRuntime.consolePortEnabled(this));
+        consolePortBox.setOnCheckedChangeListener((button,checked)->{if(consolePort!=null)consolePort.setEnabled(checked);});
+        controls.addView(consolePortBox);
+        controls.addView(button("ConsolePort bindings",()->{if(consolePort!=null)consolePort.showDialog();}));
+        // 14.0.1: tap a block for its menu, drag blocks onto each other, drag the HUD to another place, size, opacity, colours.
+        controls.addView(button("Arrange the controller HUD (on the game)",()->{
+            if(consolePort==null)return;
+            if(!consolePort.enabled()){Toast.makeText(this,"Tick \"ConsolePort-style controller\" first.",Toast.LENGTH_SHORT).show();return;}
+            setMenuOpen(false);consolePort.showEditor();
+        }));
+        controls.addView(text("ConsolePort: hold LT, RT or both for the first, second and third power trays; the D-pad opens rings for travel, inspirations, pets and windows; Start opens this menu. The keyboard is the top of the Windows ring (hold D-pad down, push the right stick up, let go). On the login screen, the character list and the other full-screen menus A clicks, B goes back, X is Enter and Y opens the text dialog. The binds load into the game each time a hero enters the world (about three seconds of typing). Tick the option before Play: the game then tells the app where the hero is, and the HUD shows recharge and toggles.",12,false));
+        controls.addView(text("Default controller: Left stick: WASD · X: jump · Right stick: cursor · A: click/talk · B: Esc · Shoulders: right click / turn view · D-pad: arrows · L3: text · Start: Enter. Triggers are unbound. The COH power trays preset adds hold LT for 1–0 and Select for this menu; Back or the gear also opens it.",12,false));
+        controls.addView(text("Legacy controls",15,true));
+        controls.addView(button("Controller mappings (legacy)",this::controllerDialog));
+        controls.addView(text("The legacy mappings are used while the ConsolePort-style controller is unticked.",12,false));
+    }
     private void buildCommandsPage(LinearLayout controls){
         controls.addView(text("A button here types a chat command into the game for you. They work while your hero is in the game; typing takes a few seconds, and the game shows its answer in its own chat window.",12,false));
         controls.addView(text("Supergroup base",15,true));
@@ -198,6 +222,9 @@ public final class ClientActivity extends Activity {
         enterBase=button("Enter base",()->sendGameCommand(ClientCommands.Command.ENTER_BASE,null));controls.addView(enterBase);
         exitBase=button("Exit base",()->sendGameCommand(ClientCommands.Command.EXIT_BASE,null));controls.addView(exitBase);
         commandsNote=text("",12,true);commandsNote.setVisibility(View.GONE);controls.addView(commandsNote);
+        controls.addView(text("Hero level (testing)",15,true));
+        setLevel=button("Set level…",this::showSetLevel);controls.addView(setLevel);
+        controls.addView(text("Set level asks for a level ("+ClientCommands.LEVEL_MIN+" to "+ClientCommands.LEVEL_MAX+") and types /levelup_xp with it: the hero gets that level's experience and then trains at a trainer, level by level, choosing powers as usual. It cannot lower a level. A supergroup needs level 10.",12,false));
         controls.addView(text("Create supergroup asks for a name first ("+ClientCommands.NAME_MIN+" to "+ClientCommands.NAME_MAX+" letters, digits, spaces and hyphens) and types /sgcreate with it. A hero can be in one supergroup. Enter base types /enterbase and Exit base types /exitbase; Exit base also leaves a mission.",12,false));
     }
     /** 0.13.86 (owner, 2026-11-25): Show FPS and the frame caps sit at the top of the Options tab. */
@@ -456,22 +483,7 @@ public final class ClientActivity extends Activity {
         switchHero=button("Swap to the other saved game",this::confirmSwitchHero);controls.addView(switchHero);
         resumeCreation=button("Resume first character creation",this::confirmResumeCreation);resumeCreation.setVisibility(View.GONE);controls.addView(resumeCreation);
         controls.addView(text("Resume first character creation is only for a first hero whose creation was interrupted before it was saved.",12,false));
-        controls.addView(text("Controller and options button",15,true));
-        controls.addView(button("Controller mappings",this::controllerDialog));
-        consolePortBox=new CheckBox(this);consolePortBox.setText("ConsolePort-style controller (beta): LT and RT switch the buttons to more sets, the D-pad opens rings, the right stick turns the camera (R3: free cursor), a button HUD shows it all");
-        consolePortBox.setTextColor(Color.rgb(221,234,245));consolePortBox.setTextSize(13);
-        consolePortBox.setChecked(ClientRuntime.consolePortEnabled(this));
-        consolePortBox.setOnCheckedChangeListener((button,checked)->{if(consolePort!=null)consolePort.setEnabled(checked);});
-        controls.addView(consolePortBox);
-        controls.addView(button("ConsolePort bindings",()->{if(consolePort!=null)consolePort.showDialog();}));
-        // 14.0.1: tap a block for its menu, drag blocks onto each other, drag the HUD to another place, size, opacity, colours.
-        controls.addView(button("Arrange the controller HUD (on the game)",()->{
-            if(consolePort==null)return;
-            if(!consolePort.enabled()){Toast.makeText(this,"Tick \"ConsolePort-style controller\" first.",Toast.LENGTH_SHORT).show();return;}
-            setMenuOpen(false);consolePort.showEditor();
-        }));
-        controls.addView(text("ConsolePort: hold LT, RT or both for the first, second and third power trays; the D-pad opens rings for travel, inspirations, pets and windows; Start opens this menu. The keyboard is the top of the Windows ring (hold D-pad down, push the right stick up, let go). On the login screen, the character list and the other full-screen menus A clicks, B goes back, X is Enter and Y opens the text dialog. The binds load into the game each time a hero enters the world (about three seconds of typing). Tick the option before Play: the game then tells the app where the hero is, and the HUD shows recharge and toggles.",12,false));
-        controls.addView(text("Default controller: Left stick: WASD · X: jump · Right stick: cursor · A: click/talk · B: Esc · Shoulders: right click / turn view · D-pad: arrows · L3: text · Start: Enter. Triggers are unbound. The COH power trays preset adds hold LT for 1–0 and Select for this menu; Back or the gear also opens it.",12,false));
+        controls.addView(text("Options button",15,true));
         controls.addView(button("Move options button",this::controlsPositionDialog));
         controls.addView(button("Reset options button position",()->{controlsX=1f;controlsY=0f;positionControls();saveControlsPosition();}));
         controls.addView(text("Reports and storage",15,true));
@@ -543,7 +555,7 @@ public final class ClientActivity extends Activity {
     private void category(LinearLayout parent,String name,String note){parent.addView(text(name,15,true));parent.addView(text(note,12,false));}
     private void selectTab(int index){
         if(menuPages==null)return;if(index<0||index>=menuPages.length)index=0;
-        for(int i=0;i<menuPages.length;i++){menuPages[i].setVisibility(i==index?View.VISIBLE:View.GONE);menuTabs[i].setAlpha(i==index?1f:0.55f);menuTabs[i].setTypeface(Typeface.DEFAULT,i==index?Typeface.BOLD:Typeface.NORMAL);}
+        for(int i=0;i<menuPages.length;i++){menuPages[i].setVisibility(i==index?View.VISIBLE:View.GONE);menuTabs[i].setAlpha(i==index?1f:0.6f);menuTabs[i].setBackground(comicBubble(i==index?COMIC_YELLOW:COMIC_PAPER,false));}
         if(menuTab!=index&&menuScroll!=null)menuScroll.scrollTo(0,0);menuTab=index;
         controlsPreferences.edit().putInt(CONTROLS_PREFIX+"tab",index).apply();
     }
@@ -575,8 +587,36 @@ public final class ClientActivity extends Activity {
         for(CheckBox box:recommendedUnticked())if(box!=null&&box.isChecked()&&!optionalOption(box))box.setChecked(false);
         recommendedChanged();
     }
-    private TextView text(String value,int size,boolean bold){TextView t=new TextView(this);t.setText(value);t.setTextSize(size);t.setTextColor(Color.rgb(221,234,245));t.setPadding(0,dp(3),0,dp(7));if(bold)t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);return t;}
-    private Button button(String label,Runnable click){Button b=new Button(this);b.setText(label);b.setAllCaps(false);b.setTextSize(13);b.setOnClickListener(v->click.run());return b;}
+    // 14.0.8 (owner, 2026-12-13: "more comic book like … speech bubbles", "the font should be more comic book themed"):
+    // buttons are speech bubbles (paper fill, ink outline, a tail), headings are yellow caption text, and
+    // the text is in Android's own hand-lettered family ("casual"; no font file is added to the APK).
+    static final int COMIC_PAPER=0xfffffbe8,COMIC_YELLOW=0xffffd83a,COMIC_INK=0xff111111;
+    private Typeface comicFace(boolean bold){return Typeface.create("casual",bold?Typeface.BOLD:Typeface.NORMAL);}
+    /** A speech bubble: rounded paper with an ink outline; with a tail at the lower left for a button. */
+    private android.graphics.drawable.Drawable comicBubble(final int fill,final boolean tail){
+        final float stroke=dp(2),radius=dp(14),tailHeight=tail?dp(6):0;
+        android.graphics.drawable.Drawable bubble=new android.graphics.drawable.Drawable(){
+            private final android.graphics.Paint paint=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            private final android.graphics.Path path=new android.graphics.Path();
+            @Override public void draw(android.graphics.Canvas canvas){
+                android.graphics.Rect b=getBounds();float half=stroke/2,bottom=b.bottom-half-tailHeight;
+                path.rewind();path.addRoundRect(b.left+half,b.top+half,b.right-half,bottom,radius,radius,android.graphics.Path.Direction.CW);
+                if(tail){android.graphics.Path t=new android.graphics.Path();float x=b.left+radius+dp(6);
+                    t.moveTo(x,bottom-stroke);t.lineTo(x-dp(5),b.bottom-half);t.lineTo(x+dp(11),bottom-stroke);t.close();path.op(t,android.graphics.Path.Op.UNION);}
+                paint.setStyle(android.graphics.Paint.Style.FILL);paint.setColor(fill);canvas.drawPath(path,paint);
+                paint.setStyle(android.graphics.Paint.Style.STROKE);paint.setStrokeWidth(stroke);paint.setStrokeJoin(android.graphics.Paint.Join.ROUND);paint.setColor(COMIC_INK);canvas.drawPath(path,paint);
+            }
+            @Override public void setAlpha(int alpha){paint.setAlpha(alpha);}
+            @Override public void setColorFilter(android.graphics.ColorFilter filter){paint.setColorFilter(filter);}
+            @Override public int getOpacity(){return android.graphics.PixelFormat.TRANSLUCENT;}
+        };
+        return new RippleDrawable(ColorStateList.valueOf(0x55000000),bubble,null);
+    }
+    private TextView text(String value,int size,boolean bold){TextView t=new TextView(this);t.setText(value);t.setTextSize(size);t.setTextColor(bold&&size>=15?COMIC_YELLOW:Color.rgb(221,234,245));t.setPadding(0,dp(3),0,dp(7));t.setTypeface(comicFace(bold));return t;}
+    private Button button(String label,Runnable click){Button b=new Button(this);b.setText(label);b.setAllCaps(false);b.setTextSize(13);b.setOnClickListener(v->click.run());
+        b.setBackground(comicBubble(COMIC_PAPER,true));b.setTextColor(new ColorStateList(new int[][]{{-android.R.attr.state_enabled},{}},new int[]{0xff8a8778,COMIC_INK}));b.setTypeface(comicFace(true));
+        b.setStateListAnimator(null);b.setPadding(dp(12),dp(8),dp(12),dp(14));b.setMinHeight(dp(46));b.setMinimumHeight(dp(46));
+        LinearLayout.LayoutParams layout=new LinearLayout.LayoutParams(-1,-2);layout.setMargins(0,dp(3),0,dp(3));b.setLayoutParams(layout);return b;}
     private void addMovementRow(LinearLayout parent,String first,int firstKey,String second,int secondKey,int physical){
         LinearLayout row=new LinearLayout(this);
         row.addView(movementButton(first,firstKey,physical),new LinearLayout.LayoutParams(0,-2,1));
@@ -630,6 +670,7 @@ public final class ClientActivity extends Activity {
         createSupergroup.setEnabled(available&&service.canSendGameCommand(ClientCommands.Command.CREATE_SUPERGROUP));
         enterBase.setEnabled(available&&service.canSendGameCommand(ClientCommands.Command.ENTER_BASE));
         exitBase.setEnabled(available&&service.canSendGameCommand(ClientCommands.Command.EXIT_BASE));
+        if(setLevel!=null)setLevel.setEnabled(available&&service.canSendGameCommand(ClientCommands.Command.SET_LEVEL));
         refreshCommandsNote();
     }
     /** The line under the buttons: why Enter base is off, before Play (the options as ticked) and during it (the launch's). */
@@ -645,6 +686,37 @@ public final class ClientActivity extends Activity {
         if(!service.requestGameCommand(command,name))
             Toast.makeText(this,"The command was not sent. Wait until your hero is in the game, then retry.",Toast.LENGTH_SHORT).show();
         refreshMovementControls();refreshDeadlineControls();
+    }
+    /** Set level: the level is asked for here, checked, and typed as "/levelup_xp <level>" once the dialog is gone. */
+    private void showSetLevel(){
+        if(!canSendPerformanceCommand()||!service.canSendGameCommand(ClientCommands.Command.SET_LEVEL)||textDialogVisible)return;
+        final String targetSession=shownSession;
+        textDialogVisible=true;releaseControls();refreshMovementControls();
+        try {
+        EditText field=new EditText(this);field.setSingleLine(true);field.setInputType(InputType.TYPE_CLASS_NUMBER);
+        field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);field.setSaveEnabled(false);
+        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(2)});field.setHint("Level");
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Set level")
+                .setMessage("The level to reach: "+ClientCommands.LEVEL_MIN+" to "+ClientCommands.LEVEL_MAX+". Set types /levelup_xp and this number into the game; then train at a trainer.")
+                .setView(field).setNegativeButton("Cancel",null).setPositiveButton("Set",(d,w)->{
+                    String value=field.getText().toString().trim();
+                    String problem=ClientCommands.levelProblem(value);
+                    if(problem!=null){Toast.makeText(this,problem,Toast.LENGTH_LONG).show();return;}
+                    if(!inputActive||service==null||!targetSession.equals(shownSession))return;
+                    releaseControls(true);
+                    if(!service.requestGameCommand(ClientCommands.Command.SET_LEVEL,value))
+                        Toast.makeText(this,"The command was not sent. Wait until your hero is in the game, then retry.",Toast.LENGTH_SHORT).show();
+                }).create();
+        activeTextDialog=dialog;
+        dialog.setOnDismissListener(d->{textDialogVisible=false;activeTextDialog=null;refreshMovementControls();refreshDeadlineControls();});dialog.show();
+        field.requestFocus();if(dialog.getWindow()!=null)dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        } catch(RuntimeException failure){
+            textDialogVisible=false;
+            if(activeTextDialog!=null){activeTextDialog.dismiss();activeTextDialog=null;}
+            releaseControls(true);
+            refreshMovementControls();
+            Toast.makeText(this,"Could not open the level entry. Return to the game and retry.",Toast.LENGTH_SHORT).show();
+        }
     }
     /** Create supergroup: the name is asked for here, checked, and typed as "/sgcreate <name>" once the dialog is gone. */
     private void showSupergroupName(){
@@ -1200,8 +1272,9 @@ public final class ClientActivity extends Activity {
         assetStatusChecking=true;assetStatusDirty=false;
         final Context application=getApplicationContext();
         Thread worker=new Thread(()->{
-            final String text=AssetPackStore.status(application);
-            final String maps=AssetPackStore.status(application,AssetPackStore.NAVIGATION_MAPS);
+            // 14.0.8 (owner, 2026-12-13): under each pack's line, every part by its release file name, imported or not.
+            final String text=AssetPackStore.status(application)+AssetPackStore.checklist(application,AssetPackStore.ASSETS);
+            final String maps=AssetPackStore.status(application,AssetPackStore.NAVIGATION_MAPS)+AssetPackStore.checklist(application,AssetPackStore.NAVIGATION_MAPS);
             runOnUiThread(()->{
                 assetStatusChecking=false;assetStatusLoaded=true;
                 if(!isDestroyed()){assetPackStatus.setText(text);navigationMapStatus.setText(maps);}

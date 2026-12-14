@@ -149,6 +149,48 @@ public final class AssetPackStore {
         } catch(FileNotFoundException absent){return kind==ASSETS?"Assets are bundled in this APK":kind.label+": none in this APK";}
         catch(Exception failure){return "Asset pack status unavailable: "+failure.getMessage();}
     }
+    /**
+     * 14.0.8 (owner, 2026-12-13): every part of a pack on a line of its own, by the file name it has on
+     * the GitHub release, marked imported or not. Starts with a newline; empty when the APK has no
+     * such pack or the list cannot be made. The same small checks as status(); off the UI thread.
+     */
+    public static String checklist(Context context,Kind kind) {
+        try {
+            byte[] raw;
+            try(InputStream in=context.getAssets().open(kind.descriptorAsset)){raw=bounded(in,1024*1024);}
+            JSONObject descriptor=new JSONObject(new String(raw,StandardCharsets.UTF_8));
+            String version=descriptor.getString("version");
+            File base=new File(context.getFilesDir().getCanonicalFile(),kind.directory);
+            if(!base.getCanonicalFile().equals(base.getAbsoluteFile()))return "";
+            JSONObject files=descriptor.getJSONObject("files"),volumes=descriptor.getJSONObject("volumes");
+            List<String> names=new ArrayList<>();for(Iterator<String> keys=volumes.keys();keys.hasNext();)names.add(keys.next());
+            names.sort((a,b)->{int x=volumeRank(a),y=volumeRank(b);return x!=y?Integer.compare(x,y):a.compareTo(b);});
+            StringBuilder out=new StringBuilder();int have=0;
+            for(String name:names){
+                JSONArray members=volumes.getJSONArray(name);boolean present=true;
+                for(int i=0;i<members.length()&&present;i++){
+                    JSONObject pin=files.getJSONObject(members.getString(i));String digest=pin.getString("sha256");
+                    if(!digest.matches("[0-9a-f]{64}"))return "";
+                    File object=new File(base,"objects/"+digest);
+                    present=object.getCanonicalFile().equals(object.getAbsoluteFile())&&Files.isRegularFile(object.toPath(),LinkOption.NOFOLLOW_LINKS)&&object.length()==pin.getLong("bytes");
+                }
+                if(present)have++;
+                out.append("\n").append(checklistLine(releaseFile(kind,version,name),present));
+            }
+            return "\n"+have+" of "+names.size()+" parts imported:"+out;
+        } catch(Exception failure){return "";}
+    }
+    static String checklistLine(String file,boolean imported){return (imported?"  \u2714 ":"  \u2718 ")+file+(imported?" · imported":" · NOT imported yet");}
+    /** Base, Audio, Zones, Reference; then anything else (the navigation parts) by name. */
+    static int volumeRank(String volume){
+        switch(volume){case "base":return 0;case "audio":return 1;case "zones":return 2;case "reference":return 3;default:return 4;}
+    }
+    /** A volume's file name on its GitHub release: COH-Assets-1.0.0-Base.zip, COH-Navigation-Maps-1.2.0-Part-1.zip. */
+    static String releaseFile(Kind kind,String version,String volume){
+        if(kind==NAVIGATION_MAPS)return partFile(kind,version,volume);
+        if(!volume.matches("[a-z][a-z0-9]{0,30}"))return volume;
+        return "COH-Assets-"+version+"-"+Character.toUpperCase(volume.charAt(0))+volume.substring(1)+".zip";
+    }
     /** A navigation map volume's release file name (package_navigation_maps.volume_filename); any other volume's own name. */
     static String partFile(Kind kind,String version,String volume){
         if(kind!=NAVIGATION_MAPS)return volume;

@@ -3,7 +3,7 @@
   "role": "armport_server_metrics_source_checks",
   "status": "passed",
   "variant": "retained_progress",
-  "build_input_sha256": "455d87887e6bfe67f543f84892e60eaa44b486837b673f78a3a8bf01694116ea",
+  "build_input_sha256": "adea5e262dcf6eb2dbe745b6411f15ba2e334f25c2e6eacf3fa2b03ab3929ee9",
   "source_sha256": {
     "MapServer/src/svr/svr_init.c": "c995b18cbf5d9c1a9c2c86fe13c43d6fa6898210b76aef3df21768b9cadeeaed",
     "libs/UtilitiesLib/src/utils/file.c": "c8c4172c7fd7054041ce976f3fc46667adc9794c4864aa850ccba7d3d9529b71",
@@ -26,9 +26,11 @@
     "MapServer/src/gameComm/NpcNames.c": "231e148f52cd6f49555e83c16b4257602361c544d7bb04cdda9a9aeed81729a9",
     "MapServer/src/player/parseClientInput.c": "56b187cd6d5074a7079a49304c82efd489dfbac46f4688278641a046e8352efd",
     "Common/account/AccountData.c": "86c3eeaab02b6ea39c9ccd37aae51ce8677d003985dfc7f947e4cdf034d39f10",
-    "MapServer/src/storyarc/pnpc.c": "c12c37d90f1d8e0a92886023a0590726cb9c51bb3d4c47e13b1a0f3e2d8d709e",
+    "MapServer/src/storyarc/pnpc.c": "3b06346d662e8d1dd159f4eaac23f8bd13af1083c38776a36ff2442756a3acc5",
     "MapServer/src/storyarc/contactInteraction.c": "331013dc7a31f4a7bc559c63880dd91d6e171e059e1abedcc766f8576357f874",
     "MapServer/src/dbcomm/dbcomm.c": "965ad0112aa98830d04501c5ac37617a28fdde86ff4ddbba4ce56f74f309ae6e",
+    "Common/entity/character_base.c": "cca39fba5708feb4aa3ba8c496ca965c442d6316edfa36d882927a8c588d2504",
+    "MapServer/src/cmdparse/cmdserver.c": "9bd53b1263b364ddc84a35e0a4f05ebce7a845cec285a8b5ae21115875f649e4",
     "MapServer/src/beacon/beacon.c": "1488570791d10746645106e4a66d9a40a1803f4f132a06c4023bcde2d3ef50f5"
   },
   "original_sha256": {
@@ -50,6 +52,8 @@
     "MapServer/src/storyarc/pnpc.c": "de25fbb7d45e41172c9174074648cb18d348cb36d7e143f52b8fc8622167d015",
     "MapServer/src/storyarc/contactInteraction.c": "df72d01fa6aff3427a84d54dce9e562ab64ed7e62a5498ddab78bd9af7bc4631",
     "MapServer/src/dbcomm/dbcomm.c": "cfca70ab79291ba327857530490ddf8293b73a666f2939597d66103f8d08b761",
+    "Common/entity/character_base.c": "76bcdc171ef8b2c520dd2e274cfbaeb31a320d8201ec7966993a1573ed209572",
+    "MapServer/src/cmdparse/cmdserver.c": "914c1eb79ff79c35c31f8aada3826dcb51757e7cfc519495bfae84340958f57b",
     "MapServer/src/beacon/beacon.c": "344e764aafe480a26996cf6cda117dec20af7d3cfe582fe599899d9b717cfc5c"
   },
   "fixture_sha256": {

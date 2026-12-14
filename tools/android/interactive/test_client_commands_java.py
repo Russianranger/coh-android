@@ -25,7 +25,12 @@ public final class CommandsHost {
  public static void main(String[] args){
   ClientCommands.Command create=ClientCommands.Command.CREATE_SUPERGROUP,enter=ClientCommands.Command.ENTER_BASE,exit=ClientCommands.Command.EXIT_BASE;
   ClientCommands.Command binds=ClientCommands.Command.LOAD_BINDS;
-  need(ClientCommands.Command.values().length==4,"four commands");
+  need(ClientCommands.Command.values().length==5,"five commands");
+  ClientCommands.Command level=ClientCommands.Command.SET_LEVEL;
+  need(level.chat.equals("/levelup_xp")&&level.takesName&&level.safeName.equals("set_level"),"level");
+  for(String good:new String[]{"2","9","10","49","50"})need(("/levelup_xp "+good).equals(ClientCommands.line(level,good))&&ClientCommands.allowed("/levelup_xp "+good)&&InteractiveRfbClient.gameCommandAllowed("/levelup_xp "+good),"level "+good);
+  for(String bad:new String[]{null,"","0","1","51","99","100","05","-5","5 ","1e1","ten","5;quit","5\n"})need(ClientCommands.line(level,bad)==null&&(bad==null||!ClientCommands.allowed("/levelup_xp "+bad)&&!InteractiveRfbClient.gameCommandAllowed("/levelup_xp "+bad)),"no level "+bad);
+  need(!ClientCommands.allowed("/levelup_xp")&&!InteractiveRfbClient.gameCommandAllowed("/levelup_xp")&&!InteractiveRfbClient.gameCommandAllowed("/levelup_wisdom 5"),"level bare");
   need(binds.chat.equals("/bind_load")&&!binds.takesName&&binds.safeName.equals("load_binds"),"binds");
   need(create.chat.equals("/sgcreate")&&create.takesName&&create.safeName.equals("create_supergroup"),"create");
   need(enter.chat.equals("/enterbase")&&!enter.takesName&&enter.safeName.equals("enter_base"),"enter");
@@ -121,8 +126,8 @@ class ClientCommandsJava(unittest.TestCase):
 
     def test_the_commands_tab_is_the_fourth_tab_and_asks_for_the_name_first(self):
         activity = (JAVA / 'ClientActivity.java').read_text()
-        self.assertIn('String[] tabNames={"Play","Options","Setup","Commands"};', activity)
-        self.assertIn('buildSetupPage(menuPages[2]);buildCommandsPage(menuPages[3]);', activity)
+        self.assertIn('String[] tabNames={"Play","Options","Setup","Commands","Controller"};', activity)   # 14.0.8: five tabs
+        self.assertIn('buildSetupPage(menuPages[2]);buildCommandsPage(menuPages[3]);buildControllerPage(menuPages[4]);', activity)
         page = activity[activity.index('    private void buildCommandsPage(LinearLayout controls){'):
                         activity.index('    /** 0.13.86 (owner, 2026-11-25): Show FPS')]
         self.assertLess(page.index('controls.addView(text("Supergroup base",15,true));'),

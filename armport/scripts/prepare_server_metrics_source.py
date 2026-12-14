@@ -78,7 +78,9 @@ ACCOUNTDATA = 'Common/account/AccountData.c'
 PNPC = 'MapServer/src/storyarc/pnpc.c'
 CONTACTINTERACTION = 'MapServer/src/storyarc/contactInteraction.c'
 DBCOMM = 'MapServer/src/dbcomm/dbcomm.c'
-UNLOCK_SOURCES = (ACCOUNTDATA, PNPC, CONTACTINTERACTION, DBCOMM)
+CHARACTER_BASE = 'Common/entity/character_base.c'
+CMDSERVER = 'MapServer/src/cmdparse/cmdserver.c'
+UNLOCK_SOURCES = (ACCOUNTDATA, PNPC, CONTACTINTERACTION, DBCOMM, CHARACTER_BASE, CMDSERVER)
 # Always on, no switch (0.13.92): a player whose database row still says "entering a mission"
 # and who logs in on a zone (the mission map is gone) returns to where they stood at the mission
 # door, not to a spawn point of the zone named MissionStart. One branch in setInitialPosition
@@ -340,7 +342,7 @@ def single_player_patch_bytes():
 def unlock_patch_bytes():
     data = (ROOT / UNLOCK_PATCH).read_bytes().replace(b'\r\n', b'\n')
     names = [line[6:] for line in data.decode().splitlines() if line.startswith('+++ b/')]
-    require(names == [ACCOUNTDATA, DBCOMM, CONTACTINTERACTION, PNPC], 'Account unlock patch file set differs')
+    require(names == [ACCOUNTDATA, CHARACTER_BASE, CMDSERVER, DBCOMM, CONTACTINTERACTION, PNPC], 'Account unlock patch file set differs')
     return data
 
 

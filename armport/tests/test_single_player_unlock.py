@@ -24,8 +24,9 @@ class SinglePlayerUnlock(unittest.TestCase):
         client, server = CLIENT.read_text(), SERVER.read_text()
         self.assertEqual(client, server)
         self.assertEqual([line[6:] for line in client.splitlines() if line.startswith('+++ b/')],
-                         # 14.0.7: the VIP Vendor's server files ride in the same patch (the client build does not compile them).
-                         [producer.ACCOUNTDATA, producer.DBCOMM, producer.CONTACTINTERACTION, producer.PNPC])
+                         ['Common/account/AccountData.c', 'Common/entity/character_base.c',
+                          'MapServer/src/cmdparse/cmdserver.c', 'MapServer/src/dbcomm/dbcomm.c',
+                          'MapServer/src/storyarc/contactInteraction.c', 'MapServer/src/storyarc/pnpc.c'])
         self.assertEqual((ROOT / 'armport/patches/series').read_text().split()[135], CLIENT.name)   # the 136th patch; later ones follow it
         # Nothing is removed: with both switches unset every function runs its original lines.
         self.assertEqual([line for line in client.splitlines()
@@ -37,7 +38,7 @@ class SinglePlayerUnlock(unittest.TestCase):
         self.assertIn('*state = (value && value[0] == \'1\' && value[1] == 0) ? 1 : 0;', text)
         self.assertIn('return armport_switch("ARMPORT_UNLOCK_ALL", &state);', text)
         self.assertIn('return armport_switch("ARMPORT_PRIMALIST", &state);', text)
-        self.assertEqual(text.count('getenv('), 2)   # 14.0.7: and ARMPORT_VENDOR_SELFTEST in pnpc.c
+        self.assertEqual(text.count('getenv('), 3)   # 14.0.7: ARMPORT_VENDOR_SELFTEST in pnpc.c; 14.0.8: ARMPORT_LEVEL_COMMAND
         self.assertIn('return armport_switch("ARMPORT_CREATION_SETS", &state);', text)       # 14.0.4
         # Every other added statement is behind one of the switches.
         # (Of the account file; 14.0.7: the VIP Vendor's server files have their own test below.)
@@ -105,8 +106,17 @@ class SinglePlayerUnlock(unittest.TestCase):
         patch = (ROOT / 'patches/mapserver-single-player/0002-unlock-account-content.patch').read_text()
         added = '\n'.join(line[1:] for line in patch.splitlines() if line.startswith('+') and not line.startswith('+++'))
         self.assertEqual([line[6:] for line in patch.splitlines() if line.startswith('+++ b/')],
-                         ['Common/account/AccountData.c', 'MapServer/src/dbcomm/dbcomm.c',
+                         ['Common/account/AccountData.c', 'Common/entity/character_base.c',
+                          'MapServer/src/cmdparse/cmdserver.c', 'MapServer/src/dbcomm/dbcomm.c',
                           'MapServer/src/storyarc/contactInteraction.c', 'MapServer/src/storyarc/pnpc.c'])
+        # 14.0.8 (owner on the Thor, 14.0.7: 14 of the vendor's powers came back): the automatic grant
+        # skips the vendor's own powers on the server; the hero may set its level with /levelup_xp.
+        self.assertIn('                    && !armportVendorKeepsPower(ppowBase)', added)
+        self.assertIn('int armportVendorKeepsPower(const BasePower *ppowBase)', added)
+        self.assertIn('const char *armport_level = getenv("ARMPORT_LEVEL_COMMAND");', added)
+        self.assertIn('if (strcmp(armport_cmd->name, "levelup_xp") == 0)\n                    armport_cmd->access_level = 0;', added)
+        self.assertIn("environment['ARMPORT_LEVEL_COMMAND'] = '1'; unlock['applied'].append('ARMPORT_LEVEL_COMMAND')",
+                      (ROOT / 'android/guest/local_character_server.py').read_text())
         # The product codes answer "not owned" before the unlock switch is asked, except during a grant.
         vendor = added.index('if (armport_power_vendor() && armport_vendor_sku(sku_id.c))')
         self.assertLess(vendor, added.index('    if (armport_unlock_all())\n        return true;', vendor))

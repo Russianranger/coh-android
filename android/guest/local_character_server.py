@@ -4007,7 +4007,7 @@ class LocalCharacterServer(login.LocalLoginServer):
         environment.pop('ARMPORT_TRUSTED_BINS', None)
         environment.pop(PHYSX_CACHE_VARIABLE, None)
         environment.pop(DEFER_ZONE_LOADS_VARIABLE, None)
-        for name in ('ARMPORT_UNLOCK_ALL', 'ARMPORT_PRIMALIST', 'ARMPORT_CREATION_SETS', 'ARMPORT_POWER_VENDOR', 'ARMPORT_VENDOR_SELFTEST'):
+        for name in ('ARMPORT_UNLOCK_ALL', 'ARMPORT_PRIMALIST', 'ARMPORT_CREATION_SETS', 'ARMPORT_POWER_VENDOR', 'ARMPORT_VENDOR_SELFTEST', 'ARMPORT_LEVEL_COMMAND'):
             environment.pop(name, None)
         unlock = {'format': 1, 'unlock_all_requested': os.environ.get('COH_UNLOCK_ALL') == '1',
                   'primalist_active': bool(getattr(self, 'primalist', False)),
@@ -4025,6 +4025,8 @@ class LocalCharacterServer(login.LocalLoginServer):
                     # are removed once. COH_VENDOR_SELFTEST=1 (CI) lets the server try a take and a give back.
                     environment['ARMPORT_POWER_VENDOR'] = '1'; unlock['applied'].append('ARMPORT_POWER_VENDOR')
                     self.power_vendor_applied = True
+                    # 14.0.8 (owner, 2026-12-13): the hero may type /levelup_xp <level> (Commands tab).
+                    environment['ARMPORT_LEVEL_COMMAND'] = '1'; unlock['applied'].append('ARMPORT_LEVEL_COMMAND')
                     if os.environ.get('COH_VENDOR_SELFTEST') == '1':
                         environment['ARMPORT_VENDOR_SELFTEST'] = '1'; unlock['applied'].append('ARMPORT_VENDOR_SELFTEST')
         except (OSError, ValueError, KeyError, TypeError, AttributeError, base.DiagnosticError) as error:

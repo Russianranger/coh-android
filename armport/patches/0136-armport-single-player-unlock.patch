@@ -203,6 +203,58 @@ index 8e70e7f..83132a5 100644
      return ( AccountGetStoreProductCount( invSet, sku_id, false ) > 0 );
  }
  
+diff --git a/Common/entity/character_base.c b/Common/entity/character_base.c
+index ac2f4f4..01feaa5 100644
+--- a/Common/entity/character_base.c
++++ b/Common/entity/character_base.c
+@@ -1954,6 +1954,13 @@ void character_GrantAutoIssueBuildSpecificPowerSets(Character *p)
+  * character_GrantAutoIssuePowers
+  *
+  */
++#if SERVER
++// ArmPort: with the VIP Vendor on, the powers it holds are given only by the vendor. Their store
++// products are already refused (AccountData.c), but 14 of them are also allowed by an old account
++// flag ("MagicPack auth>" and the like) that the local account has, and came back at every
++// automatic grant (owner, Thor, 14.0.7). Defined in MapServer/src/storyarc/pnpc.c.
++extern int armportVendorKeepsPower(const BasePower *ppowBase);
++#endif
+ void character_GrantAutoIssuePowers(Character *p)
+ {
+     int i;
+@@ -1977,6 +1984,9 @@ void character_GrantAutoIssuePowers(Character *p)
+ 
+                 if(ppowBase->bAutoIssue
+                     && character_OwnsPower(p, ppowBase)==NULL
++#if SERVER
++                    && !armportVendorKeepsPower(ppowBase)
++#endif
+                     && character_IsAllowedToHavePower(p, ppowBase))
+                 {
+                     ppow = character_BuyPower(p, pset, ppowBase, 0);
+diff --git a/MapServer/src/cmdparse/cmdserver.c b/MapServer/src/cmdparse/cmdserver.c
+index 1c02b25..443babc 100644
+--- a/MapServer/src/cmdparse/cmdserver.c
++++ b/MapServer/src/cmdparse/cmdserver.c
+@@ -11348,6 +11348,19 @@ void cmdOldServerInit()
+ {
+     //db_state.server_synch_time_cb    = serverSynchTime;
+     //db_state.relay_cmd_cb            = cmdServerHandleRelay;
++    // ArmPort (owner, 2026-12-13): in the single-player game the hero may set its own level, to
++    // try later powers and to reach level 10 for a supergroup. /levelup_xp <level> gives the
++    // experience of that level; the hero then trains as usual. Only with ARMPORT_LEVEL_COMMAND=1.
++    {
++        const char *armport_level = getenv("ARMPORT_LEVEL_COMMAND");
++        if (armport_level && armport_level[0] == '1' && !armport_level[1])
++        {
++            Cmd *armport_cmd;
++            for (armport_cmd = server_cmds; armport_cmd->name; armport_cmd++)
++                if (strcmp(armport_cmd->name, "levelup_xp") == 0)
++                    armport_cmd->access_level = 0;
++        }
++    }
+     cmdOldInit(server_cmds);
+     cmdOldInit(chat_cmds);
+     cmdOldInit(client_sgstat_cmds);
 diff --git a/MapServer/src/dbcomm/dbcomm.c b/MapServer/src/dbcomm/dbcomm.c
 index 996a4a7..f9f4977 100644
 --- a/MapServer/src/dbcomm/dbcomm.c
@@ -238,7 +290,7 @@ index 99e3d4e..2abed36 100644
  }
  
 diff --git a/MapServer/src/storyarc/pnpc.c b/MapServer/src/storyarc/pnpc.c
-index bc79d86..598d1f2 100644
+index bc79d86..f087889 100644
 --- a/MapServer/src/storyarc/pnpc.c
 +++ b/MapServer/src/storyarc/pnpc.c
 @@ -12,6 +12,7 @@
@@ -261,7 +313,7 @@ index bc79d86..598d1f2 100644
  
          // hook up to contact
          if (def->contact)
-@@ -315,11 +321,405 @@ void PNPCReload()
+@@ -315,11 +321,419 @@ void PNPCReload()
      PNPCLoad();
  }
  
@@ -427,6 +479,20 @@ index bc79d86..598d1f2 100644
 +{
 +    return powerdict_GetBasePowerByFullNameEx(&g_PowerDictionary, armport_vendor_powers[index].name, false);
 +}
++// 1 when the vendor is on and this power is one of its own: the automatic grant leaves it alone
++// (character_GrantAutoIssuePowers). The vendor gives with character_AddRewardPower, which does
++// not come through here.
++int armportVendorKeepsPower(const BasePower *ppowBase)
++{
++    int i;
++    if (!ppowBase || !armport_power_vendor())
++        return 0;
++    for (i = 0; i < ARMPORT_VENDOR_COUNT; i++)
++        if (armportVendorBase(i) == ppowBase)
++            return 1;
++    return 0;
++}
++
 +static int armportVendorHas(Entity *e, int index)
 +{
 +    const BasePower *base = armportVendorBase(index);

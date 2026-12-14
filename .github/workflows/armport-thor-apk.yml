@@ -1,7 +1,7 @@
 name: ArmPort Thor APK (M5 candidate)
 
 # User-authorized M5 development: build and sign COH Atlas
-# Gameplay 14.0.7, the 0.13.36 app plus the ARM64 client option, for the M5
+# Gameplay 14.0.8, the 0.13.36 app plus the ARM64 client option, for the M5
 # Thor play test. Uploads a workflow artifact; publish_release=true (only for a
 # user-approved candidate) also publishes it as a GitHub pre-release.
 on:
@@ -238,7 +238,7 @@ jobs:
               'target', 'status', 'source_commit', 'ndk_version', 'compiler', 'files', 'patches',
               'ioctl_command_filter_patch', 'corresponding_sources')}))
           EOF
-      - name: Build and sign COH Atlas Gameplay 14.0.7
+      - name: Build and sign COH Atlas Gameplay 14.0.8
         env: {COH_INTERACTIVE_KEYSTORE_PASSWORD: android}
         run: |
           mkdir -p out/thor
@@ -265,7 +265,7 @@ jobs:
             --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
             --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --keystore "$RUNNER_TEMP/coh-retained-signing/coh-client-interactive.jks" \
-            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-14.0.7.apk "${server_args[@]}"
+            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-14.0.8.apk "${server_args[@]}"
       - name: Remove retained signing material
         if: always()
         run: rm -rf "$RUNNER_TEMP/coh-retained-signing"
@@ -293,7 +293,7 @@ jobs:
           EOF
       - uses: actions/upload-artifact@v4
         with:
-          name: coh-atlas-gameplay-14.0.7-apk
+          name: coh-atlas-gameplay-14.0.8-apk
           path: out/thor/
           retention-days: 30
           if-no-files-found: error
@@ -308,25 +308,45 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: coh-atlas-gameplay-14.0.7-apk
+          name: coh-atlas-gameplay-14.0.8-apk
           path: apk
-      - name: Publish the 14.0.7 release
+      - name: Publish the 14.0.8 release
         env: {GH_TOKEN: '${{ github.token }}'}
         run: |
           set -euo pipefail
           cd apk
-          test -f COH-Atlas-Gameplay-14.0.7.apk
-          sha256sum COH-Atlas-Gameplay-14.0.7.apk > COH-Atlas-Gameplay-14.0.7.apk.sha256
+          test -f COH-Atlas-Gameplay-14.0.8.apk
+          sha256sum COH-Atlas-Gameplay-14.0.8.apk > COH-Atlas-Gameplay-14.0.8.apk.sha256
           # The pack this APK pins (its build report's record names the pack's release).
           pack=$(python3 -c "import json, sys; r = json.load(open('thor-apk-build-report.json')).get('navigation_map_pack'); print('https://github.com/' + sys.argv[1] + '/releases/tag/' + r['release_tag'] if r else 'its release (see the test sheet)')" "$GITHUB_REPOSITORY")
           cat > notes.md <<EOF
-          COH Atlas Gameplay 14.0.7 for the AYN Thor: single-player City of Heroes, client and servers on the device.
+          COH Atlas Gameplay 14.0.8 for the AYN Thor: single-player City of Heroes, client and servers on the device.
 
           Source ${GITHUB_SHA} on ${GITHUB_REF_NAME}; APK run ${GITHUB_RUN_ID}; qualified app runtime ${M4_RUN_ID}.
           In-place update over the installed app; it keeps app data, the saved hero and imported assets.
           The next release after 14.0.3 (Android version code 119 after 118), published as a full release like it.
 
-          New in 14.0.7 (owner, 2026-12-12: "work on removal of powers that are granted as veteran
+          New in 14.0.8 (owner, 2026-12-13, after 14.0.7 on the Thor: "Most of the powers were
+          taken but there are still about 15 left over"; "Create a new tab ... called Controller";
+          "a GM command to add levels"; "something more comic book like"; "more clearly list what
+          is imported"):
+          - The VIP Vendor's powers stay away. 14 of them (Ninja Run, the jump pack, the rocket
+            pack, Mystic Fortune and others) were handed back by the game because the local
+            account also carries the old pack flags; the automatic grant now skips every power
+            the vendor holds. A hero that still has some gives them back at the vendor once.
+          - Commands tab: "Set level" asks for a level (2 to 50) and types /levelup_xp. The hero
+            gets that level's experience and trains at a trainer as usual.
+          - A fifth tab, Controller: the ConsolePort controller, its bindings and HUD arranger
+            (they were on Setup) and the legacy controller mappings.
+          - The menu's buttons are speech bubbles and its text is hand-lettered.
+          - Setup lists every asset and navigation part by its file name on the release page,
+            marked imported or not.
+          - Not in this release: making a new hero without leaving the session, and the
+            accolade powers.
+          - Not shown in CI: any of the app changes on a device, the level command typed into
+            the game, and a hero that held the 14 powers.
+
+          From 14.0.7 (owner, 2026-12-12: "work on removal of powers that are granted as veteran
           rewards and place them on vendors"; "Other City of Heroes servers utilize the Merit Vendor
           which exists outside in Atlas Park by the statue ... and rename her as the VIP Vendor";
           "Take everything as planned"):
@@ -734,7 +754,7 @@ jobs:
           Unchanged: any character name the game accepts, one hero per saved game; every zone can
           start; at most two zone servers (three with the optional one); supergroup bases are not served; the full-window view, gear button
           and controller.
-          Test sheet: THOR-TEST-14.0.7.md.
+          Test sheet: THOR-TEST-14.0.8.md.
           EOF
           if [ "$SERVER_OPTION" = true ]; then
             echo "Servers: the CI-built MapServer with trusted prepared data by default (device-run in 0.13.69); unticking Fast server runs the 0.13.36 MapServer." >> notes.md
@@ -743,7 +763,7 @@ jobs:
           else
             echo "Servers: shipping MapServer, so the prepared server caches still load. The Fast server option has no effect in this build." >> notes.md
           fi
-          gh release create "coh-atlas-gameplay-v14.0.7" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --latest --title "COH Atlas Gameplay 14.0.7" --notes-file notes.md \
-            COH-Atlas-Gameplay-14.0.7.apk COH-Atlas-Gameplay-14.0.7.apk.sha256
-          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v14.0.7"
+          gh release create "coh-atlas-gameplay-v14.0.8" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --latest --title "COH Atlas Gameplay 14.0.8" --notes-file notes.md \
+            COH-Atlas-Gameplay-14.0.8.apk COH-Atlas-Gameplay-14.0.8.apk.sha256
+          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v14.0.8"

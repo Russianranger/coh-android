@@ -111,7 +111,7 @@ class HostActivity extends BaseActivity {
     ClientService service=new ClientService();ClientService.State state=new ClientService.State();
     Surface display=new Surface(this);
     Button enterKey,showFps,fps10,fps30,fps60,typeText;
-    Button createSupergroup,enterBase,exitBase;int nameRequests;
+    Button createSupergroup,enterBase,exitBase,setLevel;int nameRequests;
     void showSupergroupName(){++nameRequests;}void refreshCommandsNote(){}
     Button captureContact=new Button("",()->{}),openTaskContact=new Button("",()->{}),captureAcceptedTask=new Button("",()->{});
     Button completeTask=new Button("",()->{}),captureCompletedTask=new Button("",()->{}),saveLogout=new Button("",()->{});
