@@ -206,9 +206,15 @@ class OptionCategories(unittest.TestCase):
         setup = activity[start:activity.index('\n    }\n', start)]
         self.assertNotIn('ConsolePort', setup); self.assertNotIn('controllerDialog', setup)
         self.assertIn('button("Move options button",this::controlsPositionDialog)', setup)
-        # The comic look: every button is a speech bubble in the hand-lettered family; no font file is added.
-        self.assertIn('b.setBackground(comicBubble(COMIC_PAPER,true));', activity)
-        self.assertIn('private Typeface comicFace(boolean bold){return Typeface.create("casual",bold?Typeface.BOLD:Typeface.NORMAL);}', activity)
+        # 14.0.10 (owner: "more in line with city of heroes UI and font type"): blue pills with a bright rim, white
+        # condensed bold lettering; the companion panel draws with the same two helpers. No font file is added.
+        self.assertIn('b.setBackground(cohPill(false,dp(22),dp(2)));', activity)
+        self.assertIn('static Typeface cohFace(boolean bold){return Typeface.create("sans-serif-condensed",bold?Typeface.BOLD:Typeface.NORMAL);}', activity)
+        self.assertNotIn('casual', activity)
+        panel = (ROOT / 'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpCompanion.java').read_text()
+        self.assertIn('return ClientActivity.cohPill(lit,dp(radius),dp(2));', panel)
+        self.assertIn('t.setTypeface(ClientActivity.cohFace(heading));', panel)
+        self.assertNotIn('casual', panel)
         # Setup lists each pack part by its release file name.
         store = (ROOT / 'android/app/src/main/java/io/github/russianranger/cohdiagnostic/AssetPackStore.java').read_text()
         self.assertIn('return "COH-Assets-"+version+"-"+Character.toUpperCase(volume.charAt(0))+volume.substring(1)+".zip";', store)

@@ -768,6 +768,11 @@ class ArmPortClient:
         # always owned (the zone servers get the same word: local_character_server).
         environment['ARMPORT_CREATION_SETS'] = '1'
         unlock['creation_sets'] = True
+        # 14.0.10 (Thor, 2026-12-15: a new hero showed the vendor's costume powers and pets): the client
+        # grants auto-issue powers to its own copy of the hero (uiNet.c). It is told the VIP Vendor is on,
+        # as the zone servers are, so it leaves the vendor's powers to the server.
+        environment['ARMPORT_POWER_VENDOR'] = '1'
+        unlock['power_vendor'] = True
         self.ctx.report['client_account_unlock'] = unlock
         # Patch 0137 (0.13.94): the launcher's own login and quick login. The salt and the key
         # go to the client only; the report says what was asked, never those two values.

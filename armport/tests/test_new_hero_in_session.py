@@ -106,5 +106,45 @@ class NewHeroInSession(unittest.TestCase):
         self.assertIn('if(companion!=null)companion.stop();', activity)
 
 
+class LowMemoryCloses(unittest.TestCase):
+    """14.0.10 (Thor, 2026-12-14 and -15: Android ended the app as "low memory" with 5 GB available)."""
+
+    def test_a_hero_switch_stops_the_zone_left_behind_but_not_the_occupied_or_a_starting_one(self):
+        class Fake:
+            stop_zones_left_behind = zoning.LocalCharacterZoningServer.stop_zones_left_behind
+            def __init__(self):
+                self.stock, self.maps, self.active_map_id, self.stock_starts = {}, {1: 'a', 36: 'b', 5: 'c'}, 36, {5: 'x'}
+                self.evicted = []
+            def _evict_map(self, map_id, reason):
+                self.evicted.append((map_id, reason)); del self.maps[map_id]
+        fake = Fake()
+        self.assertEqual(fake.stop_zones_left_behind('hero_switched_to_36'), [1])
+        self.assertEqual(fake.evicted, [(1, 'hero_switched_to_36')])
+        self.assertEqual(sorted(fake.maps), [5, 36])
+        legacy = Fake(); legacy.stock = None
+        self.assertEqual(legacy.stop_zones_left_behind('x'), [])
+        text = (ROOT / 'android/guest/character_zoning.py').read_text()
+        self.assertIn("row['zones_stopped'] = self.stop_zones_left_behind('hero_switched_to_' + str(self.active_map_id))", text)
+
+    def test_the_memory_line_names_the_largest_processes_and_the_reclaim_counts(self):
+        import tempfile
+        import character_zoning_scheduler as scheduler
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'vmstat').write_text('nr_free_pages 5\nworkingset_refault_file 77\npgscan_direct 3\noom_kill 0\nother 9\n')
+            for pid, pages, words in ((10, 600000, b'wine\0Z:\\game\\MapServer.exe\0-db\0'), (11, 20000, b'/usr/lib/postgresql/bin/postgres\0-D\0'),
+                                      (12, 100, b'sh\0'), (13, 900000, b'C:\\coh\\CityOfHeroes.exe\0')):
+                (root / str(pid)).mkdir()
+                (root / str(pid) / 'statm').write_text('1 %d 0 0 0 0 0\n' % pages)
+                (root / str(pid) / 'cmdline').write_bytes(words)
+            (root / 'self').mkdir()
+            self.assertEqual(scheduler.reclaim_counters(root), {'workingset_refault_file': 77, 'pgscan_direct': 3, 'oom_kill': 0})
+            self.assertEqual(scheduler.largest_processes(root), [['CityOfHeroes.exe', 13, 3515], ['MapServer.exe', 10, 2343], ['postgres', 11, 78]])
+            self.assertIsNone(scheduler.reclaim_counters(root / 'absent'))
+            detail = scheduler.memory_detail(root)
+            self.assertEqual(detail['largest'][0][0], 'CityOfHeroes.exe')
+            self.assertEqual(detail['reclaim']['workingset_refault_file'], 77)
+
+
 if __name__ == '__main__':
     unittest.main()

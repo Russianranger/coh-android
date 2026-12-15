@@ -498,8 +498,10 @@ class MemorySampleLineTests(unittest.TestCase):
             self.assertEqual(zoning.scheduler.memory_detail(root), {
                 'MemFree': 310, 'Dirty': 164, 'Writeback': 2, 'Shmem': 500, 'ActiveFile': 3000, 'InactiveFile': 4000,
                 'SReclaimable': 200, 'SUnreclaim': 300,
-                'io_pressure': 'some avg10=3.10 avg60=1.00 avg300=0.20 total=5 | full avg10=2.00 avg60=0.50 avg300=0.10 total=4'})
-            self.assertEqual(zoning.scheduler.memory_detail(root / 'absent'), {'io_pressure': None})
+                'io_pressure': 'some avg10=3.10 avg60=1.00 avg300=0.20 total=5 | full avg10=2.00 avg60=0.50 avg300=0.10 total=4',
+                # 14.0.10: the reclaim counts and the largest processes (none in this folder).
+                'reclaim': None, 'largest': []})
+            self.assertEqual(zoning.scheduler.memory_detail(root / 'absent'), {'io_pressure': None, 'reclaim': None, 'largest': None})
 
     def test_the_file_layout_loop_asks_for_a_sample_and_never_fails_on_it(self):
         source = (ROOT / 'android/guest/local_character_server.py').read_text()

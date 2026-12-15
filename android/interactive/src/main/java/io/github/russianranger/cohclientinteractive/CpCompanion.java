@@ -10,7 +10,6 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.hardware.display.DisplayManager;
 import android.os.Bundle;
 import android.os.Handler;
@@ -64,7 +63,8 @@ final class CpCompanion implements DisplayManager.DisplayListener {
     }
     static final String PREFERENCE="second-screen-companion";
     static final long POLL_MS=500,STALE_MS=15000;
-    static final int PAPER=0xfffffbe8,YELLOW=0xffffd83a,INK=0xff111111,NIGHT=0xff10202e,TEXT=0xffddeaf5;
+    // 14.0.10: the game's own window colours and lettering (ClientActivity.cohPill, cohFace).
+    static final int YELLOW=0xffffd83a,INK=0xff04101f,NIGHT=0xff050d1a,TEXT=0xffddeaf5;
     private static final String[] TABS={"Powers","Inspirations","Map","Items","Controller"};
 
     private final Activity activity;
@@ -265,25 +265,23 @@ final class CpCompanion implements DisplayManager.DisplayListener {
         }
         private int dp(int value){return Math.round(value*getContext().getResources().getDisplayMetrics().density);}
         private TextView label(String value,int size,boolean heading){
-            TextView t=new TextView(getContext());t.setText(value);t.setTextSize(size);t.setTextColor(heading?YELLOW:TEXT);
-            t.setTypeface(Typeface.create("casual",heading?Typeface.BOLD:Typeface.NORMAL));t.setPadding(dp(2),dp(4),dp(2),dp(4));return t;
+            TextView t=new TextView(getContext());t.setText(value);t.setTextSize(size);t.setTextColor(heading?ClientActivity.COH_HEADING:TEXT);
+            t.setTypeface(ClientActivity.cohFace(heading));if(heading){t.setAllCaps(true);t.setLetterSpacing(0.06f);}t.setPadding(dp(2),dp(4),dp(2),dp(4));return t;
         }
-        private GradientDrawable paper(int fill){
-            GradientDrawable shape=new GradientDrawable();shape.setColor(fill);shape.setCornerRadius(dp(14));shape.setStroke(dp(2),INK);return shape;
-        }
+        private android.graphics.drawable.Drawable pill(boolean lit,int radius){return ClientActivity.cohPill(lit,dp(radius),dp(2));}
         private Button bubble(String text,final Runnable click){
-            Button b=new Button(getContext());b.setText(text);b.setAllCaps(false);b.setTextSize(13);b.setTextColor(INK);
-            b.setTypeface(Typeface.create("casual",Typeface.BOLD));b.setBackground(paper(PAPER));b.setStateListAnimator(null);
+            Button b=new Button(getContext());b.setText(text);b.setAllCaps(false);b.setTextSize(14);b.setTextColor(ClientActivity.COH_TEXT);
+            b.setTypeface(ClientActivity.cohFace(true));b.setBackground(pill(false,22));b.setStateListAnimator(null);
             b.setPadding(dp(8),dp(8),dp(8),dp(8));b.setMinHeight(dp(44));b.setMinimumHeight(dp(44));b.setOnClickListener(v->click.run());return b;
         }
         /** A picture over a name, as a tappable tile. */
         private View tile(String name,String key,final Runnable click){
             LinearLayout box=new LinearLayout(getContext());box.setOrientation(LinearLayout.VERTICAL);box.setGravity(Gravity.CENTER_HORIZONTAL);
-            box.setBackground(paper(PAPER));box.setPadding(dp(4),dp(6),dp(4),dp(6));
+            box.setBackground(pill(false,12));box.setPadding(dp(4),dp(6),dp(4),dp(6));
             ImageView image=new ImageView(getContext());Bitmap have=picture(key,image);if(have!=null)image.setImageBitmap(have);
             box.addView(image,new LinearLayout.LayoutParams(dp(44),dp(44)));
-            TextView text=new TextView(getContext());text.setText(name);text.setTextSize(11);text.setTextColor(INK);text.setGravity(Gravity.CENTER);
-            text.setTypeface(Typeface.create("casual",Typeface.BOLD));text.setMaxLines(2);box.addView(text,new LinearLayout.LayoutParams(-1,-2));
+            TextView text=new TextView(getContext());text.setText(name);text.setTextSize(12);text.setTextColor(ClientActivity.COH_TEXT);text.setGravity(Gravity.CENTER);
+            text.setTypeface(ClientActivity.cohFace(true));text.setMaxLines(2);box.addView(text,new LinearLayout.LayoutParams(-1,-2));
             box.setOnClickListener(v->click.run());return box;
         }
         private void tiles(List<View> views,int perRow){
@@ -310,7 +308,7 @@ final class CpCompanion implements DisplayManager.DisplayListener {
             String signature=signature(hud);
             if(!force&&signature.equals(shownSignature))return;
             shownSignature=signature;
-            for(int i=0;i<tabs.length;i++)tabs[i].setBackground(paper(i==tab?YELLOW:PAPER));
+            for(int i=0;i<tabs.length;i++)tabs[i].setBackground(pill(i==tab,22));
             content.removeAllViews();
             ((View)content.getParent()).setVisibility(tab==2?View.GONE:View.VISIBLE);map.setVisibility(tab==2?View.VISIBLE:View.GONE);
             boolean fed=hud.gameKnown||state!=CpCompanionState.EMPTY;
@@ -392,7 +390,7 @@ final class CpCompanion implements DisplayManager.DisplayListener {
             int w=getWidth(),h=getHeight();
             if(w<=0||h<=0)return;
             CpCompanionState s=state;
-            paint.setStyle(Paint.Style.FILL);paint.setTypeface(Typeface.create("casual",Typeface.BOLD));paint.setTextSize(13*density);
+            paint.setStyle(Paint.Style.FILL);paint.setTypeface(ClientActivity.cohFace(true));paint.setTextSize(13*density);
             if(!s.hasBounds||!s.inGame){
                 paint.setColor(TEXT);
                 canvas.drawText(s.inGame?"No map for this place yet.":"The map appears when a hero is in a zone.",12*density,28*density,paint);
@@ -404,7 +402,7 @@ final class CpCompanion implements DisplayManager.DisplayListener {
             where.set(left,top,left+drawW,top+drawH);
             if(mapBitmap!=null){paint.setColor(Color.WHITE);canvas.drawBitmap(mapBitmap,null,where,paint);}
             else{
-                paint.setColor(0xff1b3447);canvas.drawRect(where,paint);
+                paint.setColor(0xff0b2a55);canvas.drawRect(where,paint);
                 paint.setColor(TEXT);canvas.drawText("No map picture for this place (a mission or a base has none).",left+8*density,top+22*density,paint);
             }
             paint.setTextSize(10*density);

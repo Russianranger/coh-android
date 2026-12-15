@@ -4261,11 +4261,32 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         self.maps[self.active_map_id]['last_occupied'] = time.monotonic()
         switches.append(row)
         record.update(switch_policy=HERO_SWITCH_POLICY, chosen_character_id=target_id, choice='switched_in_the_character_list')
+        # 14.0.10 (Thor, 2026-12-15): Android ended the app as "low memory" eight seconds after a hero made in
+        # the session entered Nova Praetoria, with Atlas Park's server (the hero left behind) still loaded
+        # beside it. A zone the new hero is not in gives its memory back now; it starts again when asked.
+        row['zones_stopped'] = self.stop_zones_left_behind('hero_switched_to_' + str(self.active_map_id))
         self.ctx.event('hero_switched', format=1, session_id=self.owner.args.session_id,
                        character_id=target_id, name=character.CHARACTER, account=character.ACCOUNT,
                        map_id=self.active_map_id, from_character_id=left_id, from_rows_verified=saved is not None,
                        switches=len(switches))
         return True
+
+    def stop_zones_left_behind(self, reason):
+        """Stop every loaded zone server but the occupied one and those still starting; the stopped map IDs.
+
+        Never the spare (it is not in self.maps) and never a failure of the session: a zone that will
+        not stop is left as it is.
+        """
+        stopped = []
+        if getattr(self, 'stock', None) is None:
+            return stopped
+        for other in sorted(set(self.maps) - {self.active_map_id} - set(getattr(self, 'stock_starts', ()) or ())):
+            try:
+                self._evict_map(other, reason)
+                stopped.append(other)
+            except (base.DiagnosticError, OSError, KeyError, AttributeError):
+                continue
+        return stopped
 
     def _poll_reentry(self, logs, now_ms):
         """A resume line of the session's hero on the zone it is already in, later than the last arrival there.

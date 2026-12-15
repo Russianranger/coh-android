@@ -399,7 +399,62 @@ def memory_detail(proc_root=Path('/proc')):
             result['io_pressure'] = handle.read(512).strip().replace('\n', ' | ')[:240]
     except OSError:
         result['io_pressure'] = None
+    # 14.0.10 (Thor, 2026-12-14 and -15: two more "low memory" closes with 5 GB available): who holds
+    # the memory, and how hard the kernel is reclaiming. Both read-only; absent when hidden.
+    result['reclaim'] = reclaim_counters(proc_root)
+    result['largest'] = largest_processes(proc_root)
     return result
+
+
+RECLAIM_FIELDS = ('workingset_refault_file', 'workingset_refault_anon', 'pgscan_direct', 'pgscan_kswapd',
+                  'pgsteal_direct', 'allocstall_normal', 'allocstall_movable', 'pgmajfault', 'oom_kill')
+
+
+def reclaim_counters(proc_root=Path('/proc')):
+    """The kernel's running reclaim counts from /proc/vmstat (pages or events since boot); None when hidden."""
+    try:
+        with open(Path(proc_root) / 'vmstat') as handle:
+            text = handle.read(32768)
+    except OSError:
+        return None
+    result = {}
+    for line in text.splitlines():
+        name, _, value = line.partition(' ')
+        if name in RECLAIM_FIELDS:
+            try:
+                result[name] = int(value)
+            except ValueError:
+                continue
+    return result or None
+
+
+def largest_processes(proc_root=Path('/proc'), limit=6):
+    """The processes this app can see with the most resident memory: [[name, pid, resident MiB], ...].
+
+    Android shows an app only its own processes, so this is the client, the zone servers, the
+    database and their helpers. One short read per process; at most 512 are looked at.
+    """
+    rows = []
+    try:
+        names = [name for name in os.listdir(proc_root) if name.isdigit()][:512]
+    except OSError:
+        return None
+    for name in names:
+        try:
+            with open(Path(proc_root) / name / 'statm') as handle:
+                resident = int(handle.read(128).split()[1])
+            if resident < 12800:        # under 50 MiB (4 KiB pages)
+                continue
+            with open(Path(proc_root) / name / 'cmdline', 'rb') as handle:
+                words = [word for word in handle.read(512).split(b'\0') if word]
+            texts = [word.decode('ascii', 'replace').replace('\\', '/').rsplit('/', 1)[-1] for word in words[:12]]
+            programs = [text for text in texts if text.lower().endswith('.exe')]
+            label = programs[0] if programs else (texts[0] if texts else '?')
+            rows.append([label[:32], int(name), resident * 4 // 1024])
+        except (OSError, ValueError, IndexError):
+            continue
+    rows.sort(key=lambda row: -row[2])
+    return rows[:limit]
 
 
 def cpu_max_khz(root=Path('/sys/devices/system/cpu')):

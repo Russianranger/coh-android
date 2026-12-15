@@ -1,8 +1,8 @@
 diff --git a/Common/account/AccountData.c b/Common/account/AccountData.c
-index 8e70e7f..ab02802 100644
+index 8e70e7f..c64e6a3 100644
 --- a/Common/account/AccountData.c
 +++ b/Common/account/AccountData.c
-@@ -27,6 +27,74 @@
+@@ -27,6 +27,201 @@
  #include "auth/authUserData.h"
  #endif
  
@@ -54,6 +54,133 @@ index 8e70e7f..ab02802 100644
 +    return armport_switch("ARMPORT_POWER_VENDOR", &state);
 +}
 +int armport_vendor_granting = 0;
++// ArmPort 14.0.10 (owner on the Thor, 2026-12-15: a new hero "still had a lot of costume powers"):
++// the full names of the powers the VIP Vendor holds, the same list as the vendor's own table
++// (MapServer/src/storyarc/pnpc.c; armport/tests check that the two are one list). 1 when the
++// vendor is on and the name is one of them. The game client grants auto-issue powers to its own
++// copy of the hero too (uiNet.c), and badge reward tables give powers without asking a product,
++// so both sides ask this, and the client is told the vendor is on.
++static const char *const armport_vendor_power_names[] = {
++    "Temporary_Powers.Temporary_Powers.Alt_Witchdoctor_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Harlequin_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Strongman_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Guard_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Coralax_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Council_Penumbra_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Council_Galaxy_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Security_Guard_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Crey_Agent_Costume_Power",
++    "Temporary_Powers.Temporary_Powers.Alt_Crey_Powersuit_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Paragon_Protector_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Freakshow_Stunner_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Freakshow_Boss_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Goldbricker_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Hellion_Thug_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Knives_of_Artemis_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Legacy_Chain_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Malta_Operative_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Malta_Gunslinger_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Nemesis_Soldier_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Outcast_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_PPD_Cop_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_PPD_Swat_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_PPD_Hardsuit_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Lost_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Scrapyarder_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Skulls_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Skyraiders_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Pirate_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Troll_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Tsoo_Inkman_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Vahzilok_Eidolon_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Warrior_Thug_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Rikti_Mentalist",
++    "Temporary_Powers.Temporary_Powers.Alt_Victoria_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Olympian_Guard_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_IDF_Ranger_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Praetorian_Clockwork_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Rula_Shin_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Talons_of_Vengeance_Costume",
++    "Inherent.Inherent.prestige_DVD_Glidep",
++    "Inherent.Inherent.prestige_Jump_Pack_Temp",
++    "Inherent.Inherent.prestige_Pocket_D_VIP_Pass",
++    "Inherent.Inherent.prestige_Mission_Teleport",
++    "Inherent.Inherent.Team_Transporter",
++    "Inherent.Inherent.Target:LKT-1700_Rocket_Pack",
++    "Temporary_Powers.Temporary_Powers.LKT-1700_Rocket_Pack",
++    "Inherent.Inherent.Prestige_Ninja_Run",
++    "Inherent.Inherent.Prestige_Beast_Run",
++    "Inherent.Inherent.Prestige_Steam_Jump",
++    "Inherent.Inherent.Alt_Hover_Board",
++    "Inherent.Inherent.Alt_Magic_Carpet",
++    "Inherent.Inherent.Alt_Void_Skiff",
++    "Inherent.Inherent.Alt_Coyote_Travel_Power",
++    "Inherent.Inherent.Alt_Cheetah_Travel_Power",
++    "Inherent.Inherent.Alt_Panther_Travel_Power",
++    "Inherent.Inherent.prestige_Base_Teleport",
++    "Inherent.Inherent.prestige_BestBuy_Sprintp",
++    "Inherent.Inherent.prestige_EB_Sprintp",
++    "Inherent.Inherent.prestige_Gamestop_Sprintp",
++    "Inherent.Inherent.prestige_Team_Recall",
++    "Inherent.Inherent.prestige_generic_Sprintp",
++    "Inherent.Inherent.prestige_Wolf_Pet",
++    "Inherent.Inherent.prestige_BlackWolf_Pet",
++    "Inherent.Inherent.prestige_True_Wolf_Pet",
++    "Inherent.Inherent.prestige_Leprechaun_Pet",
++    "Inherent.Inherent.prestige_Cat_Pet",
++    "Inherent.Inherent.prestige_Lion_Pet",
++    "Inherent.Inherent.prestige_Lioness_Pet",
++    "Inherent.Inherent.prestige_Spider_Pet",
++    "Inherent.Inherent.prestige_Direwolf_Pet",
++    "Inherent.Inherent.prestige_NightstalkerJackal_Pet",
++    "Inherent.Inherent.prestige_NightstalkerPanther_Pet",
++    "Inherent.Inherent.prestige_Coyote_Pet",
++    "Inherent.Inherent.Spider_Pet_Web_Grenade",
++    "Inherent.Inherent.prestige_Frost_Knight",
++    "Inherent.Inherent.Mini_SnowBeast",
++    "Inherent.Inherent.Prestige_DarkFairy_Pet",
++    "Inherent.Inherent.prestige_BlueWisp_Pet",
++    "Inherent.Inherent.prestige_Clockwork_Pet",
++    "Inherent.Inherent.prestige_Demon_Pet",
++    "Inherent.Inherent.prestige_Fairy_Pet",
++    "Inherent.Inherent.prestige_MekMan_Pet",
++    "Inherent.Inherent.prestige_PowerDrone_Pet",
++    "Inherent.Inherent.prestige_PowerOscillator_Pet",
++    "Inherent.Inherent.prestige_RedWisp_Pet",
++    "Inherent.Inherent.prestige_Redcap_Pet",
++    "Inherent.Inherent.prestige_Rikti_Pet",
++    "Inherent.Inherent.prestige_ShieldDrone_Pet",
++    "Inherent.Inherent.prestige_ShieldOscillator_Pet",
++    "Inherent.Inherent.prestige_InspirationGrant",
++    "Inherent.Inherent.prestige_Permanent_Blackwand",
++    "Inherent.Inherent.prestige_Permanent_Blackwand_54",
++    "Inherent.Inherent.prestige_Permanent_Nemesis_Staff",
++    "Inherent.Inherent.prestige_Permanent_Nemesis_Staff_54",
++    "Inherent.Inherent.prestige_Permanent_Sands_of_Mu",
++    "Inherent.Inherent.prestige_Permanent_Undead_Slaying_Axe",
++    "Inherent.Inherent.prestige_SelfRez",
++    "Inherent.Inherent.prestige_reveal",
++    "Inherent.Inherent.Knights_Bastion",
++    "Inherent.Inherent.Renewal_of_Light",
++    "Inherent.Inherent.SnowBall",
++    "Inherent.Inherent.Vanguard_MVAS",
++    "Inherent.Inherent.LKT_Remover",
++    "Inherent.Inherent.prestige_Permanent_SelfDestruction",
++    "Inherent.Inherent.Mystic_Fortune",
++    "Inherent.Inherent.Secondary_Mutation",
++    "Inherent.Inherent.Alt_Frisbee_Granter",
++    "Inherent.Inherent.Shadowy_Presence",
++};
++int armport_vendor_power(const char *full_name)
++{
++    int i;
++    if (!full_name || !armport_power_vendor())
++        return 0;
++    for (i = 0; i < (int)(sizeof(armport_vendor_power_names) / sizeof(armport_vendor_power_names[0])); i++)
++        if (stricmp(full_name, armport_vendor_power_names[i]) == 0)
++            return 1;
++    return 0;
++}
 +static int armport_vendor_sku(const char *code)    // eight characters, no terminator
 +{
 +    static const char codes[] =
@@ -77,7 +204,7 @@ index 8e70e7f..ab02802 100644
  // If you modify these functions, Please remember to modify:
  //            passAccountServerInventoryDB in QueueServer_Passthrough.c
  //            accountInventoryRelayToClient in accountservercomm.c
-@@ -269,6 +337,9 @@ int accountLoyaltyRewardHasThisNode(U8 *loyalty, LoyaltyRewardNode *node)
+@@ -269,6 +464,9 @@ int accountLoyaltyRewardHasThisNode(U8 *loyalty, LoyaltyRewardNode *node)
      int bit;
      int index;
  
@@ -87,7 +214,7 @@ index 8e70e7f..ab02802 100644
      if (!loyalty || !node || node->index >= LOYALTY_BITS)
          return false;
  
-@@ -281,6 +352,9 @@ bool accountLoyaltyRewardHasNode(U8 *loyalty, const char *nodeName)
+@@ -281,6 +479,9 @@ bool accountLoyaltyRewardHasNode(U8 *loyalty, const char *nodeName)
  {
      LoyaltyRewardNode *node;
  
@@ -97,7 +224,7 @@ index 8e70e7f..ab02802 100644
      if (!loyalty || !nodeName)
          return false;
  
-@@ -296,6 +370,9 @@ int accountLoyaltyRewardMasteredThisTier(U8 *loyalty, LoyaltyRewardTier *tier)
+@@ -296,6 +497,9 @@ int accountLoyaltyRewardMasteredThisTier(U8 *loyalty, LoyaltyRewardTier *tier)
  {
      int i, count = 0;
  
@@ -107,7 +234,7 @@ index 8e70e7f..ab02802 100644
      if (!loyalty || !tier)
          return false;
  
-@@ -323,6 +400,9 @@ int accountLoyaltyRewardMasteredTier(U8 *loyalty, const char *tierName)
+@@ -323,6 +527,9 @@ int accountLoyaltyRewardMasteredTier(U8 *loyalty, const char *tierName)
  {
      LoyaltyRewardTier *tier;
  
@@ -117,7 +244,7 @@ index 8e70e7f..ab02802 100644
      if (!loyalty || !tierName)
          return false;
  
-@@ -339,6 +419,9 @@ int accountLoyaltyRewardUnlockedThisTier(U8 *loyalty, LoyaltyRewardTier *tier)
+@@ -339,6 +546,9 @@ int accountLoyaltyRewardUnlockedThisTier(U8 *loyalty, LoyaltyRewardTier *tier)
  {
      LoyaltyRewardTier *previousTier;
  
@@ -127,7 +254,7 @@ index 8e70e7f..ab02802 100644
      if (!loyalty || !tier)
          return false;
  
-@@ -356,6 +439,9 @@ int accountLoyaltyRewardUnlockedTier(U8 *loyalty, const char *tierName)
+@@ -356,6 +566,9 @@ int accountLoyaltyRewardUnlockedTier(U8 *loyalty, const char *tierName)
  {
      LoyaltyRewardTier *tier;
  
@@ -137,7 +264,7 @@ index 8e70e7f..ab02802 100644
      if (!loyalty || !tierName)
          return false;
  
-@@ -369,6 +455,9 @@ int accountLoyaltyRewardUnlockedTier(U8 *loyalty, const char *tierName)
+@@ -369,6 +582,9 @@ int accountLoyaltyRewardUnlockedTier(U8 *loyalty, const char *tierName)
  
  int accountLoyaltyRewardHasThisLevel(int pointEarned, LoyaltyRewardLevel *level)
  {
@@ -147,7 +274,7 @@ index 8e70e7f..ab02802 100644
      if (pointEarned <= 0 || !level)
          return false;
  
-@@ -382,6 +471,9 @@ int accountLoyaltyRewardHasLevel(int pointEarned, const char *levelName)
+@@ -382,6 +598,9 @@ int accountLoyaltyRewardHasLevel(int pointEarned, const char *levelName)
  {
      LoyaltyRewardLevel *level;
  
@@ -157,7 +284,7 @@ index 8e70e7f..ab02802 100644
      if (pointEarned <= 0 || !levelName)
          return false;
  
-@@ -439,6 +531,8 @@ int accountLoyaltyRewardGetNodesBought(U8 *loyalty)
+@@ -439,6 +658,8 @@ int accountLoyaltyRewardGetNodesBought(U8 *loyalty)
  
  int AccountIsVIP(AccountInventorySet* invSet, U32 accountStatusFlags)
  {
@@ -166,7 +293,7 @@ index 8e70e7f..ab02802 100644
      return accountStatusFlags & ( ACCOUNT_STATUS_FLAG_IS_VIP | ACCOUNT_STATUS_FLAG_DEBUG_VIP );
  }
  
-@@ -560,8 +654,48 @@ S64 accountLoyaltyRewardGetInfluenceCap(int pointEarned, AccountInventorySet* in
+@@ -560,8 +781,48 @@ S64 accountLoyaltyRewardGetInfluenceCap(int pointEarned, AccountInventorySet* in
  /////////////////////////////////////////////////////////
  // Account Store 
  
@@ -216,33 +343,42 @@ index 8e70e7f..ab02802 100644
  }
  
 diff --git a/Common/entity/character_base.c b/Common/entity/character_base.c
-index ac2f4f4..01feaa5 100644
+index ac2f4f4..48e1f86 100644
 --- a/Common/entity/character_base.c
 +++ b/Common/entity/character_base.c
 @@ -1954,6 +1954,13 @@ void character_GrantAutoIssueBuildSpecificPowerSets(Character *p)
   * character_GrantAutoIssuePowers
   *
   */
-+#if SERVER
 +// ArmPort: with the VIP Vendor on, the powers it holds are given only by the vendor. Their store
-+// products are already refused (AccountData.c), but 14 of them are also allowed by an old account
-+// flag ("MagicPack auth>" and the like) that the local account has, and came back at every
-+// automatic grant (owner, Thor, 14.0.7). Defined in MapServer/src/storyarc/pnpc.c.
-+extern int armportVendorKeepsPower(const BasePower *ppowBase);
-+#endif
++// products are refused (AccountData.c), but some are also allowed by an old account flag
++// ("MagicPack auth>") or come from a badge's reward table, and the game client grants auto-issue
++// powers to its own copy of the hero as well (14.0.7 to 14.0.9 on the Thor: powers that came
++// back, and powers the client showed that the server never gave). Both sides ask the same list.
++extern int armport_vendor_power(const char *full_name);
++extern int armport_vendor_granting;
  void character_GrantAutoIssuePowers(Character *p)
  {
      int i;
-@@ -1977,6 +1984,9 @@ void character_GrantAutoIssuePowers(Character *p)
+@@ -1977,6 +1984,7 @@ void character_GrantAutoIssuePowers(Character *p)
  
                  if(ppowBase->bAutoIssue
                      && character_OwnsPower(p, ppowBase)==NULL
-+#if SERVER
-+                    && !armportVendorKeepsPower(ppowBase)
-+#endif
++                    && !armport_vendor_power(ppowBase->pchFullName)
                      && character_IsAllowedToHavePower(p, ppowBase))
                  {
                      ppow = character_BuyPower(p, pset, ppowBase, 0);
+@@ -2193,6 +2201,10 @@ Power *character_AddRewardPower(Character *p, const BasePower *ppowBase)
+         return NULL;
+     }
+ 
++    // ArmPort 14.0.10: a power the VIP Vendor holds is given by the vendor only, not by a reward table.
++    if (armport_vendor_power(ppowBase->pchFullName) && !armport_vendor_granting)
++        return NULL;
++
+     pset = character_BuyPowerSet(p, ppowBase->psetParent);
+     ppow = character_BuyPowerEx(p, pset, ppowBase, &bAdded, 0, 0, NULL); // checks for duplicates, etc.
+ 
 diff --git a/MapServer/src/cmdparse/cmdserver.c b/MapServer/src/cmdparse/cmdserver.c
 index 1c02b25..443babc 100644
 --- a/MapServer/src/cmdparse/cmdserver.c
@@ -302,7 +438,7 @@ index 99e3d4e..2abed36 100644
  }
  
 diff --git a/MapServer/src/storyarc/pnpc.c b/MapServer/src/storyarc/pnpc.c
-index bc79d86..f087889 100644
+index bc79d86..4ee0bd0 100644
 --- a/MapServer/src/storyarc/pnpc.c
 +++ b/MapServer/src/storyarc/pnpc.c
 @@ -12,6 +12,7 @@
@@ -325,7 +461,7 @@ index bc79d86..f087889 100644
  
          // hook up to contact
          if (def->contact)
-@@ -315,11 +321,419 @@ void PNPCReload()
+@@ -315,11 +321,406 @@ void PNPCReload()
      PNPCLoad();
  }
  
@@ -399,6 +535,7 @@ index bc79d86..f087889 100644
 +    { 1, "Inherent.Inherent.prestige_Mission_Teleport" },
 +    { 1, "Inherent.Inherent.Team_Transporter" },
 +    { 1, "Inherent.Inherent.Target:LKT-1700_Rocket_Pack" },
++    { 1, "Temporary_Powers.Temporary_Powers.LKT-1700_Rocket_Pack" },   // 14.0.10: the JetPack badge's reward (Thor, 2026-12-15)
 +    { 1, "Inherent.Inherent.Prestige_Ninja_Run" },
 +    { 1, "Inherent.Inherent.Prestige_Beast_Run" },
 +    { 1, "Inherent.Inherent.Prestige_Steam_Jump" },
@@ -491,20 +628,6 @@ index bc79d86..f087889 100644
 +{
 +    return powerdict_GetBasePowerByFullNameEx(&g_PowerDictionary, armport_vendor_powers[index].name, false);
 +}
-+// 1 when the vendor is on and this power is one of its own: the automatic grant leaves it alone
-+// (character_GrantAutoIssuePowers). The vendor gives with character_AddRewardPower, which does
-+// not come through here.
-+int armportVendorKeepsPower(const BasePower *ppowBase)
-+{
-+    int i;
-+    if (!ppowBase || !armport_power_vendor())
-+        return 0;
-+    for (i = 0; i < ARMPORT_VENDOR_COUNT; i++)
-+        if (armportVendorBase(i) == ppowBase)
-+            return 1;
-+    return 0;
-+}
-+
 +static int armportVendorHas(Entity *e, int index)
 +{
 +    const BasePower *base = armportVendorBase(index);

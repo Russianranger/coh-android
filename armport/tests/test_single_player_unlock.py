@@ -50,7 +50,9 @@ class SinglePlayerUnlock(unittest.TestCase):
             'if (level && armport_unlock_all())', 'if (levelName && armport_unlock_all())',
             'if (armport_unlock_all())', 'if (skuIdEquals(sku_id, skuIdFromString("ctatprim")))',
             'if (armport_creation_sets())', 'if (armport_power_vendor() && armport_vendor_sku(sku_id.c))',
-            'if (strnicmp(code, codes + n, 8) == 0)']))
+            'if (strnicmp(code, codes + n, 8) == 0)',
+            # 14.0.10: the vendor's power names, asked by both sides (armport_vendor_power).
+            'if (!full_name || !armport_power_vendor())', 'if (stricmp(full_name, armport_vendor_power_names[i]) == 0)']))
 
     def test_the_creation_switch_owns_the_power_set_and_archetype_products_and_no_others(self):
         """14.0.4 (owner, 2026-12-08: "Powersets at character creation should always be unlocked").
@@ -111,8 +113,17 @@ class SinglePlayerUnlock(unittest.TestCase):
                           'MapServer/src/storyarc/contactInteraction.c', 'MapServer/src/storyarc/pnpc.c'])
         # 14.0.8 (owner on the Thor, 14.0.7: 14 of the vendor's powers came back): the automatic grant
         # skips the vendor's own powers on the server; the hero may set its level with /levelup_xp.
-        self.assertIn('                    && !armportVendorKeepsPower(ppowBase)', added)
-        self.assertIn('int armportVendorKeepsPower(const BasePower *ppowBase)', added)
+        # 14.0.10 (Thor, 2026-12-15: a new hero showed the vendor's costume powers and pets): the client
+        # grants auto-issue powers to its own copy of the hero (Game/src/UI/uiNet.c), so the rule is in
+        # shared code and asked on both sides; a badge's reward table is refused the same powers.
+        self.assertNotIn('armportVendorKeepsPower', added)
+        self.assertIn('                    && !armport_vendor_power(ppowBase->pchFullName)', added)
+        self.assertIn('    if (armport_vendor_power(ppowBase->pchFullName) && !armport_vendor_granting)\n        return NULL;', added)
+        shared = added[added.index('static const char *const armport_vendor_power_names[] = {'):added.index('int armport_vendor_power(const char *full_name)')]
+        table = added[added.index('static const ArmportVendorPower armport_vendor_powers[] = {'):added.index('#define ARMPORT_VENDOR_COUNT')]
+        self.assertEqual(re.findall(r'^    "([^"]+)",$', shared, re.M), [name for _list, name in re.findall(r'\{ (\d), "([^"]+)" \}', table)])
+        self.assertIn("environment['ARMPORT_POWER_VENDOR'] = '1'\n        unlock['power_vendor'] = True",
+                      (ROOT / 'armport/app/armport_interactive.py').read_text())
         self.assertIn('const char *armport_level = getenv("ARMPORT_LEVEL_COMMAND");', added)
         self.assertIn('if (strcmp(armport_cmd->name, "levelup_xp") == 0)\n                    armport_cmd->access_level = 0;', added)
         self.assertIn("environment['ARMPORT_LEVEL_COMMAND'] = '1'; unlock['applied'].append('ARMPORT_LEVEL_COMMAND')",
@@ -145,9 +156,9 @@ class SinglePlayerUnlock(unittest.TestCase):
         self.assertIn('#define ARMPORT_VENDOR_PAGE 8', added)
         table = added[added.index('static const ArmportVendorPower armport_vendor_powers[] = {'):added.index('#define ARMPORT_VENDOR_COUNT')]
         listed = re.findall(r'\{ (\d), "([A-Za-z_0-9.:-]+)" \}', table)
-        self.assertEqual(len(listed), 108)
-        self.assertEqual(len({name.lower() for _list, name in listed}), 108)
-        self.assertEqual([sum(1 for l, _n in listed if l == str(k)) for k in range(5)], [40, 21, 28, 9, 10])
+        self.assertEqual(len(listed), 109)     # 14.0.10: and the JetPack badge's rocket pack
+        self.assertEqual(len({name.lower() for _list, name in listed}), 109)
+        self.assertEqual([sum(1 for l, _n in listed if l == str(k)) for k in range(5)], [40, 22, 28, 9, 10])
         codes_block = added[added.index('static int armport_vendor_sku(const char *code)'):added.index('for (n = 0; n + 8 < (int)sizeof(codes); n += 8)', added.index('static int armport_vendor_sku'))]
         codes = re.findall(r'"([a-z0-9]{8})"', codes_block)
         self.assertEqual((len(codes), len(set(codes))), (77, 77))

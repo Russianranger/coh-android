@@ -575,7 +575,7 @@ public final class ClientActivity extends Activity {
     private void category(LinearLayout parent,String name,String note){parent.addView(text(name,15,true));parent.addView(text(note,12,false));}
     private void selectTab(int index){
         if(menuPages==null)return;if(index<0||index>=menuPages.length)index=0;
-        for(int i=0;i<menuPages.length;i++){menuPages[i].setVisibility(i==index?View.VISIBLE:View.GONE);menuTabs[i].setAlpha(i==index?1f:0.6f);menuTabs[i].setBackground(comicBubble(i==index?COMIC_YELLOW:COMIC_PAPER,false));}
+        for(int i=0;i<menuPages.length;i++){menuPages[i].setVisibility(i==index?View.VISIBLE:View.GONE);menuTabs[i].setAlpha(i==index?1f:0.8f);menuTabs[i].setBackground(cohPill(i==index,dp(22),dp(2)));}
         if(menuTab!=index&&menuScroll!=null)menuScroll.scrollTo(0,0);menuTab=index;
         controlsPreferences.edit().putInt(CONTROLS_PREFIX+"tab",index).apply();
     }
@@ -607,35 +607,27 @@ public final class ClientActivity extends Activity {
         for(CheckBox box:recommendedUnticked())if(box!=null&&box.isChecked()&&!optionalOption(box))box.setChecked(false);
         recommendedChanged();
     }
-    // 14.0.8 (owner, 2026-12-13: "more comic book like … speech bubbles", "the font should be more comic book themed"):
-    // buttons are speech bubbles (paper fill, ink outline, a tail), headings are yellow caption text, and
-    // the text is in Android's own hand-lettered family ("casual"; no font file is added to the APK).
-    static final int COMIC_PAPER=0xfffffbe8,COMIC_YELLOW=0xffffd83a,COMIC_INK=0xff111111;
-    private Typeface comicFace(boolean bold){return Typeface.create("casual",bold?Typeface.BOLD:Typeface.NORMAL);}
-    /** A speech bubble: rounded paper with an ink outline; with a tail at the lower left for a button. */
-    private android.graphics.drawable.Drawable comicBubble(final int fill,final boolean tail){
-        final float stroke=dp(2),radius=dp(14),tailHeight=tail?dp(6):0;
-        android.graphics.drawable.Drawable bubble=new android.graphics.drawable.Drawable(){
-            private final android.graphics.Paint paint=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-            private final android.graphics.Path path=new android.graphics.Path();
-            @Override public void draw(android.graphics.Canvas canvas){
-                android.graphics.Rect b=getBounds();float half=stroke/2,bottom=b.bottom-half-tailHeight;
-                path.rewind();path.addRoundRect(b.left+half,b.top+half,b.right-half,bottom,radius,radius,android.graphics.Path.Direction.CW);
-                if(tail){android.graphics.Path t=new android.graphics.Path();float x=b.left+radius+dp(6);
-                    t.moveTo(x,bottom-stroke);t.lineTo(x-dp(5),b.bottom-half);t.lineTo(x+dp(11),bottom-stroke);t.close();path.op(t,android.graphics.Path.Op.UNION);}
-                paint.setStyle(android.graphics.Paint.Style.FILL);paint.setColor(fill);canvas.drawPath(path,paint);
-                paint.setStyle(android.graphics.Paint.Style.STROKE);paint.setStrokeWidth(stroke);paint.setStrokeJoin(android.graphics.Paint.Join.ROUND);paint.setColor(COMIC_INK);canvas.drawPath(path,paint);
-            }
-            @Override public void setAlpha(int alpha){paint.setAlpha(alpha);}
-            @Override public void setColorFilter(android.graphics.ColorFilter filter){paint.setColorFilter(filter);}
-            @Override public int getOpacity(){return android.graphics.PixelFormat.TRANSLUCENT;}
-        };
-        return new RippleDrawable(ColorStateList.valueOf(0x55000000),bubble,null);
+    // 14.0.10 (owner, 2026-12-15: "redo the app menu and second screen companion UI color and scheme to be more in
+    // line with city of heroes UI and font type"): the game's own window look. Buttons are dark blue pills with
+    // a bright blue rim and white lettering, the chosen tab is lit blue, headings are pale blue, and the text is
+    // a condensed bold sans-serif like the game's interface lettering (Android's own; no font file is added).
+    // 14.0.8's speech bubbles and hand-lettering are gone.
+    static final int COH_RIM=0xff5aa9ff,COH_TOP=0xff123a6e,COH_BOTTOM=0xff071a33,COH_LIT_TOP=0xff4a9bf5,COH_LIT_BOTTOM=0xff1b56b0,
+            COH_TEXT=0xffffffff,COH_HEADING=0xff8fd0ff,COH_BODY=0xffddeaf5,COH_OFF=0xff6f8298;
+    static Typeface cohFace(boolean bold){return Typeface.create("sans-serif-condensed",bold?Typeface.BOLD:Typeface.NORMAL);}
+    /** A pill of the game's windows: a top-to-bottom blue fill inside a bright rim; lit for the chosen tab. */
+    static android.graphics.drawable.Drawable cohPill(boolean lit,float radius,int rim){
+        android.graphics.drawable.GradientDrawable pill=new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,lit?new int[]{COH_LIT_TOP,COH_LIT_BOTTOM}:new int[]{COH_TOP,COH_BOTTOM});
+        pill.setCornerRadius(radius);pill.setStroke(rim,COH_RIM);
+        return new RippleDrawable(ColorStateList.valueOf(0x55ffffff),pill,null);
     }
-    private TextView text(String value,int size,boolean bold){TextView t=new TextView(this);t.setText(value);t.setTextSize(size);t.setTextColor(bold&&size>=15?COMIC_YELLOW:Color.rgb(221,234,245));t.setPadding(0,dp(3),0,dp(7));t.setTypeface(comicFace(bold));return t;}
-    private Button button(String label,Runnable click){Button b=new Button(this);b.setText(label);b.setAllCaps(false);b.setTextSize(13);b.setOnClickListener(v->click.run());
-        b.setBackground(comicBubble(COMIC_PAPER,true));b.setTextColor(new ColorStateList(new int[][]{{-android.R.attr.state_enabled},{}},new int[]{0xff8a8778,COMIC_INK}));b.setTypeface(comicFace(true));
-        b.setStateListAnimator(null);b.setPadding(dp(12),dp(8),dp(12),dp(14));b.setMinHeight(dp(46));b.setMinimumHeight(dp(46));
+    private TextView text(String value,int size,boolean bold){TextView t=new TextView(this);t.setText(value);t.setTextSize(size);t.setTextColor(bold&&size>=15?COH_HEADING:COH_BODY);t.setPadding(0,dp(3),0,dp(7));t.setTypeface(cohFace(bold));
+        if(bold&&size>=15){t.setAllCaps(true);t.setLetterSpacing(0.06f);}return t;}
+    private Button button(String label,Runnable click){Button b=new Button(this);b.setText(label);b.setAllCaps(false);b.setTextSize(14);b.setOnClickListener(v->click.run());
+        b.setBackground(cohPill(false,dp(22),dp(2)));b.setTextColor(new ColorStateList(new int[][]{{-android.R.attr.state_enabled},{}},new int[]{COH_OFF,COH_TEXT}));b.setTypeface(cohFace(true));
+        b.setShadowLayer(dp(1),0,dp(1),0xff000000);
+        b.setStateListAnimator(null);b.setPadding(dp(14),dp(9),dp(14),dp(9));b.setMinHeight(dp(44));b.setMinimumHeight(dp(44));
         LinearLayout.LayoutParams layout=new LinearLayout.LayoutParams(-1,-2);layout.setMargins(0,dp(3),0,dp(3));b.setLayoutParams(layout);return b;}
     private void addMovementRow(LinearLayout parent,String first,int firstKey,String second,int secondKey,int physical){
         LinearLayout row=new LinearLayout(this);

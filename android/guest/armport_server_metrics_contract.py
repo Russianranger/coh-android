@@ -61,7 +61,7 @@ SINGLE_PLAYER_SOURCES = ('MapServer/src/gameComm/NpcNames.c', 'MapServer/src/pla
 # consumable products unchanged). ARMPORT_PRIMALIST=1: the Primalist archetype's product is owned.
 # 14.0.4: the same patch also reads ARMPORT_CREATION_SETS=1: the products that open a power set, a power
 # pool or an archetype (34 codes named in the patch) are owned; nothing else is.
-UNLOCK_PATCH = 'c7b0307dbaec79c7e1ba9c8442ce9f9d05154ab72a09ca07aefdde7c9eda2e66'
+UNLOCK_PATCH = '79a8edcac576d607390ec7a0557a3b23a56e6e5c38145739fe6a7d4b7e5875c4'
 # 14.0.7: the same patch holds the VIP Vendor (ARMPORT_POWER_VENDOR=1): three more server sources.
 UNLOCK_SOURCES = ('Common/account/AccountData.c', 'MapServer/src/storyarc/pnpc.c', 'MapServer/src/storyarc/contactInteraction.c',
                   'MapServer/src/dbcomm/dbcomm.c', 'Common/entity/character_base.c', 'MapServer/src/cmdparse/cmdserver.c')
