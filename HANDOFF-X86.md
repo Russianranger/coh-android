@@ -623,6 +623,53 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 14.0.10 (125): vendor powers off the client's list, the zone left behind stopped, memory evidence, the game's look
+
+**Thor, 14.0.9 (owner, 2026-12-15; exports in `/home/claude/scratch/exp1409/a..e`).**
+- A hero made in a session WORKS: Iledrion (db 3, Atlas) played, Trallen (db 4) was made in the creator and entered
+  Nova Praetoria (map 36): `hero_made_in_session` 18:15:55.98, `hero_switched` 18:15:58.30 (`from_rows_verified`),
+  saved. The companion was on in both sessions; the client wrote `map_p_city_00_01` 1024x1024 on the first try. The
+  owner has not yet said how the panel behaves.
+- 8 s after the switch Android ended the app: exit record `LOW_MEMORY` (3), importance 100, pss 247 MB, no Java crash;
+  MemAvailable 5.7 -> 4.86 GB in the last 10 s, MemFree about 230-290 MB all session, swap 2.8 of 4.1 GB free, zone
+  servers [1, 36] loaded, `trim_memory level=15` (critical) recorded by the app shortly before. Same record as
+  2026-12-14 (14.0.8, SReclaimable +550 MB in 10 s) and as 0.13.85/0.13.89/0.13.90 (see those sections: the closes
+  cluster around a hero's login or a zone/tree preparation). **Cause still not shown.**
+- "Trallen still had a lot of costume powers": the server removed 1 catalogue power and gave none
+  (`ArmPort:VipVendor first login: 1 ... removed`; 22 Inherent rows saved, no Temporary_Powers), but the client wrote
+  picture files for 28 pets/costume/other vendor powers: `Game/src/UI/uiNet.c:1808` calls
+  `character_GrantAutoIssuePowers` on the client's own copy, and the client had `ARMPORT_UNLOCK_ALL` without
+  `ARMPORT_POWER_VENDOR`. Reward tables also gave `prestige_Jump_Pack_Temp` and
+  `Temporary_Powers.Temporary_Powers.LKT-1700_Rocket_Pack` (badges `JumpJetPack`, `KoreanJetPack` by auth bit).
+  The "14 came back" of 14.0.7 may have been partly this client-side list.
+
+**Changes.**
+- Patch 0136 == server patch 0002: `AccountData.c` `armport_vendor_power(full_name)` with the vendor's 109 names (a
+  test keeps it equal to `pnpc.c`'s table); `character_GrantAutoIssuePowers` asks it on client and server (the
+  `#if SERVER armportVendorKeepsPower` of 14.0.8 is gone); `character_AddRewardPower` returns NULL for a vendor power
+  unless `armport_vendor_granting`. `armport_interactive.py` gives the client `ARMPORT_POWER_VENDOR=1`.
+- Guest: `character_zoning.stop_zones_left_behind` after `switch_hero` (`hero_switches[].zones_stopped`): every loaded
+  zone but the occupied one and those starting is evicted (`_evict_map`). `character_zoning_scheduler.memory_detail`
+  adds `reclaim` (/proc/vmstat: workingset_refault_file/anon, pgscan_direct/kswapd, pgsteal_direct, allocstall_*,
+  pgmajfault, oom_kill; None when hidden) and `largest` ([[name, pid, MiB]] of the six largest visible processes).
+- App: `ClientActivity.cohPill` / `cohFace` (blue pills, bright rim, white "sans-serif-condensed" bold; headings pale
+  blue capitals); `CpCompanion` draws with the same helpers. The speech bubbles of 14.0.8 are gone.
+
+| Run | What | Result |
+| --- | --- | --- |
+| 49620611998 | build at `9d60aa7a3` | success |
+| 49641061644 | switch probe, trusted servers | success, first try |
+| 49650383290 | mission on the spare, `controller` | success, first try |
+| 49657383103 | trusted (APK source) | success, first try |
+| 49664313972 | APK, published (full release, latest) | 94,143,064 bytes, sha256 `d30f790e302cb18ae0c096c8c63f2722b3ba19581d1cf3ccd6c25a4da9f060ed`, signer unchanged; client and `MapServer.exe` in the APK both contain the vendor names and `ARMPORT_POWER_VENDOR` |
+
+**Not shown anywhere.** The client's power list with the switch on. A hero switch between two zones (CI's heroes share
+Atlas Park: `zones_stopped` is empty there). That stopping the zone prevents the close. Whether /proc/vmstat is
+readable on the device. The look on a screen.
+**If the close returns:** read `largest` and `reclaim` in the last `guest_memory_sample` lines and `trim_memory` in
+the checkpoint. Ideas not built: keep the per-session map data links between launches (0.13.91 "Next"), throttle
+bursts of file work, a smaller spare-zone policy on this device.
+
 ## 14.0.9 (124): second-screen companion, a new hero after one has played, accolades earned
 
 Owner, 2026-12-14 16:13: "execute all 3 phases of the companion, and also include" the new hero and the accolades.
