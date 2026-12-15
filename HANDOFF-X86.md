@@ -623,6 +623,49 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 14.0.9 (124): second-screen companion, a new hero after one has played, accolades earned
+
+Owner, 2026-12-14 16:13: "execute all 3 phases of the companion, and also include" the new hero and the accolades.
+**Thor, 14.0.8 (2026-12-14 15:02):** the level command and supergroup creation worked. Android closed the app
+(exit record LOW_MEMORY, no Java crash, 5.9 GB available; SReclaimable 557->1111 MB and ActiveFile +1 GB in the last
+10 s: a large file-tree read of unknown origin) while the owner dragged wheel up / wheel down onto LB/RB in the
+arranger. Not explained, not reproduced; exports in `/home/claude/scratch/exp1408`.
+
+**Companion.** Client patch 0150 (`uiTray.c` `armportCompanionPoll`, called from `armportHudStatePoll`, so only with
+`ARMPORT_HUD_FILE`; `uiAutomap.c` `armportCompanionMapLines`): `consoleport-companion.txt` beside the state file, once
+a second when changed: `zone`, `bounds` (first section's min/max), `pos` (x, z, forward x/z times 1000), `mark` (static
+icons without a `required`, thumbtack, waypoint, active task), `mappic KEY` (the sprite `map_<map file>` written with
+the icon writer, up to 1024 a side, 20 tries while a zone loads), `boost`, `spow`/`slot`, `salvage`, `recipe`.
+App: `CpCompanionState` (parser; `onMap` mirrors x as uiAutomap does), `CpCompanion` (a `Presentation` on the first
+other display that is on and not private; window `FLAG_NOT_FOCUSABLE`; option "second-screen-companion" in
+`client-launch-options`, off by default; tabs Powers, Inspirations, Map, Items, Controller), `CpHudState.inspirations()`,
+`CpIconStore.parse(data, MAP_SIDE)`, `ClientCommands.USE_POWER` / `USE_INSPIRATION` ("/powexec_name", "/inspexec_name",
+names by `CpAction.nameProblem`; the transport's own copy in `InteractiveRfbClient.gameCommandAllowed`).
+Not sent: contacts and other `activeIcons` (built only while the map window draws), fog, mission-interior maps.
+**New hero.** Client patch 0149 (`uiLogin.c`): with `ARMPORT_HERO_SWITCH=1` the creator opens after a hero has played
+(not in a launch whose first hero was made in the creator). Guest: `LocalCharacterReopenServer.set_aside_new_heroes`
+(rows not in the baseline are hidden from every check once a hero has connected, recorded as
+`heroes.made_in_session`); `character_zoning.switch_hero` takes such a hero when its `logincount` is > 0 (first save),
+adds it to the baseline, sets its known count to 0, `hero_made_in_session` in the report and the proof (the proof
+check allows `before_login_count` 0 with it). Until then `switch_hero` returns False every poll: the session still
+follows the hero that was left. **Untested end to end**; unknown: Save / log out before adoption, the new hero's zone
+if the session did not start it, a tutorial start.
+**Accolades.** `AccountData.c` `armport_accolade_sku`: with unlock-all, codes beginning "ctpsac" are not owned
+(`badges_update2500.def` StoreBought* badges gave the accolade powers at level 3). Existing heroes keep theirs.
+
+| Run | What | Result |
+| --- | --- | --- |
+| 49411923861 | build at `7c16b71d8` | success |
+| 49429946626 | switch probe | **failure**, creation session: "Character logout delivery does not match this ready client or its save window"; client at 2 fps (`cpu_user_ms` 11,300 per 5 s, `worker_sleeps=0`) when the logout was typed; a map-1 server console still "Reading Car_*.txt" at the end. HUD file off in this run (patch 0150 code not running). Cause unknown |
+| 49433983870 | switch probe again | success |
+| 49441177012 | mission on the spare, `controller` (HUD file on: the companion poll runs) | success |
+| 49445886523 | trusted (APK source) | success |
+| 49450903799 | APK, published (full release, latest) | 94,138,968 bytes, sha256 `167c86ce09e26310c12fea345be4dc4f1d88aa6518362e5166abc0de9f874918`, signer unchanged; the client in the APK contains `COHCOMPANION`, `ARMPORT_COMPANION_MAP_V1`, "a new hero is made after one has played" |
+
+**If 49429946626's failure returns:** it is not flakiness until shown (14.0.4 lesson). Suspects not ruled out: a zone
+server restarted mid-session (two consoles for map 1), CPU contention at logout. Print the client's fps tail and the
+zone console in passing runs too, to compare.
+
 ## 14.0.8 (123): vendor powers stay away, Set level, Controller tab, comic menu, asset checklist
 
 **Thor, 14.0.7 (owner, 2026-12-12/13; exports 20261213-003230/-003240, extracted in `/home/claude/scratch/exp1407`).**
