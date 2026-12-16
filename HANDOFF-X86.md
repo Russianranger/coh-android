@@ -623,6 +623,59 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 14.0.11 (126): the second screen's map and taps, the review of 14.0.10
+
+**Thor, 14.0.10 (owner, 2026-12-16; exports in `/home/claude/scratch/exp1410/a,b`).** "Powers on second screen
+activate with a delay, map on second screen never loads. I noticed that cpu usage is much less." A review by "Astra"
+(`ba940716-CoH-Thor-14.0.10-review.md`, probes in `/home/claude/scratch/CoH-review-probes.py`) came with it; the owner
+asked for all of its recommendations.
+- Map: the client wrote the pictures (`map_city_01_01` 512x512, `city_02_01/02` 512x1024) but `uiAutomap.c` sent
+  `bounds` only from map sections, and city zones have none. Now from `minimap_getMapState()` min/max, sections as
+  the fallback (patch 0150).
+- Taps: `CpCompanion.use()` typed `/powexec_name` through the chat. Now `tap()` writes `consoleport-command.txt`
+  (.part + rename) beside the HUD file; the client (`uiTray.c armportCompanionCommand`, from `armportHudStatePoll`)
+  reads and deletes it, accepts only `powexec_name `/`inspexec_name ` + name characters, prints
+  `ARMPORT_COMPANION_COMMAND_V1`, runs `cmdParse`. A tap is refused while the previous file is still there.
+- In export b the session ended "Actual CoH client exited during startup or observation": not investigated.
+
+**Review items (guest: `android/guest/character_zoning.py`).**
+1. `_other_hero_resume` keeps read positions by `(map_id, launch_utc_ms)`; stale keys dropped; entity-log fallback
+   when no loaded launch has printed a line.
+2. `_evict_map` returns True/False. Refused (`OSError`): the zone stays in `self.maps`, event `zone_stop_refused`.
+   Requested: moved to `self.stopping`, event `zone_stop_requested`; `tick_stopping()` (called from the loop and from
+   `tick_spare`) emits `<role>_stopped`, asks again every `STOP_RETRY_SECONDS=10`, kills after `STOP_RETRIES=3`.
+   `loaded_zone_count()` counts stopping processes; `_spare_wait_reason` has `a_zone_is_stopping`. `switch_hero`
+   stops zones only when the hero left was read back saved (`zones_stop_requested`, else `zones_stop_deferred`).
+3. `tick_zone_cleanup()` runs every tick, with the spare off too; `stock['last_cleanup']`. Its DbServer answer stands
+   for the tick (the spare does not ask again in the same tick).
+4. `ClientService.onTrimMemory` -> `ClientRuntime.noteMemoryPressure` writes `state/memory-pressure.json` (levels 10
+   and 15). `memory_pressure_state()`: level 10 pauses `_check_graph_ahead`; level 15 or under
+   `PRESSURE_CRITICAL_MIB=1024` drops an unassigned spare and holds starts for `PRESSURE_QUIET_SECONDS=60`
+   (`memory_pressure_response`, `spare_report['memory_pressure']`).
+5. `ClientSurface.setFrameSnapshot` (no clone) for the service's frames; the RFB client's clone is the one copy.
+6. `COH_CALL_PROFILE=0`; `python_call_profile` written outside the counters-error handler; the client polls the
+   companion only while `consoleport-companion-on` exists; `CpBindFile.Result.hash()` cached.
+- Samples: `zone_processes` ([role, map_id, pid]), `memory_pressure`; page size from `os.sysconf`.
+- NOT done: spare chosen by the likely trip / release of an unused login zone; worker idle spin; file-staging cache;
+  frame buffer pool; one-second samples. Each needs device measurements.
+
+**CI at `96f36e58e`.** Build 49804103896 (the client compiled first try). Switch probe 49825084631 FAILED in the
+creation session with the signature of 14.0.9's 49429946626: client 2.2 fps (`menu=10`), `cpu_user` 11.3 s per 5.3 s,
+`worker_sleeps=0`, `wait_atlas_connection` gave up at 480 s, "Character logout delivery does not match". New clue in
+the job log: the zone server's console was still at `Reading Car_Compact.txt` when the session ended, 5 minutes after
+`ready_seconds` 282.9; `link_seconds` 88.8 and 95.5 in the two failures against 52 and 85 in passes. The 311 "Welcome"
+dialog lines are normal (`displayHelperStatusPopup` runs every frame until answered). 2 failures in 6 switch probes
+since 14.0.9; cause not shown; a starved or stalled zone server after its deferred ready is the lead. Second probe
+49830470225 passed; mission 49841323730; runtime 49849678244; APK 49857937277 (94,147,160 bytes, sha256
+`db6da719346ef11e684607369e963f75538889584fe7ca601029f0448d65bf88`, signer unchanged, 54 guest files equal the
+commit; client has `ARMPORT_COMPANION_COMMAND_V1`, dex has `memory-pressure.json`). The file name
+`consoleport-command.txt` is not one string in the binary (the compiler builds it from two constants).
+
+**Tests.** `allsuites`: armport 783 OK, tools/android 203 OK, javac 243 classes. New: six tests in
+`tools/android/interactive/test_stock_travel.py` (14.0.11 block), `ReviewOf14010` in
+`armport/tests/test_new_hero_in_session.py`. Review probes rerun: findings 1 to 4 and the profiler no longer show; the
+probe's `recorded_stopped`/`zone_servers` read the old field names (`zones_stop_requested`, `zone_processes` now).
+
 ## 14.0.10 (125): vendor powers off the client's list, the zone left behind stopped, memory evidence, the game's look
 
 **Thor, 14.0.9 (owner, 2026-12-15; exports in `/home/claude/scratch/exp1409/a..e`).**
