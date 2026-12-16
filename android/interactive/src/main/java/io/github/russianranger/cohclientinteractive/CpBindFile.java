@@ -66,7 +66,13 @@ public final class CpBindFile {
         public String text(){StringBuilder b=new StringBuilder();for(String line:lines)b.append(line).append('\n');return b.toString();}
         public byte[] bytes(){return text().getBytes(StandardCharsets.US_ASCII);}
         /** 14.0.3: what the game reports once it has loaded this file (client patch 0146, CpHudState.bindsFile). */
-        public int hash(){return CpBindFile.hash(bytes());}
+        public int hash(){
+            // 14.0.11 (review of 14.0.10, finding 6): worked out once. The controller asks on every tick, and each
+            // time the whole file was built again as text and bytes to hash it; a Result never changes.
+            if(!hashed){hash=CpBindFile.hash(bytes());hashed=true;}
+            return hash;
+        }
+        private int hash;private boolean hashed;
         /** The chord for an action id, or null when it is not a command or has no chord. */
         public String chordFor(String actionId){CpAction a=CpAction.find(actionId);return a==null||a.kind!=CpAction.Kind.COMMAND?null:chords.get(a.target);}
     }

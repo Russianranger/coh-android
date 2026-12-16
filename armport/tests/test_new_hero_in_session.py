@@ -116,7 +116,10 @@ class LowMemoryCloses(unittest.TestCase):
                 self.stock, self.maps, self.active_map_id, self.stock_starts = {}, {1: 'a', 36: 'b', 5: 'c'}, 36, {5: 'x'}
                 self.evicted = []
             def _evict_map(self, map_id, reason):
+                if map_id == 7:
+                    return False            # 14.0.11: a zone that refused the request is not reported as stopping
                 self.evicted.append((map_id, reason)); del self.maps[map_id]
+                return True
         fake = Fake()
         self.assertEqual(fake.stop_zones_left_behind('hero_switched_to_36'), [1])
         self.assertEqual(fake.evicted, [(1, 'hero_switched_to_36')])
@@ -124,7 +127,14 @@ class LowMemoryCloses(unittest.TestCase):
         legacy = Fake(); legacy.stock = None
         self.assertEqual(legacy.stop_zones_left_behind('x'), [])
         text = (ROOT / 'android/guest/character_zoning.py').read_text()
-        self.assertIn("row['zones_stopped'] = self.stop_zones_left_behind('hero_switched_to_' + str(self.active_map_id))", text)
+        refusing = Fake(); refusing.maps[7] = 'd'
+        self.assertEqual(refusing.stop_zones_left_behind('x'), [1])
+        self.assertIn(7, refusing.maps)
+        # 14.0.11 (review of 14.0.10, finding 2): only when the hero left behind was read back saved.
+        self.assertIn("""        if saved is not None:
+            row['zones_stop_requested'] = self.stop_zones_left_behind('hero_switched_to_' + str(self.active_map_id))
+        else:
+            row['zones_stop_deferred'] = 'the_hero_left_was_not_read_back_saved'""", text)
 
     def test_the_memory_line_names_the_largest_processes_and_the_reclaim_counts(self):
         import tempfile
@@ -144,6 +154,50 @@ class LowMemoryCloses(unittest.TestCase):
             detail = scheduler.memory_detail(root)
             self.assertEqual(detail['largest'][0][0], 'CityOfHeroes.exe')
             self.assertEqual(detail['reclaim']['workingset_refault_file'], 77)
+
+
+class ReviewOf14010(unittest.TestCase):
+    """14.0.11: the parts of the review of 14.0.10 that live in the app and the client, and the Thor's two reports."""
+    JAVA = ROOT / 'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive'
+
+    def test_the_map_has_bounds_in_a_city_zone_and_a_tap_does_not_go_through_the_chat(self):
+        patch = (ROOT / 'armport/patches/0150-armport-second-screen-companion-file.patch').read_text()
+        # Thor, 2026-12-16: "map on second screen never loads". A city zone has no sections.
+        self.assertIn('+        MapState *state = minimap_getMapState();\n'
+                      '+        if (state && state->max[0] > state->min[0] && state->max[2] > state->min[2]) {', patch)
+        self.assertIn('+        } else if (sections && count > 0) {', patch)
+        # "Powers on second screen activate with a delay": the game reads the tap from a file.
+        for line in ('"consoleport-command.txt"', 'if (strncmp(line, "powexec_name ", 13) == 0)',
+                     'else if (strncmp(line, "inspexec_name ", 14) == 0)', '+    cmdParse(line);',
+                     '+    armportCompanionCommand();              // patch 0150: a tap on the second-screen panel'):
+            self.assertIn(line, patch)
+        # Review, finding 6: the companion's file is gathered only while the panel shows.
+        self.assertIn('+    if (!armportCompanionWanted())\n+        return;', patch)
+        panel = (self.JAVA / 'CpCompanion.java').read_text()
+        self.assertIn('static final String WANTED_FILE="consoleport-companion-on";', panel)
+        self.assertIn('static final String COMMAND_FILE="consoleport-command.txt";', panel)
+        self.assertIn('panel.show();\n            wanted(true);', panel)
+        self.assertIn('private void hide(){\n        wanted(false);', panel)
+        self.assertIn('try{sent=tapped?tap(command,name,host.hud()):host.send(command,name);}', panel)
+
+    def test_the_app_side_of_the_review(self):
+        surface = (self.JAVA / 'ClientSurface.java').read_text()
+        start = surface.index('    public void setFrameSnapshot(int[] argb, int width, int height, long sequence) {')
+        self.assertIn('pending = new Frame(session, argb, width, height, sequence);', surface[start:start + 700])
+        self.assertIn('pending = new Frame(session, argb.clone(), width, height, sequence);', surface)     # other callers still copy
+        self.assertIn('display.setFrameSnapshot(pixels,width,height,sequence);', (self.JAVA / 'ClientActivity.java').read_text())
+        self.assertIn('if (changed) listener.onFrame(pixels.clone(), width, height, ++sequence);',
+                      (self.JAVA / 'InteractiveRfbClient.java').read_text())          # the one copy that remains
+        runtime = (self.JAVA / 'ClientRuntime.java').read_text()
+        self.assertIn('if (selected == null || (level != 10 && level != 15)) return;', runtime)
+        self.assertIn('write(new File(state, "memory-pressure.json"),', runtime)
+        self.assertIn('"character-logout.json", "memory-pressure.json",', runtime)
+        self.assertIn('ClientRuntime active=runtime;if(active!=null)active.noteMemoryPressure(level);',
+                      (self.JAVA / 'ClientService.java').read_text())
+        self.assertIn('if(!hashed){hash=CpBindFile.hash(bytes());hashed=true;}', (self.JAVA / 'CpBindFile.java').read_text())
+        guest = (ROOT / 'armport/app/armport_interactive.py').read_text()
+        at = guest.index("                cache['counters_error_type'] = type(error).__name__")
+        self.assertIn("\n        try:\n            profile = call_profile_record()", guest[at:at + 500])     # outside the handler now
 
 
 if __name__ == '__main__':

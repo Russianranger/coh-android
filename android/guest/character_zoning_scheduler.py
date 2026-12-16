@@ -428,6 +428,12 @@ def reclaim_counters(proc_root=Path('/proc')):
     return result or None
 
 
+try:
+    PAGE_KIB = max(1, os.sysconf('SC_PAGE_SIZE') // 1024)      # 14.0.11: the device's own page size (4 or 16 KiB)
+except (ValueError, OSError, AttributeError):
+    PAGE_KIB = 4
+
+
 def largest_processes(proc_root=Path('/proc'), limit=6):
     """The processes this app can see with the most resident memory: [[name, pid, resident MiB], ...].
 
@@ -443,14 +449,14 @@ def largest_processes(proc_root=Path('/proc'), limit=6):
         try:
             with open(Path(proc_root) / name / 'statm') as handle:
                 resident = int(handle.read(128).split()[1])
-            if resident < 12800:        # under 50 MiB (4 KiB pages)
+            if resident * PAGE_KIB < 51200:        # under 50 MiB
                 continue
             with open(Path(proc_root) / name / 'cmdline', 'rb') as handle:
                 words = [word for word in handle.read(512).split(b'\0') if word]
             texts = [word.decode('ascii', 'replace').replace('\\', '/').rsplit('/', 1)[-1] for word in words[:12]]
             programs = [text for text in texts if text.lower().endswith('.exe')]
             label = programs[0] if programs else (texts[0] if texts else '?')
-            rows.append([label[:32], int(name), resident * 4 // 1024])
+            rows.append([label[:32], int(name), resident * PAGE_KIB // 1024])
         except (OSError, ValueError, IndexError):
             continue
     rows.sort(key=lambda row: -row[2])

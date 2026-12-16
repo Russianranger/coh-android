@@ -1520,7 +1520,9 @@ public final class ClientRuntime {
                     "COH_PROOT_CASEFOLD="+(prootCasefoldUsed?"1":"0"),
                     // 0.13.73: the supervisor counts its own file calls by caller (report python_call_profile).
                     // Thor 0.13.72: Python made 19-21 % of all stops, twice CI's rate, and no report said where.
-                    "COH_CALL_PROFILE=1",
+                    // 14.0.11 (review of 14.0.10, finding 6): off in play. The profiler walks a Python call
+                    // stack on every file call and process poll of the supervisor; it stays a CI tool.
+                    "COH_CALL_PROFILE=0",
                     "COH_PRESTART_NEXT_ZONE="+(prestartNextZoneRequested?"1":"0"),
                     "COH_EARLY_ZONE="+(earlyZoneRequested?"1":"0"),
                     "COH_SPARE_ZONE="+(spareZoneRequested?"1":"0"),
@@ -1847,6 +1849,25 @@ public final class ClientRuntime {
     public synchronized boolean canSendGameCommand(ClientCommands.Command command) {
         return command != null && canSendPerformanceCommand()
                 && ClientCommands.unavailable(command, supergroupBasesActive()) == null;
+    }
+    /**
+     * 14.0.11 (review of 14.0.10, finding 4): Android's "running low" (10) and "running critical" (15)
+     * memory warnings are passed to the guest of the running session, which stops optional work and
+     * gives up an unassigned spare zone server (character_zoning.memory_pressure_state). Other levels
+     * (the interface hidden, the app in the background) say nothing about memory in play and are not
+     * passed. A small file in the session's state folder, written off the calling thread.
+     */
+    public void noteMemoryPressure(final int level) {
+        final String selected = session;
+        if (selected == null || (level != 10 && level != 15)) return;
+        final long now = System.currentTimeMillis();
+        Thread writer = new Thread(() -> {
+            try {
+                write(new File(state, "memory-pressure.json"), new JSONObject().put("format", 1).put("session_id", selected)
+                        .put("level", level).put("utc_ms", now).toString().getBytes(StandardCharsets.UTF_8));
+            } catch (Exception ignored) { /* A hint only. */ }
+        }, "memory-pressure");
+        writer.setDaemon(true); writer.start();
     }
     public synchronized boolean requestGameCommand(ClientCommands.Command command, String name) {
         final String line = ClientCommands.line(command, name);
@@ -3249,7 +3270,7 @@ public final class ClientRuntime {
         if (parent == null || parent.kind != StorageAudit.Kind.DIRECTORY)
             throw new IOException("Private guest output directory is unavailable");
         Map<String,StorageAudit.Stat> previous = new LinkedHashMap<>();
-        for (String name : new String[]{"stop-request", "interaction-finish.json", "character-logout.json", "character-relocation.json", "latest-report.json", "report.zip", "character-task-contact.json", "character-task-completion.json", "character-zoning-request.json", "character-zoning-delivery.json"}) {
+        for (String name : new String[]{"stop-request", "interaction-finish.json", "character-logout.json", "memory-pressure.json", "character-relocation.json", "latest-report.json", "report.zip", "character-task-contact.json", "character-task-completion.json", "character-zoning-request.json", "character-zoning-delivery.json"}) {
             String path = "client/state/" + name;
             StorageAudit.Stat entry = files.stat(path);
             if (entry == null) continue;

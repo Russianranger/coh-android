@@ -265,6 +265,7 @@ public final class ClientService extends Service {
             if(level==lastTrimLevel&&now-lastTrimUptime<10000)return;
             lastTrimLevel=level;lastTrimUptime=now;
             lifecycle(trimMemoryEvent(level,ClientRuntime.systemMemorySample(this)));
+            ClientRuntime active=runtime;if(active!=null)active.noteMemoryPressure(level);   // 14.0.11: the guest answers it
         }catch(RuntimeException ignored){ /* Evidence only. */ }
     }
     static String trimMemoryEvent(int level,java.util.Map<String,Object> memory){

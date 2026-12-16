@@ -588,8 +588,15 @@ class StockTravelTests(unittest.TestCase):
         old.terminate.assert_called_once_with()
         self.assertEqual((set(value.maps), value.stock['evictions'][-1]['reason']), ({1}, 'room_for_the_spare'))
         self.assertEqual(value.spare_report['waiting_reason'], 'made_room')
+        # 14.0.11 (review of 14.0.10, finding 2): a request is not an exit. While the stopped zone's
+        # process is still there it counts, and no spare starts in its place.
         self.tick(value)
-        self.assertEqual(len(started), 1)
+        self.assertEqual((len(started), value.spare_report['waiting_reason']), (0, 'a_zone_is_stopping'))
+        self.assertEqual((value.loaded_zone_count(), [item['map_id'] for item in value.stopping_alive()]), (2, [5]))
+        old.poll.return_value = 0
+        self.tick(value)
+        self.assertEqual((len(started), value.stopping, value.loaded_zone_count()), (1, [], 1))
+        self.assertIn('zone_stopped', [call.args[0] for call in value.ctx.event.call_args_list])
 
     def test_the_zone_just_left_stays_with_the_owners_option_and_older_ones_give_way(self):
         # 0.13.82: current zone + the zone just left + the spare. Off by default; only with the spare.
@@ -612,6 +619,7 @@ class StockTravelTests(unittest.TestCase):
         self.assertEqual(value.spare_report['waiting_reason'], 'made_room')
         older.terminate.assert_called_once_with(); newer.terminate.assert_not_called()
         self.assertEqual((set(value.maps), value.stock['keep_previous_zone']['kept']), ({1, 7}, 1))
+        older.poll.return_value = 0                           # 14.0.11: the spare waits for the real exit
         self.tick(value)
         self.assertEqual(len(started), 2)
         # The request guards allow the third server only with the option.
@@ -899,6 +907,89 @@ class StockTravelTests(unittest.TestCase):
                 self.assertEqual(value.zone_policy.decide(record(6, 4, 2)), ('delink', 'player_zone_unknown'))
         self.assertEqual(value.active_map_id, 5)
 
+
+    # ---- 14.0.11: the review of 14.0.10 (stop tracking, cleanup, memory warnings, the hero reader) ----
+    def test_a_zone_that_refuses_to_stop_stays_visible_and_counted(self):
+        value, started = self.spare_instance()
+        value.maps[5] = owned()
+        old = value.maps[5]['process'].process
+        old.terminate.side_effect = PermissionError('refused')
+        self.assertEqual(value.stop_zones_left_behind('test'), [])
+        self.assertEqual((sorted(value.maps), value.stock['evictions'][-1]['refused'], value.stopping_alive()), ([1, 5], 'PermissionError', []))
+        self.assertIn('zone_stop_refused', [call.args[0] for call in value.ctx.event.call_args_list])
+
+    def test_a_lingering_zone_is_asked_again_and_killed_at_last(self):
+        value, started = self.spare_instance()
+        value.maps[5] = owned()
+        old = value.maps[5]['process'].process
+        self.assertTrue(value._evict_map(5, 'test'))
+        base_time = value.stopping[0]['requested']
+        for step, calls in ((1, 1), (zoning.STOP_RETRY_SECONDS + 1, 2), (2 * zoning.STOP_RETRY_SECONDS + 1, 3)):
+            with patch.object(zoning.time, 'monotonic', return_value=base_time + step):
+                value.tick_stopping()
+            self.assertEqual(old.terminate.call_count, calls)
+        with patch.object(zoning.time, 'monotonic', return_value=base_time + 3 * zoning.STOP_RETRY_SECONDS + 1):
+            value.tick_stopping()
+        old.kill.assert_called_once_with()
+        old.poll.return_value = -9
+        value.tick_stopping()
+        self.assertEqual(value.stopping, [])
+
+    def test_the_zone_left_gives_way_without_a_spare_and_without_a_prepared_tree(self):
+        # Finding 3: this cleanup was a step of starting a spare.
+        for requested, tree in ((False, 'zones'), (True, None)):
+            with self.subTest(requested=requested, tree=tree):
+                value, started = self.spare_instance(tree=tree)
+                value.spare_report['requested'] = requested
+                value.maps[5] = owned()
+                old = value.maps[5]['process'].process
+                value.query_count = 0
+                value.query = Mock(return_value='1 Name THORHERO Auth COHLOCAL Ip 127.0.0.1 MapId 1 SmapId 1\n')
+                self.tick(value)
+                old.terminate.assert_called_once_with()
+                self.assertEqual((sorted(value.maps), started, value.stock['last_cleanup']['result']), ([1], [], 'made_room'))
+
+    def test_a_memory_warning_releases_a_warm_spare_and_holds_preloading_for_a_minute(self):
+        # Finding 4.
+        value, started = self.spare_instance(memory=8000)
+        self.tick(value)
+        started[0][3].output += zoning.SPARE_WAITING
+        self.tick(value)
+        self.assertTrue(value.spare['warm'])
+        value._check_graph_ahead = Mock()
+        state = value.owner.args.state
+        import json as _json
+        (state / 'memory-pressure.json').write_text(_json.dumps({
+            'format': 1, 'session_id': value.owner.args.session_id, 'level': 10, 'utc_ms': 1000}))
+        self.tick(value)                                       # running low: optional work stops, the spare stays
+        self.assertIsNotNone(value.spare); value._check_graph_ahead.assert_not_called()
+        (state / 'memory-pressure.json').write_text(_json.dumps({
+            'format': 1, 'session_id': value.owner.args.session_id, 'level': 15, 'utc_ms': 2000}))
+        self.tick(value)                                       # running critical: the unassigned spare goes
+        self.assertIsNone(value.spare)
+        self.assertEqual(value.spare_report['memory_pressure'][-1]['spare_released'], True)
+        started[0][3].process.poll.return_value = 0
+        self.tick(value)
+        self.assertEqual((len(started), value.spare_report['waiting_reason']), (1, 'memory_pressure'))
+        value.pressure['until'] = 0                            # the quiet minute is over
+        self.tick(value)
+        self.assertEqual(len(started), 2)
+        # Another session's warning, or one of another kind, is not this session's.
+        (state / 'memory-pressure.json').write_text(_json.dumps({'format': 1, 'session_id': 'other', 'level': 15, 'utc_ms': 9000}))
+        self.assertIsNone(value.read_memory_pressure())
+        # Available memory under the floor is a critical warning by itself.
+        with patch.object(zoning, 'available_memory_mib', return_value=zoning.PRESSURE_CRITICAL_MIB - 1):
+            self.tick(value)
+        self.assertIsNone(value.spare)
+
+    def test_the_hero_reader_follows_a_restarted_zone(self):
+        # Finding 1: a read position belongs to a launch, not to a map number.
+        text = (ROOT / 'android/guest/character_zoning.py').read_text()
+        body = text[text.index('    def _other_hero_resume(self, logs, now_ms):'):text.index('    def _poll_hero_switch(self, logs, now_ms):')]
+        self.assertIn("key = (map_id, owned.get('launch_utc_ms'))", body)
+        self.assertIn('start, end = max(0, scanned.get(key, 0) - 256), len(output)', body)
+        self.assertIn('for key in [key for key in scanned if key not in owned_keys]:\n            del scanned[key]', body)
+        self.assertIn('if not seen and not printed and now >= getattr(self, \'switch_names_next\', 0):', body)
 
 
 MISSION_FILE = 'maps/Missions/Office/Office_30/Office_30_Layout_01.txt'
@@ -1599,6 +1690,8 @@ class SharedZoneTreeTests(unittest.TestCase):
         self.assertIsNone(value.zone_tree_for(2))
         value.monorail_qualified = False
         self.assertIsNone(value.zone_tree_for(5))
+
+
 
 
 if __name__ == '__main__':

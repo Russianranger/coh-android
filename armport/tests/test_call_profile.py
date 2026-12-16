@@ -75,7 +75,9 @@ class CallProfile(unittest.TestCase):
     def test_the_app_turns_it_on(self):
         java = (ROOT / 'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/'
                 'ClientRuntime.java').read_text()
-        self.assertIn('"COH_CALL_PROFILE=1",', java)
+        # 14.0.11: off in play (the review of 14.0.10); CI still turns it on.
+        self.assertIn('"COH_CALL_PROFILE=0",', java)
+        self.assertNotIn('"COH_CALL_PROFILE=1",', java)
 
     def test_ci_switch_and_report(self):
         host = (ROOT / 'armport/app/interactive_host.py').read_text()

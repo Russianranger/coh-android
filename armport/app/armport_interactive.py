@@ -1067,12 +1067,14 @@ class ArmPortClient:
                 cache.update(realpath_cache_counters(self.realpath_cache_folder))
             except Exception as error:      # a record only
                 cache['counters_error_type'] = type(error).__name__
-                try:
-                    profile = call_profile_record()
-                    if profile is not None:
-                        self.ctx.report['python_call_profile'] = profile
-                except Exception:
-                    pass
+        # 14.0.11 (review of 14.0.10, finding 6): the profile is written whenever one was taken. It sat
+        # inside the handler above, so it appeared only when reading the path cache's counters failed.
+        try:
+            profile = call_profile_record()
+            if profile is not None:
+                self.ctx.report['python_call_profile'] = profile
+        except Exception:
+            pass
 
     def cleanup(self):
         metrics = getattr(self, 'armport_server_metrics', None)

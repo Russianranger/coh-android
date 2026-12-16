@@ -102,7 +102,8 @@ public final class ClientActivity extends Activity {
     private android.net.Uri pendingImport;
     private final ClientService.Listener listener=new ClientService.Listener(){
         @Override public void onState(ClientService.State value){render(value);}
-        @Override public void onFrame(int[] pixels,int width,int height,long sequence){display.setFrame(pixels,width,height,sequence);}
+        // 14.0.11: the decoder's own snapshot, not copied again (ClientSurface.setFrameSnapshot).
+        @Override public void onFrame(int[] pixels,int width,int height,long sequence){display.setFrameSnapshot(pixels,width,height,sequence);}
     };
     private final ClientSurface.Listener captureListener=new ClientSurface.Listener(){
         @Override public void onCapture(ClientSurface.Capture sample){if(service!=null)service.recordCapture(sample);}
@@ -230,7 +231,7 @@ public final class ClientActivity extends Activity {
             if(checked&&!companion.available())Toast.makeText(this,"No second display found. The option stays on and the panel appears when one is there.",Toast.LENGTH_LONG).show();
         });
         controls.addView(companionBox);
-        controls.addView(text("Without a second display this option does nothing. Tapping a power or an inspiration types its command into the game's chat, so it takes a moment and does not work while a menu or a text entry is open.",12,false));
+        controls.addView(text("Without a second display this option does nothing. The game does the work for the panel only while the panel shows.",12,false));
         controls.addView(text("Legacy controls",15,true));
         controls.addView(button("Controller mappings (legacy)",this::controllerDialog));
         controls.addView(text("The legacy mappings are used while the ConsolePort-style controller is unticked.",12,false));

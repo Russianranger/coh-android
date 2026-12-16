@@ -48,8 +48,9 @@ import java.util.concurrent.Executors;
  * (CpCompanionState: map, enhancements, salvage, recipes). Both need the ConsolePort-style
  * controller ticked at Play, because that is what makes the game write them.
  *
- * A power or an inspiration is used by its name, typed into the game's chat on the Commands
- * tab's route and gate (ClientCommands.USE_POWER / USE_INSPIRATION).
+ * A power or an inspiration is used by its name: the game's own command, checked as the Commands
+ * tab checks it (ClientCommands.USE_POWER / USE_INSPIRATION), handed to the game in a small file
+ * it reads five times a second (14.0.11; typed into the chat line until 14.0.10).
  */
 final class CpCompanion implements DisplayManager.DisplayListener {
     interface Host {
@@ -62,6 +63,10 @@ final class CpCompanion implements DisplayManager.DisplayListener {
         void openArranger();
     }
     static final String PREFERENCE="second-screen-companion";
+    /** 14.0.11 (client patch 0150): exists while the panel shows, so the game gathers the companion's file only then. */
+    static final String WANTED_FILE="consoleport-companion-on";
+    /** 14.0.11: one line the game reads, removes and runs five times a second: a tap on a power or an inspiration. */
+    static final String COMMAND_FILE="consoleport-command.txt";
     static final long POLL_MS=500,STALE_MS=15000;
     // 14.0.10: the game's own window colours and lettering (ClientActivity.cohPill, cohFace).
     static final int YELLOW=0xffffd83a,INK=0xff04101f,NIGHT=0xff050d1a,TEXT=0xffddeaf5;
@@ -86,6 +91,7 @@ final class CpCompanion implements DisplayManager.DisplayListener {
 
     CpCompanion(Activity activity,File folder,Host host){
         this.activity=activity;this.folder=folder;this.host=host;
+        wanted(false);      // a marker left by a launch Android ended
         displays=(DisplayManager)activity.getSystemService(Context.DISPLAY_SERVICE);
         enabled=enabled(activity);
     }
@@ -139,13 +145,37 @@ final class CpCompanion implements DisplayManager.DisplayListener {
         try{
             panel=new Panel(activity,display);
             panel.show();
+            wanted(true);
             polling=true;main.removeCallbacks(poll);main.post(poll);
         }catch(RuntimeException failure){
             // WindowManager.InvalidDisplayException and the like: this display takes no panel. The game goes on.
             panel=null;polling=false;
         }
     }
+    /** The marker the game looks for; removed when the panel goes, so the game stops the work for it. */
+    private void wanted(boolean on){
+        File marker=new File(folder,WANTED_FILE);
+        try{if(on){if(!marker.exists())marker.createNewFile();}else{marker.delete();new File(folder,COMMAND_FILE).delete();}}
+        catch(IOException|RuntimeException ignored){}
+    }
+    /**
+     * A tap on a power or an inspiration: the game's own command in a small file the game picks up
+     * (until 14.0.10 it was typed into the chat line, which took a moment and needed the line free).
+     * False when the name cannot be sent, no hero is in the world, or the last tap is still waiting.
+     */
+    private boolean tap(ClientCommands.Command command,String name,CpHudState hud){
+        String line=ClientCommands.line(command,name);
+        if(line==null||!line.startsWith("/")||hud==null||!hud.inGame)return false;
+        File target=new File(folder,COMMAND_FILE),part=new File(folder,COMMAND_FILE+".part");
+        if(target.exists())return false;
+        try(java.io.FileOutputStream out=new java.io.FileOutputStream(part)){
+            out.write((line.substring(1)+"\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        }catch(IOException|RuntimeException failure){part.delete();return false;}
+        if(part.renameTo(target))return true;
+        part.delete();return false;
+    }
     private void hide(){
+        wanted(false);
         polling=false;main.removeCallbacks(poll);
         Panel old=panel;panel=null;
         if(old!=null)try{old.dismiss();}catch(RuntimeException ignored){}
@@ -293,10 +323,10 @@ final class CpCompanion implements DisplayManager.DisplayListener {
             for(int i=views.size();row!=null&&i%perRow!=0;i++)row.addView(new View(getContext()),new LinearLayout.LayoutParams(0,1,1));
         }
         private void use(ClientCommands.Command command,String name){
-            boolean sent=false;
-            try{sent=host.send(command,name);}catch(RuntimeException ignored){}
+            boolean sent=false,tapped=command==ClientCommands.Command.USE_POWER||command==ClientCommands.Command.USE_INSPIRATION;
+            try{sent=tapped?tap(command,name,host.hud()):host.send(command,name);}catch(RuntimeException ignored){}
             String what=name!=null?name:command.chat;
-            note=sent?"Sent: "+what:"Not now: "+what+" (the hero must be in the game, with no menu or text entry open)";
+            note=sent?"Sent: "+what:"Not now: "+what+(tapped?" (the hero must be in the game)":" (the hero must be in the game, with no menu or text entry open)");
             status.setText(note);
         }
         void update(boolean force){

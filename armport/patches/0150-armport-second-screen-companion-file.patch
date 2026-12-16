@@ -1,8 +1,8 @@
 diff --git a/Game/src/UI/uiAutomap.c b/Game/src/UI/uiAutomap.c
-index e32da6e..e909e2a 100644
+index e32da6e..1a3623a 100644
 --- a/Game/src/UI/uiAutomap.c
 +++ b/Game/src/UI/uiAutomap.c
-@@ -3560,3 +3560,99 @@ void automap_drawMapHeader(ArchitectMapHeader * header, F32 x, F32 y, F32 z, F32
+@@ -3560,3 +3560,111 @@ void automap_drawMapHeader(ArchitectMapHeader * header, F32 x, F32 y, F32 z, F32
          }
      }
  }
@@ -76,11 +76,23 @@ index e32da6e..e909e2a 100644
 +        _snprintf(picture, picture_size - 1, "map_%s", base);
 +        picture[picture_size - 1] = 0;
 +    }
-+    if (sections && count > 0) {
-+        _snprintf(line, sizeof(line) - 1, "bounds %d %d %d %d %d\n", (int)sections[0].min[0], (int)sections[0].min[2],
-+                  (int)sections[0].max[0], (int)sections[0].max[2], count);
-+        line[sizeof(line) - 1] = 0;
-+        armportMapText(b, size, &at, line);
++    // 14.0.11 (Thor, 2026-12-16: "map on second screen never loads"): a city zone has no sections.
++    // Its bounds are the map state's, set from the zone's "map_" group when the zone arrives
++    // (automap_init, getExtents); 14.0.9 sent bounds only for a map with sections, so the app had
++    // the picture and nowhere to put it. Sections remain the fallback (a mission's first floor).
++    {
++        MapState *state = minimap_getMapState();
++        if (state && state->max[0] > state->min[0] && state->max[2] > state->min[2]) {
++            _snprintf(line, sizeof(line) - 1, "bounds %d %d %d %d %d\n", (int)state->min[0], (int)state->min[2],
++                      (int)state->max[0], (int)state->max[2], count);
++            line[sizeof(line) - 1] = 0;
++            armportMapText(b, size, &at, line);
++        } else if (sections && count > 0) {
++            _snprintf(line, sizeof(line) - 1, "bounds %d %d %d %d %d\n", (int)sections[0].min[0], (int)sections[0].min[2],
++                      (int)sections[0].max[0], (int)sections[0].max[2], count);
++            line[sizeof(line) - 1] = 0;
++            armportMapText(b, size, &at, line);
++        }
 +    }
 +    mat = ENTMAT(e);
 +    _snprintf(line, sizeof(line) - 1, "pos %d %d %d %d\n", (int)mat[3][0], (int)mat[3][2],
@@ -103,7 +115,7 @@ index e32da6e..e909e2a 100644
 +}
 +#endif
 diff --git a/Game/src/UI/uiTray.c b/Game/src/UI/uiTray.c
-index 6f57762..7586fca 100644
+index 6f57762..48aa109 100644
 --- a/Game/src/UI/uiTray.c
 +++ b/Game/src/UI/uiTray.c
 @@ -3547,6 +3547,8 @@ void  tray_toggleSticky( CurTrayType tray )
@@ -115,7 +127,7 @@ index 6f57762..7586fca 100644
  // ArmPort (patch 0140): the tray and dialog state for the device app's ConsolePort button HUD
  // (integrations/consoleport). With ARMPORT_HUD_FILE set, a small text file is rewritten at most
  // five times a second when its content changed, and every five seconds when it did not (the
-@@ -3827,6 +3829,205 @@ static void armportHudWrite(int length)
+@@ -3827,6 +3829,286 @@ static void armportHudWrite(int length)
          DeleteFileA(armport_hud.tmp);
  }
  
@@ -231,6 +243,85 @@ index 6f57762..7586fca 100644
 +               armport_companion.picture_state == 1, armport_companion.picture_tries);
 +}
 +
++// 14.0.11 (review of 14.0.10, finding 6; Thor: "powers on second screen activate with a delay").
++// Two small files of the app, in the state file's folder:
++//   consoleport-companion-on    exists while the app shows its second-screen panel. Without it
++//                               nothing of the companion's file is gathered or written (the map
++//                               lines, the picture, the inventory walk ran for every ConsolePort
++//                               player once a second, panel or not).
++//   consoleport-command.txt     one line, "powexec_name NAME" or "inspexec_name NAME": the panel's
++//                               tap. Read, removed and run here, five times a second, instead of
++//                               being typed into the chat line.
++static int armportCompanionPath(char *path, const char *name)
++{
++    int folder = 0, at, n;
++    for (n = 0; armport_hud.path[n]; n++)
++        if (armport_hud.path[n] == '\\' || armport_hud.path[n] == '/')
++            folder = n + 1;
++    if (folder + (int)strlen(name) + 8 >= MAX_PATH)
++        return 0;
++    memcpy(path, armport_hud.path, folder);
++    at = folder;
++    armportHudAppend(path, MAX_PATH, &at, name);
++    path[at] = 0;
++    return 1;
++}
++
++static int armportCompanionWanted(void)
++{
++    char path[MAX_PATH];
++    return armportCompanionPath(path, "consoleport-companion-on")
++        && GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
++}
++
++static void armportCompanionCommand(void)
++{
++    char path[MAX_PATH], line[96];
++    DWORD got = 0;
++    int n, name;
++    HANDLE file;
++    Entity *e;
++
++    if (!armportCompanionPath(path, "consoleport-command.txt"))
++        return;
++    file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
++                       FILE_ATTRIBUTE_NORMAL, NULL);
++    if (file == INVALID_HANDLE_VALUE)
++        return;
++    if (!ReadFile(file, line, sizeof(line) - 1, &got, NULL))
++        got = 0;
++    CloseHandle(file);
++    DeleteFileA(path);
++    line[got < sizeof(line) ? got : sizeof(line) - 1] = 0;
++    for (n = 0; line[n]; n++)
++        if (line[n] == '\r' || line[n] == '\n') {
++            line[n] = 0;
++            break;
++        }
++    if (strncmp(line, "powexec_name ", 13) == 0)
++        name = 13;
++    else if (strncmp(line, "inspexec_name ", 14) == 0)
++        name = 14;
++    else
++        return;
++    // The name as the app may send it: 1 to 40 of letters, digits, single spaces and ' - : . ! &
++    if (!line[name] || line[name] == ' ' || strlen(line + name) > 40)
++        return;
++    for (n = name; line[n]; n++) {
++        char c = line[n];
++        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ' ' || c == '\''
++              || c == '-' || c == ':' || c == '.' || c == '!' || c == '&'))
++            return;
++        if (c == ' ' && (line[n + 1] == ' ' || !line[n + 1]))
++            return;
++    }
++    e = playerPtr();
++    if (!e || !e->pl || !e->pchar || shell_menu())
++        return;
++    printf("ARMPORT_COMPANION_COMMAND_V1 %s\n", line);
++    cmdParse(line);
++}
++
 +static void armportCompanionPoll(DWORD now)
 +{
 +    char *b = armport_companion.body;
@@ -241,6 +332,8 @@ index 6f57762..7586fca 100644
 +    if (armport_companion.last_poll && (DWORD)(now - armport_companion.last_poll) < 1000)
 +        return;
 +    armport_companion.last_poll = now ? now : 1;
++    if (!armportCompanionWanted())
++        return;
 +    e = playerPtr();
 +    if (e && e->pl && e->pchar && !shell_menu()) {
 +        armportHudAppend(b, size, &at, "game 1 ");
@@ -321,10 +414,11 @@ index 6f57762..7586fca 100644
  // Called once per frame from the main loop (game.c, beside patch 0121's poll).
  void armportHudStatePoll(void)
  {
-@@ -3856,6 +4057,7 @@ void armportHudStatePoll(void)
+@@ -3856,6 +4138,8 @@ void armportHudStatePoll(void)
          return;
      armport_hud.last_poll = now ? now : 1;
      armport_hud_icons.budget = 2;           // patch 0142: picture files written in this poll
++    armportCompanionCommand();              // patch 0150: a tap on the second-screen panel
 +    armportCompanionPoll(now);              // patch 0150: the second-screen companion's file
  
      e = playerPtr();

@@ -96,6 +96,13 @@ SPARE_MIN_AVAILABLE_MIB = PRESTART_MIN_AVAILABLE_MIB
 SPARE_SETTLE_SECONDS = 30          # in the zone this long before a spare starts or a resident zone gives way
 SPARE_TICK_SECONDS = 5
 SPARE_ROOM_PROBE_SECONDS = 120     # the DbServer is asked where the hero is at most this often
+# 14.0.11 (review of 14.0.10): a stop request is followed to the exit, and a memory warning is answered.
+STOP_RETRY_SECONDS = 10            # a zone server asked to stop and still there is asked again after this long
+STOP_RETRIES = 3                   # ... this many times; the last one kills
+PRESSURE_LOW_LEVEL = 10            # Android's TRIM_MEMORY_RUNNING_LOW
+PRESSURE_CRITICAL_LEVEL = 15       # Android's TRIM_MEMORY_RUNNING_CRITICAL (and the stronger levels above it)
+PRESSURE_CRITICAL_MIB = 1024       # available memory under this is treated as a critical warning
+PRESSURE_QUIET_SECONDS = 60        # no preloading for this long after a warning
 # Navigation graphs ahead of a trip, while a warm spare waits and no zone is starting.
 # 0.13.79: Thor 0.13.78 (20261121-053448), first trip to Port Oakes: the hand-over waited 2.27 s
 # for that zone's graph receipt check; 0.13.79 did the check ahead for zones with a receipt.
@@ -1119,6 +1126,22 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         sample = scheduler.memory_snapshot()
         sample.update(utc_ms=int(time.time() * 1000), zone_servers=sorted(self.maps),
                       client_connected=bool(self.creation_report.get('connected_on_atlas')))
+        # 14.0.11 (review, evidence): every zone process by its part, with its pid, so the largest
+        # processes of the same line can be told apart; the spare and those on their way out too.
+        try:
+            roles = [['occupied' if map_id == getattr(self, 'active_map_id', None) else
+                      'starting' if owned.get('ready') is not True else 'loaded', map_id,
+                      getattr(owned['process'].process, 'pid', None)] for map_id, owned in sorted(self.maps.items())]
+            spare = getattr(self, 'spare', None)
+            if spare is not None:
+                roles.append(['spare_warm' if spare.get('warm') else 'spare_loading', None,
+                              getattr(spare['process'].process, 'pid', None)])
+            roles.extend(['stopping_' + item['role'], item['map_id'], getattr(item['owned']['process'].process, 'pid', None)]
+                         for item in self.stopping_alive())
+            sample['zone_processes'] = roles
+            sample['memory_pressure'] = getattr(self, 'pressure', {}).get('kind') if getattr(self, 'pressure', {}).get('until', 0) > time.monotonic() else None
+        except (AttributeError, KeyError, TypeError):
+            pass
         # The report keeps the ten-second samples up to its bound; the busy ones and the
         # samples after the bound are output lines only.
         if not busy and len(report['samples']) < MEMORY_TRACE_SAMPLES:
@@ -2486,7 +2509,7 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
 
     def _spawn_map(self, map_id, *, cookie=None, port=None, options=()):
         require(supported(map_id) and map_id not in self.maps
-                and len(self.maps) < 2 + (1 if getattr(self, 'keep_previous_zone', False) else 0),
+                and self.loaded_zone_count() < 2 + (1 if getattr(self, 'keep_previous_zone', False) else 0),
                 'Duplicate or unreviewed zoning MapServer launch')
         require(cookie is None or type(cookie) is int and 0 < cookie < 2 ** 31, 'Invalid map start cookie')
         if port is None:
@@ -3514,6 +3537,7 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
             entry = supervisor.next_start()
         self._tick_stock_starts(supervisor)
         self._tick_missions()
+        self.tick_stopping()
         if not getattr(self, 'travel_tick_between_inspections', False):
             self.tick_spare()       # the spare's idle work keeps the five-second cadence (0.13.81)
 
@@ -3529,17 +3553,180 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         return row
 
     def _evict_map(self, map_id, reason):
+        """Ask a loaded zone server to stop. True when it was asked (or had already exited).
+
+        14.0.11 (review of 14.0.10, finding 2): a request is not an exit. A zone that refuses the
+        request stays in self.maps, visible and counted; one that took it moves to self.stopping and
+        counts against the room for zone servers until its process has really gone (tick_stopping).
+        """
         require(map_id != self.active_map_id and map_id not in self.stock_starts,
                 'Refusing to stop the occupied or a starting zone')
-        owned = self.maps.pop(map_id)
-        if owned['process'].process.poll() is None:
-            owned['process'].process.terminate()
+        owned = self.maps[map_id]
+        now_ms = int(time.time() * 1000)
+        try:
+            if owned['process'].process.poll() is None:
+                owned['process'].process.terminate()
+        except OSError as failure:
+            self._stopping_event('zone_stop_refused', map_id, owned, reason, error=type(failure).__name__)
+            self.stock['evictions'].append({'map_id': map_id, 'reason': reason, 'utc_ms': now_ms,
+                                            'refused': type(failure).__name__})
+            del self.stock['evictions'][:-32]
+            return False
+        del self.maps[map_id]
+        self.__dict__.setdefault('stopping', []).append({
+            'role': 'zone', 'map_id': map_id, 'owned': owned, 'reason': reason, 'requested': time.monotonic(),
+            'requested_utc_ms': now_ms, 'retried': 0})
+        self._stopping_event('zone_stop_requested', map_id, owned, reason)
         path = owned['progress_path']
         if path.exists() or path.is_symlink():
             # A later start of this zone needs a fresh progress file.
             path.rename(path.with_name(path.name + '.stopped-' + str(len(self.stock['evictions']) + 1)))
-        self.stock['evictions'].append({'map_id': map_id, 'reason': reason, 'utc_ms': int(time.time() * 1000)})
+        self.stock['evictions'].append({'map_id': map_id, 'reason': reason, 'utc_ms': now_ms})
         del self.stock['evictions'][:-32]
+        return True
+
+    def _stopping_event(self, name, map_id, owned, reason, **more):
+        try:
+            self.ctx.event(name, format=1, session_id=self.owner.args.session_id, map_id=map_id,
+                           launch_utc_ms=owned.get('launch_utc_ms'), pid=getattr(owned['process'].process, 'pid', None),
+                           reason=str(reason)[:80], **more)
+        except (AttributeError, KeyError, TypeError):
+            pass
+
+    def stopping_alive(self):
+        """Zone servers and spares that were asked to stop and whose process has not exited yet."""
+        alive = []
+        for item in getattr(self, 'stopping', ()) or ():
+            try:
+                if item['owned']['process'].process.poll() is None:
+                    alive.append(item)
+            except (AttributeError, KeyError, TypeError):
+                continue
+        return alive
+
+    def loaded_zone_count(self):
+        """Zone servers that hold memory now: the loaded ones and those still on their way out."""
+        return len(self.maps) + len([item for item in self.stopping_alive() if item.get('role') == 'zone'])
+
+    def tick_stopping(self):
+        """Follow every stop request to the process's real exit; ask again when it lingers. Never an error."""
+        items = getattr(self, 'stopping', None)
+        if not items:
+            return
+        now = time.monotonic()
+        for item in list(items):
+            try:
+                process = item['owned']['process'].process
+                code = process.poll()
+                if code is not None:
+                    items.remove(item)
+                    self._stopping_event(item['role'] + '_stopped', item['map_id'], item['owned'], item['reason'],
+                                         exit_code=code, seconds=round(now - item['requested'], 1), retried=item['retried'])
+                    continue
+                if now - item['requested'] >= STOP_RETRY_SECONDS * (item['retried'] + 1) and item['retried'] < STOP_RETRIES:
+                    item['retried'] += 1
+                    try:
+                        (process.kill if item['retried'] >= STOP_RETRIES and hasattr(process, 'kill') else process.terminate)()
+                        error = None
+                    except OSError as failure:
+                        error = type(failure).__name__
+                    self._stopping_event(item['role'] + '_stop_repeated', item['map_id'], item['owned'], item['reason'],
+                                         retried=item['retried'], error=error)
+            except (AttributeError, KeyError, TypeError):
+                continue
+
+    def tick_zone_cleanup(self):
+        """After every confirmed arrival the zone left behind gives way, with or without a spare.
+
+        14.0.11 (review, finding 3): this used to be a step of starting a spare, so with the spare
+        off, or with no prepared tree for the destination, both zones stayed loaded. The same
+        conditions as before: the hero settled in a ready zone, nothing starting, no save asked
+        for, not inside a mission or base (its way out is the zone left), and the DbServer's own
+        answer about where the hero is (_make_room_for_spare).
+        """
+        try:
+            if not self.stock_travel_active() or self.stock.get('enabled') is not True:
+                return None
+            now = time.monotonic()
+            if (not self.creation_report.get('connected_on_atlas') or self.initial_zone_pending()
+                    or self.pending is not None or self.stock_starts
+                    or (self.owner.args.state / 'character-logout.json').exists() or mission_map(self.active_map_id)):
+                return None
+            active = self.maps.get(self.active_map_id)
+            since = getattr(self, 'active_since_monotonic', None)
+            if active is None or active.get('ready') is not True or since is None or now - since < SPARE_SETTLE_SECONDS:
+                return None
+            if len(self.maps) <= 1 + (1 if getattr(self, 'keep_previous_zone', False) else 0):
+                return None
+            result = self._make_room_for_spare(now)
+            self.stock['last_cleanup'] = {'utc_ms': int(time.time() * 1000), 'result': result}
+            return result
+        except base.Cancelled:
+            raise
+        except (base.DiagnosticError, OSError, AttributeError, KeyError, TypeError):
+            return None
+
+    # ---- memory pressure (14.0.11; review of 14.0.10, finding 4) ------------------------------
+    def read_memory_pressure(self):
+        """The app's last memory warning for this session, or None: {'level', 'utc_ms'}.
+
+        The app writes memory-pressure.json into the session's state folder from Android's
+        onTrimMemory (running low 10, running critical 15, and the stronger levels above).
+        """
+        try:
+            path = self.owner.args.state / 'memory-pressure.json'
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > 1024:
+                return None
+            data = json.loads(path.read_text())
+            if (type(data) is dict and data.get('format') == 1 and data.get('session_id') == self.owner.args.session_id
+                    and type(data.get('level')) is int and type(data.get('utc_ms')) is int):
+                return {'level': data['level'], 'utc_ms': data['utc_ms']}
+        except (OSError, ValueError, AttributeError):
+            pass
+        return None
+
+    def memory_pressure_state(self):
+        """'critical', 'low', 'recovering' or None; and what was done about a new critical warning.
+
+        Critical (level 15 or above, or available memory under PRESSURE_CRITICAL_MIB): optional
+        work stops and an unassigned spare is released. Preloading waits for PRESSURE_QUIET_SECONDS
+        without a new warning. Active play, saves and a zone the game asked for are never touched.
+        """
+        now = time.monotonic()
+        state = self.__dict__.setdefault('pressure', {'seen_utc_ms': 0, 'until': 0.0, 'level': None, 'events': 0})
+        warning = self.read_memory_pressure()
+        fresh = warning is not None and warning['utc_ms'] > state['seen_utc_ms']
+        if fresh:
+            state['seen_utc_ms'], state['level'] = warning['utc_ms'], warning['level']
+        # Read at every tick of the spare (five seconds apart): one short read of /proc/meminfo.
+        available = available_memory_mib()
+        state['available_mib'] = available
+        critical = (fresh and warning['level'] >= PRESSURE_CRITICAL_LEVEL) or (available is not None and available < PRESSURE_CRITICAL_MIB)
+        low = fresh and PRESSURE_LOW_LEVEL <= warning['level'] < PRESSURE_CRITICAL_LEVEL
+        if critical or low:
+            state['until'] = now + PRESSURE_QUIET_SECONDS
+            state['events'] += 1
+            state['kind'] = 'critical' if critical else 'low'
+            released = None
+            if critical and self.spare is not None and self.spare.get('assigned') is None and self.pending is None:
+                released = True
+                self._drop_spare('memory_pressure')
+            try:
+                self.ctx.event('memory_pressure_response', format=1, session_id=self.owner.args.session_id,
+                               kind=state['kind'], level=state['level'] if fresh else None, available_mib=state.get('available_mib'),
+                               spare_released=released, quiet_seconds=PRESSURE_QUIET_SECONDS, events=state['events'])
+            except (AttributeError, TypeError):
+                pass
+            report = getattr(self, 'spare_report', None)
+            if isinstance(report, dict):
+                rows = report.setdefault('memory_pressure', [])
+                rows.append({'utc_ms': int(time.time() * 1000), 'kind': state['kind'], 'level': state['level'] if fresh else None,
+                             'available_mib': state.get('available_mib'), 'spare_released': released})
+                del rows[:-16]
+            return state['kind']
+        if now < state['until']:
+            return 'recovering'
+        return None
 
     def _start_stock_map(self, supervisor, entry):
         plan = entry['plan']
@@ -3702,8 +3889,14 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
 
     def _drop_spare(self, reason):
         spare, self.spare = self.spare, None
-        if spare['process'].process.poll() is None:
-            spare['process'].process.terminate()
+        try:
+            if spare['process'].process.poll() is None:
+                spare['process'].process.terminate()
+                self.__dict__.setdefault('stopping', []).append({
+                    'role': 'spare', 'map_id': spare.get('assigned'), 'owned': spare, 'reason': reason,
+                    'requested': time.monotonic(), 'requested_utc_ms': int(time.time() * 1000), 'retried': 0})
+        except OSError:
+            pass
         for path in (spare['progress_path'], spare['assign_path']):
             try:
                 if path.exists() or path.is_symlink():
@@ -3763,7 +3956,7 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         """Give the spare its zone: its navigation graph, then the assignment the server waits for."""
         spare = self.spare
         require(supported(map_id) and map_id not in self.maps
-                and len(self.maps) < 2 + (1 if getattr(self, 'keep_previous_zone', False) else 0)
+                and self.loaded_zone_count() < 2 + (1 if getattr(self, 'keep_previous_zone', False) else 0)
                 and type(cookie) is int and 0 < cookie < 2 ** 31, 'Invalid spare zone assignment')
         runtime = spare['runtime']
         if MAPS[map_id].get('shared_zone_tree'):
@@ -3809,9 +4002,22 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         """Keep one spare beside the current zone: follow it, or start it when the session allows."""
         report = getattr(self, 'spare_report', None)
         now = time.monotonic()
-        if report is None or report['requested'] is not True or now < self.spare_next:
+        if report is None or now < self.spare_next:
             return
         self.spare_next = now + SPARE_TICK_SECONDS
+        # 14.0.11 (review, findings 3 and 4): the zone left behind gives way and a memory warning is
+        # answered whether or not a spare is wanted.
+        self.tick_stopping()
+        pressure = self.memory_pressure_state()
+        cleanup = self.tick_zone_cleanup()
+        if report['requested'] is not True:
+            return
+        report['memory_pressure_state'] = pressure
+        if cleanup is not None:
+            # The step that used to be part of asking for a spare has just run; its answer stands
+            # for this tick (the DbServer is asked where the hero is once, not twice).
+            report['waiting_reason'] = cleanup
+            return
         spare = self.spare
         if spare is not None:
             try:
@@ -3832,7 +4038,8 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                                     available_memory_mib_when_warm=available_memory_mib())
                     self._spare_event('warm', spare, warm_seconds=round(now - spare['launch_monotonic'], 3))
                 spare['waiting_scan_offset'] = len(output)
-            else:
+            elif pressure is None:
+                # Optional work: not during a memory warning or its quiet period.
                 self._check_graph_ahead(spare)
             return
         reason = self._spare_wait_reason(now)
@@ -3932,6 +4139,10 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
             return 'character_not_in_the_world'
         if self.pending is not None or self.stock_starts:
             return 'a_zone_is_starting'
+        if self.stopping_alive():
+            return 'a_zone_is_stopping'
+        if getattr(self, 'pressure', {}).get('until', 0) > now:
+            return 'memory_pressure'
         if (self.owner.args.state / 'character-logout.json').exists():
             return 'saving'
         if mission_map(self.active_map_id):
@@ -3945,8 +4156,8 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
             return 'server_without_the_spare_layer'
         if self._spare_tree()[0] is None:
             return 'no_prepared_tree'
-        if len(self.maps) > 1 + (1 if getattr(self, 'keep_previous_zone', False) else 0):
-            return self._make_room_for_spare(now)
+        if self.loaded_zone_count() > 1 + (1 if getattr(self, 'keep_previous_zone', False) else 0):
+            return self._make_room_for_spare(now) if len(self.maps) > 1 + (1 if getattr(self, 'keep_previous_zone', False) else 0) else 'a_zone_is_stopping'
         memory = available_memory_mib()
         if memory is None or memory < SPARE_MIN_AVAILABLE_MIB:
             return 'low_memory'
@@ -4090,30 +4301,41 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         account = character.ACCOUNT.encode()
         # Each console is read once: only what a server printed since the last poll (and a line's
         # length before it), every POLL_SECONDS of a session that may last hours.
+        # 14.0.11 (review of 14.0.10, finding 1): a read position belongs to one launch of a zone
+        # server, not to a map number. A zone that was stopped and started again prints into a new,
+        # shorter console; the position kept for the old one hid the returning hero's line.
         scanned = self.__dict__.setdefault('switch_scanned', {})
         found = self.__dict__.setdefault('switch_found', [])
+        printed = self.__dict__.setdefault('switch_console_launches', set())
+        owned_keys = set()
         for map_id, owned in self.maps.items():
             if owned.get('ready') is not True:
                 continue
             try:
+                key = (map_id, owned.get('launch_utc_ms'))
+                owned_keys.add(key)
                 output = owned['process'].output
-                start, end = max(0, scanned.get(map_id, 0) - 256), len(output)
-                if end <= scanned.get(map_id, 0):
+                start, end = max(0, scanned.get(key, 0) - 256), len(output)
+                if end <= scanned.get(key, 0):
                     continue
                 for match in CONSOLE_READY.finditer(bytes(output[start:end])):
                     if int(match[2]) == map_id and match[5] == account and int(match[3]) <= 65535:
                         entry = (int(match[1]), match[4].decode('ascii', 'replace'), map_id)
+                        printed.add(key)
                         if entry not in found:
                             found.append(entry)
-                scanned[map_id] = end
+                scanned[key] = end
             except (KeyError, AttributeError, TypeError, ValueError):
                 continue
+        for key in [key for key in scanned if key not in owned_keys]:
+            del scanned[key]
+        printed.intersection_update(owned_keys)
         del found[:-16]
         seen = [entry for entry in found if floor <= entry[0] <= now_ms + 999 and entry[1] != character.CHARACTER]
         now = time.monotonic()
-        if not seen and not found and now >= getattr(self, 'switch_names_next', 0):
-            # Zone servers without the console line (none of them has printed one): the stock entity
-            # log, read twice a minute here.
+        if not seen and not printed and now >= getattr(self, 'switch_names_next', 0):
+            # Zone servers without the console line (none of the loaded ones has printed one): the
+            # stock entity log, read twice a minute here.
             self.switch_names_next = now + 30
             for map_id, owned in self.maps.items():
                 if owned.get('ready') is True and supported(map_id):
@@ -4264,11 +4486,17 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         # 14.0.10 (Thor, 2026-12-15): Android ended the app as "low memory" eight seconds after a hero made in
         # the session entered Nova Praetoria, with Atlas Park's server (the hero left behind) still loaded
         # beside it. A zone the new hero is not in gives its memory back now; it starts again when asked.
-        row['zones_stopped'] = self.stop_zones_left_behind('hero_switched_to_' + str(self.active_map_id))
+        # 14.0.11 (review, finding 2): only when the hero left behind was read back saved. Otherwise its
+        # zone stays until the ordinary cleanup has the DbServer's answer (tick_zone_cleanup).
+        if saved is not None:
+            row['zones_stop_requested'] = self.stop_zones_left_behind('hero_switched_to_' + str(self.active_map_id))
+        else:
+            row['zones_stop_deferred'] = 'the_hero_left_was_not_read_back_saved'
         self.ctx.event('hero_switched', format=1, session_id=self.owner.args.session_id,
                        character_id=target_id, name=character.CHARACTER, account=character.ACCOUNT,
                        map_id=self.active_map_id, from_character_id=left_id, from_rows_verified=saved is not None,
-                       switches=len(switches))
+                       switches=len(switches), zones_stop_requested=row.get('zones_stop_requested'),
+                       zones_stop_deferred=row.get('zones_stop_deferred'))
         return True
 
     def stop_zones_left_behind(self, reason):
@@ -4282,8 +4510,8 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
             return stopped
         for other in sorted(set(self.maps) - {self.active_map_id} - set(getattr(self, 'stock_starts', ()) or ())):
             try:
-                self._evict_map(other, reason)
-                stopped.append(other)
+                if self._evict_map(other, reason):
+                    stopped.append(other)
             except (base.DiagnosticError, OSError, KeyError, AttributeError):
                 continue
         return stopped

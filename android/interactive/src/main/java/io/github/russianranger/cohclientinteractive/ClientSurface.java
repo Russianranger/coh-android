@@ -270,6 +270,28 @@ public final class ClientSurface extends SurfaceView implements SurfaceHolder.Ca
         scheduleRender();
     }
 
+    /**
+     * 14.0.11 (review of 14.0.10, finding 5): a frame the decoder has already copied for its
+     * listeners (InteractiveRfbClient.Listener: "a private snapshot and will never be modified") is
+     * presented as it is. Copying it again made a second whole image for every update the screen
+     * showed: at 1280 by 720 and 60 updates a second about 210 MiB a second of extra allocation
+     * (the review's desktop measurement). Only for an array nobody writes to afterwards.
+     */
+    public void setFrameSnapshot(int[] argb, int width, int height, long sequence) {
+        if (argb == null || width < 1 || height < 1 || width > InteractiveRfbClient.MAX_WIDTH
+                || height > InteractiveRfbClient.MAX_HEIGHT || argb.length != width * height || sequence < 0)
+            throw new IllegalArgumentException("Invalid client frame");
+        synchronized (pendingLock) {
+            if (session == null) return;
+            pending = new Frame(session, argb, width, height, sequence);
+            if (capturePending && captureWork != null) {
+                if (captureWork.framesDuringCopy < Integer.MAX_VALUE) captureWork.framesDuringCopy++;
+                captureWork.pendingFramesPeak = 1; // Only the newest frame is retained.
+            }
+        }
+        scheduleRender();
+    }
+
     private void scheduleRender() {
         synchronized (pendingLock) {
             if (renderPosted) return;
