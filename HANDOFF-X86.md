@@ -623,6 +623,48 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 14.0.13 (128): the Kings Row graph installer runs again, and is tested for real
+
+**Review of 14.0.12 by "Astra" (2026-12-17, read-only, no device test; pasted in the conversation).** P0:
+`kings_row_beacon_package.install` did `_inventory=inventory` and then defined a nested `def inventory`, so the name
+was local and unset: UnboundLocalError at its first step, with every argument set, in King's Row's own tree and in
+the shared one. `_check_graph_ahead` puts map 5 first, so a session with a warm spare could end while the hero stood
+in another zone; neither `_route_kings_row` nor the check ahead caught that exception type. **14.0.12 was never
+tested on the Thor; the owner was told to skip it.** Why the tests passed: `test_stock_travel` mocked
+`install_zone_beacon_graph`, `test_zone_beacons` read source text.
+
+**Changes (guest only; client patches, Java and server are 14.0.12's).**
+- The three inventory passes call the module's `inventory(..., allowed_extra_any=allowed_extra_any)` by name.
+- `tools/android/interactive/test_kings_row_graph_install.py`: a real manifest, lock, archive and tree (122 inputs);
+  nothing of the package mocked. Own tree cold and from its receipt, strict about extras; shared tree with zone and
+  mission extras; changed input cold and after a receipt; unknown geometry; missing input; missing manifest; wrong
+  lock; interrupted; then through `LocalCharacterServer.install_zone_beacon_graph(5)` with the real
+  `zone_index`/`mission_index` lists, and through `_route_kings_row`. 9 of the first 10 fail on 14.0.12's file.
+  In `armport-build.yml` ("ArmPort Kings Row graph installer, run for real") and in `allsuites.sh`.
+- `/home/claude/scratch/tools/shadowcheck.py` (local, in `allsuites.sh`): a function that reads a module-level
+  name before binding it locally. Flags 14.0.12's line 98; the tree is clean.
+- `_route_kings_row`, `install_kings_graph_on_zone_tree`, `_check_graph_ahead`: `except Exception` after
+  `except base.Cancelled: raise`; recorded with `error_type`; the route falls back, the check ahead stops.
+- `_stop_and_follow(role, map_id, owned, reason)`: used by `_drop_spare` (was: forgotten on OSError, "dropped",
+  replacement admitted; now tracked, `spare_stop_refused`, row `stop_refused`), by `stop_unrequested_early_zone`
+  (was: marked ended while starting) and by the early zone's failure path.
+- `_start_stock_map`: evictions, then the King's Row route, then `_wait_for_room`. Rows: `kings_row_route_seconds`,
+  `before_launch_seconds`, and at ready `ready_since_request_seconds` (from `requested_utc_ms`); `ready_seconds`
+  keeps its meaning (from the launch).
+- `note_kings_beacons`: keyed by `launch_utc_ms` (`beacons_launch_utc_ms`, `beacons_verdicts`).
+- `read_back_after_client_quit`: a `None` from `validate_character_rows` is "not yet" (`rows_incomplete`).
+- Tests: `test_several_heroes` leaked `COH_EARLY_ZONE=1` (a `with` around a fixture that registers its own patch);
+  both orders of `test_several_heroes`/`test_dynamic_initial_map` pass now.
+- Sheet: "Restore recommended options" unticks the four test options; step 4 says to tick them again.
+- Not done: `_wait_for_room` is still synchronous (0.1 s polls, cancel checked; no memory or save handling inside).
+
+**CI at `10fb7862c`**, every run first try: build 50004085959, switch probe 50019537277, mission and controller
+50027670299, runtime 50033916692, APK 50040548563 (94,155,352 bytes, sha256
+`b4e3cdc37be0b570a6127af035a880cd1b8083e703865402becad7507b4d2140`, signer unchanged, 54 guest files equal the commit).
+The 54 runtime scripts were extracted from the released APK and the installer tests run on them: 17 passed.
+
+**Tests.** `allsuites`: armport 788 OK, tools/android 203 OK, javac 243, shadowcheck 0.
+
 ## 14.0.12 (127): a trip waits for its slot, Kings Row on the shared zone tree, the second screen's folder
 
 **Thor, 14.0.11 (owner, 2026-12-16; exports in `/home/claude/scratch/exp1411/a` (setup) and `b` (play, session
