@@ -623,6 +623,60 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 14.0.14 (129): a base saves at every edit, pinch zoom on the panel map, Kings Row login on the shared tree
+
+**Thor, 14.0.13 (owner, 2026-12-17; exports in `/home/claude/scratch/exp1413/a..d`: a setup, b 11:39 UTC a Kings
+Row login then Skyway (options not restored), c 11:48 the main session, d 12:04 a Kings Row login ended with the
+game's Quit).** "This run went extremely smooth throughout"; the second-screen map "works wonderfully", powers
+"much more responsive"; asked for pinch zoom; the base room was not saved, twice.
+- c: `kings_row_tree` route `zones`, graph `installed_verified_graph` (8,396 inputs, 500,747,706 bytes, 57.5 s, by
+  the check ahead), `kings_row_beacons` `loaded` for both launches. Client request to arrival: 7->5 19.3 s (warm
+  spare, ready 17.1), 5->915 10.8, ->7 43.4 (fresh, `waited_for_room` 0.202), 7->915 17.1, ->5 42.3 (fresh).
+  Five stop/stopped pairs. MemAvailable min 5,193 MiB. 0 expression errors. Companion: WANTED on=1, MAP x4, COMMAND x3.
+- **Base not saved.** `logs/dbserver/supergroup_*.log`: `Base:Room:Buy ... Studio_3x3_I14 bought for 81250 prestige`
+  at 11:56:00; `entity_*.log`: `Base:Save ... 20000 old prestige + 0 prestige diff` at 11:55:47 and none after.
+  `sgroup_SaveBase` (`MapServer/src/entity/SgrpServer.c:3177`) saves on an edit only when forced or more than 600 s
+  after the last save; the forced save is in `returnAllPlayers` (ordinary shutdown), which a SIGTERM never reaches.
+- Prestige: `sgCanAffordPrice`/`sgSpendPrestige` (`MapServer/src/bases/baseserver.c`) are free for
+  `access_level >= BASE_FREE_ACCESS`; the heroes have access level 9 (`DefaultAccessLevel 9`). Unchanged; the owner
+  has been asked whether to enforce prices.
+- b, d: `kings_row_tree` `possible=false`, `needs_the_games_own_zone_travel`: decided at the early zone start,
+  before `manual_atlas_startup['external_maps']` exists, and kept. Own tree: preparation 23-25 s (cache reused, no
+  stale bins), early zone ready 72-103 s.
+- d: `ArmPort dialog: QuitNow`; failure "Actual CoH window or startup evidence disappeared during observation"; no
+  `client_quit_save` (the 14.0.12 hook was only before "client exited").
+- c: guest passed and saved; app: "The guest completed, but its current-session client evidence did not match this
+  APK". `client_windows` title `City of Heroes : City_Zones/City_01_02/City_01_02.txt  PID: 616*`;
+  `ClientAcceptance.windowTitle` had no `\*?`. The one cause found (other predicates of `guestAccepted` not replayed).
+- One `memory_pressure` row: `critical`, level 15, 7,983 MiB available (no spare to release at that moment).
+
+**Changes.**
+- Server patch `patches/mapserver-single-player/0002` == client `armport/patches/0136` (7 files now:
+  `MapServer/src/entity/SgrpServer.c` added): `save = true;` after the timer block of `sgroup_SaveBase`.
+  `UNLOCK_PATCH` digest `b5e9331d…eb87b`, `SGRPSERVER` in `prepare_server_metrics_source.py`, `UNLOCK_SOURCES` in the
+  contract, host checks regenerated.
+- `CpCompanion.MapView`: `ScaleGestureDetector` (1x to `MAX_ZOOM` 8x about the focus), `GestureDetector` (drag when
+  zoomed, double tap resets), `clampPan`, clip to the fitted rectangle, reset when `mapPicture` changes.
+- `kings_row_shared_possible`: `stock['requested'] is True` instead of `stock_travel_active()`.
+- `character_creation_diagnostic.read_back_after_quit` in the session's `except Exception` handler, for both
+  `QUIT_FAILURES`; waits up to 8 s for the client's exit; only code 0 is a quit; once. The call in
+  `client_interactive_diagnostic` is removed.
+- `ClientAcceptance.windowTitle`: `"\\*?"` after the PID in both patterns; `test_acceptance.py` cases `pid_star`,
+  `menu_star` (accepted), `pid_two_stars`, `pid_star_text` (refused), run in the real Java.
+- `memory_pressure_state`: a fresh warning is acted on only under `PRESSURE_CRITICAL_ROOMY_MIB`/`PRESSURE_LOW_ROOMY_MIB`
+  (7,168; the December closes came at 4.9-5.7 GB); otherwise a row `kind: ignored`.
+
+**CI at `7872f889b`.** Build 50055334115; switch probe 50074271790; mission and controller 50084751492; runtime
+50093121898 FAILED in the creation session: host script `ValueError: Costume page (HEAD/WEAPONS/Colors) not reached
+after body_next` (zone server load 372 s on that runner; guest only "Cancellation requested"); not explained; rerun
+50097990265 passed. APK 50105808317 (94,155,352 bytes, sha256
+`253cb83387e10f5b63b14e6b402fbf561abe62a1c4e6d6c7406b64cfc0f7b9aa`, signer unchanged, 54 guest files equal;
+`game-package.json` in the trusted server names `SgrpServer.c` and the patch digest; packaged installer tests 17 pass).
+
+**Tests.** `allsuites`: armport 791 OK, tools/android 203 OK (`test_diagnostic.WineProcessOwnerTests` hit a `/proc`
+race once here and passed on rerun), javac 245, shadowcheck 0. New: `Thor14013` in
+`armport/tests/test_new_hero_in_session.py`, the 14.0.14 block in `test_stock_travel.py`.
+
 ## 14.0.13 (128): the Kings Row graph installer runs again, and is tested for real
 
 **Review of 14.0.12 by "Astra" (2026-12-17, read-only, no device test; pasted in the conversation).** P0:
