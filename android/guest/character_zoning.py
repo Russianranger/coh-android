@@ -1785,8 +1785,10 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                 or same_zone(map_id, requested_map_id)):
             return False
         self.maps.pop(map_id, None)
-        if owned['process'].process.poll() is None:
-            owned['process'].process.terminate()
+        # 14.0.13 (review of 14.0.12): this server was marked ended while its process could still be
+        # alive, so the chosen hero's zone started beside it unseen. It is followed to its exit like
+        # every stopped zone, also when the request raises; the chosen zone's start waits for it.
+        self._stop_and_follow('zone', map_id, owned, 'the_player_chose_a_hero_in_another_zone')
         path = owned['progress_path']
         if path.exists() or path.is_symlink():
             path.rename(path.with_name(path.name + '.early-stopped'))
@@ -2377,8 +2379,7 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         # The early server is gone: the game is told about any request it made for it, and the
         # next Enter Game starts the zone the ordinary way.
         self.maps.pop(map_id, None)
-        if owned['process'].process.poll() is None:
-            owned['process'].process.terminate()
+        self._stop_and_follow('zone', map_id, owned, 'the_early_zone_failed')
         path = owned['progress_path']
         if path.exists() or path.is_symlink():
             path.rename(path.with_name(path.name + '.early-stopped'))
@@ -3438,8 +3439,10 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                     reason = 'graph_not_verified'
             except base.Cancelled:
                 raise
-            except (base.DiagnosticError, OSError, ValueError, KeyError, TypeError, AttributeError) as failure:
-                reason = 'shared_tree_failed: ' + str(failure)[:160]
+            except Exception as failure:
+                # Anything at all (14.0.12: an UnboundLocalError in the installer ended the session):
+                # King's Row then starts from its own tree, and the report says why.
+                reason = 'shared_tree_failed: %s: %s' % (type(failure).__name__, str(failure)[:160])
             if route != 'zones':
                 self.kings_shared['possible'] = False       # its own tree for the rest of the session
             self._kings_report(route=route, reason=reason, route_seconds=round(time.monotonic() - started, 3),
@@ -3468,7 +3471,10 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         """
         state = getattr(self, 'kings_shared', None)
         owned = self.maps.get(5)
-        if state is None or owned is None or not MAPS[5].get('shared_zone_tree') or state.get('beacons') is not None:
+        # 14.0.13: once per launch, not once per session: a second King's Row server that refuses
+        # the graph was reported as "loaded" by the first one's verdict (review of 14.0.12).
+        if (state is None or owned is None or not MAPS[5].get('shared_zone_tree')
+                or state.get('beacons_launch_utc_ms') == owned.get('launch_utc_ms', 0)):
             return
         try:
             text = bytes(owned['process'].output[-262144:])
@@ -3480,7 +3486,8 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
             verdict = 'loaded'
         else:
             return
-        self._kings_report(beacons=verdict)
+        self._kings_report(beacons=verdict, beacons_launch_utc_ms=owned.get('launch_utc_ms', 0),
+                           beacons_verdicts=state.get('beacons_verdicts', 0) + 1)
         if verdict == 'not_loaded':
             state['possible'] = False
             try:
@@ -3788,6 +3795,31 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
             pass
         return waited
 
+    def _stop_and_follow(self, role, map_id, owned, reason):
+        """Ask a process this session owns to stop and follow it to its exit. The refusal's name, or None.
+
+        For the stops that are not _evict_map's (a spare, a zone started beside the client): asked
+        once here; tick_stopping asks again and kills; stopping_alive counts it until it has gone,
+        whether or not this first request went through. Never an error.
+        """
+        try:
+            process = owned['process'].process
+            if process.poll() is not None:
+                return None
+            refused = None
+            try:
+                process.terminate()
+            except OSError as failure:
+                refused = type(failure).__name__
+            self.__dict__.setdefault('stopping', []).append({
+                'role': role, 'map_id': map_id, 'owned': owned, 'reason': reason, 'requested': time.monotonic(),
+                'requested_utc_ms': int(time.time() * 1000), 'retried': 0})
+            self._stopping_event(role + ('_stop_refused' if refused else '_stop_requested'), map_id, owned, reason,
+                                 **({'error': refused} if refused else {}))
+            return refused
+        except (AttributeError, KeyError, TypeError):
+            return None
+
     def _stopping_event(self, name, map_id, owned, reason, **more):
         try:
             self.ctx.event(name, format=1, session_id=self.owner.args.session_id, map_id=map_id,
@@ -3936,11 +3968,16 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         map_id = entry['map_id']
         row = self._stock_row(entry)
         self.stock_start_began = None
+        received = time.monotonic()
+        # 14.0.13 (review of 14.0.12): the idle zone is asked to stop first, so it goes while King's
+        # Row's graph is checked; and what happens before the launch is timed, not hidden: the
+        # start's `ready_seconds` began after the check and the wait (5.0 reported for 58.3 elapsed).
+        for other in plan['evict']:
+            self._evict_map(other, 'room_for_' + str(map_id))
         if map_id == 5 and plan['tree'] == 'zones':
             # The shared tree only with the graph verified there; else its own tree, as before.
             plan['tree'] = self._route_kings_row()
-        for other in plan['evict']:
-            self._evict_map(other, 'room_for_' + str(map_id))
+            row['kings_row_route_seconds'] = round(time.monotonic() - received, 3)
         # 14.0.12 (Thor 14.0.11, 2026-12-17 01:38:41 UTC): the base asked to stop for King's Row
         # still counted 5 ms later, the launch was refused ("Map failed to start") and the trip was
         # lost; the base had gone 3.3 s after. The trip now waits here for the real exit.
@@ -3948,6 +3985,7 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         if waited is not None:
             row['waited_for_room_seconds'] = waited
         started = self.stock_start_began = time.monotonic()
+        row['before_launch_seconds'] = round(started - received, 3)
         if plan.get('mission'):
             # The policy admitted it (admit_mission_request); the name is the DbServer's own.
             base_id = base_supergroup(entry.get('mission_map_name'), entry.get('mission_info'))
@@ -4102,21 +4140,19 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
 
     def _drop_spare(self, reason):
         spare, self.spare = self.spare, None
-        try:
-            if spare['process'].process.poll() is None:
-                spare['process'].process.terminate()
-                self.__dict__.setdefault('stopping', []).append({
-                    'role': 'spare', 'map_id': spare.get('assigned'), 'owned': spare, 'reason': reason,
-                    'requested': time.monotonic(), 'requested_utc_ms': int(time.time() * 1000), 'retried': 0})
-        except OSError:
-            pass
+        # 14.0.13 (review of 14.0.12): a spare whose stop request raised was forgotten while alive,
+        # reported as dropped, and a replacement could start beside it: three live servers. It is
+        # followed like any stopped process whether the request went through or not; while it lives
+        # no spare starts (_spare_wait_reason) and a trip waits for it (_wait_for_room).
+        refused = self._stop_and_follow('spare', spare.get('assigned'), spare, reason)
         for path in (spare['progress_path'], spare['assign_path']):
             try:
                 if path.exists() or path.is_symlink():
                     path.rename(path.with_name(path.name + '.dropped'))
             except OSError:
                 pass
-        self._spare_row(spare, outcome='dropped', reason=reason, ended_utc_ms=int(time.time() * 1000))
+        self._spare_row(spare, outcome='dropped', reason=reason, ended_utc_ms=int(time.time() * 1000),
+                        **({'stop_refused': refused} if refused else {}))
         self._spare_event('dropped', spare, reason=reason)
 
     def _spawn_spare(self, tree, runtime):
@@ -4338,9 +4374,12 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                 return
         except base.Cancelled:
             raise
-        except (base.DiagnosticError, OSError, ValueError, KeyError, TypeError, AttributeError) as failure:
+        except Exception as failure:
+            # Optional work never ends a session (14.0.13): whatever went wrong is recorded and
+            # nothing more is checked ahead in this session. A stop or a cancel still passes above.
             if len(report) < SPARE_GRAPHS_AHEAD_REPORT:
-                report.append({'map_id': None, 'status': 'error', 'error': str(failure)[:160]})
+                report.append({'map_id': None, 'status': 'error', 'error_type': type(failure).__name__,
+                               'error': str(failure)[:160]})
             state['order'] = []                                 # stop trying in this session
 
     def _spare_wait_reason(self, now):
@@ -4428,6 +4467,9 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                     self.mark_startup_timing(self.maps[map_id].get('startup_timing'), 'map_ready_observed', now=now)
                     supervisor.start_ready(entry, elapsed_seconds=now - state['started'])
                     row.update(ready=True, ready_seconds=round(now - state['started'], 3))
+                    # From the game's request (as the supervisor saw the DbServer's line) to ready.
+                    if type(row.get('requested_utc_ms')) is int:
+                        row['ready_since_request_seconds'] = round((int(time.time() * 1000) - row['requested_utc_ms']) / 1000, 3)
                     continue
                 if now >= state['deadline']:
                     failure = 'not ready within %d s' % zone_travel.START_SECONDS
@@ -4613,8 +4655,10 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                         saved = character.validate_character_rows(self.character_rows(hero), self.baseline, self.inventory(),
                             self.schema['expected_attributes'], self.auth_id, existing_identity=before['identity'],
                             expected_login_count=before['login_count'] + logins)
-                        record.update(rows_verified=True, login_count=saved['login_count'])
-                        break
+                        if saved is not None:
+                            record.update(rows_verified=True, login_count=saved['login_count'])
+                            break
+                        problem = 'rows_incomplete'             # 14.0.13: not there yet; asked again
                     except base.Cancelled:
                         raise
                     except base.DiagnosticError as error:

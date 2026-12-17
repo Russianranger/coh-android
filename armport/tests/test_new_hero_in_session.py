@@ -257,8 +257,41 @@ class Thor14011(unittest.TestCase):
                                    (0, {'created_in_session': True}, 'a_hero_made_in_this_session_has_no_earlier_rows_to_compare')):
             record = make(**more).read_back_after_client_quit(code)
             self.assertEqual((record['rows_verified'], record['reason']), (None, reason))
+        # 14.0.13 (review of 14.0.12): the validator answers None for rows that are not complete yet;
+        # that ended the polling with a TypeError. It is asked again within the same 20 seconds.
+        value = make()
+        with mock_patch.object(zoning.character, 'validate_character_rows', side_effect=[None, None, {'login_count': 9}]) as check, \
+                mock_patch.object(zoning.time, 'sleep'):
+            record = value.read_back_after_client_quit(0)
+        self.assertEqual((record['rows_verified'], record['login_count'], check.call_count), (True, 9, 3))
         value = make(); value.character_rows = Mock(side_effect=RuntimeError('sql'))
         self.assertEqual(value.read_back_after_client_quit(0)['reason'], 'read_back_failed')     # never an error
+
+    def test_a_login_zone_still_starting_is_followed_to_its_exit_when_another_hero_is_chosen(self):
+        # 14.0.13 (review of 14.0.12): it was marked ended while alive; the chosen zone started beside it.
+        sys.path.insert(0, str(ROOT / 'android/guest'))
+        import character_zoning as zoning
+        from unittest.mock import Mock
+        for refuses in (False, True):
+            value = zoning.LocalCharacterZoningServer.__new__(zoning.LocalCharacterZoningServer)
+            value.ctx, value.owner, value.map_process = Mock(), Mock(), None
+            process = Mock(); process.poll.return_value = None
+            if refuses:
+                process.terminate.side_effect = PermissionError('refused')
+            path = Mock(); path.exists.return_value = False; path.is_symlink.return_value = False
+            holder = Mock(); holder.process = process
+            value.maps = {7: {'early': True, 'early_requested_monotonic': None, 'ready': False,
+                              'process': holder, 'progress_path': path}}
+            value.initial_zone = {'activated': False, 'early_start': {'map_id': 7, 'started': True}}
+            value.creation_report = {}
+            self.assertTrue(value.stop_unrequested_early_zone(36))
+            self.assertEqual((sorted(value.maps), [(item['role'], item['map_id']) for item in value.stopping_alive()],
+                              value.loaded_zone_count()), ([], [('zone', 7)], 1))
+            names = [call.args[0] for call in value.ctx.event.call_args_list]
+            self.assertIn('zone_stop_refused' if refuses else 'zone_stop_requested', names)
+            process.poll.return_value = -15
+            value.tick_stopping()
+            self.assertEqual((value.stopping, value.loaded_zone_count()), ([], 0))
 
     def test_the_unused_login_zone_goes_when_the_player_enters_with_another_hero(self):
         sys.path.insert(0, str(ROOT / 'android/guest'))

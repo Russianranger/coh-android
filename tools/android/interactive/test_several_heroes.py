@@ -290,7 +290,12 @@ class SeveralHeroesTests(unittest.TestCase):
             value.connection_metadata()
 
     def test_the_zone_started_beside_the_client_makes_way_for_the_chosen_hero_s_zone(self):
-        with patch.dict('os.environ', {zoning.EARLY_ZONE_ENV: '1'}):
+        # 14.0.13: started before the fixture's own environment patch and stopped after it (cleanups run
+        # last first). As a `with` around the fixture it ended first, and the fixture's patch then
+        # put COH_EARLY_ZONE=1 back for every test that ran later (found by running suites in another order).
+        early = patch.dict('os.environ', {zoning.EARLY_ZONE_ENV: '1'})
+        early.start(); self.addCleanup(early.stop)
+        if True:
             value, sup = self.chosen()
             process = Mock(); process.poll.return_value = None
 
@@ -311,7 +316,12 @@ class SeveralHeroesTests(unittest.TestCase):
             self.assertEqual(value.dynamic_initial()['zone_servers_before_enter_game'], 0)
 
     def test_a_loaded_zone_beside_the_client_stays_and_the_chosen_hero_s_zone_becomes_the_session_s(self):
-        with patch.dict('os.environ', {zoning.EARLY_ZONE_ENV: '1'}):
+        # 14.0.13: started before the fixture's own environment patch and stopped after it (cleanups run
+        # last first). As a `with` around the fixture it ended first, and the fixture's patch then
+        # put COH_EARLY_ZONE=1 back for every test that ran later (found by running suites in another order).
+        early = patch.dict('os.environ', {zoning.EARLY_ZONE_ENV: '1'})
+        early.start(); self.addCleanup(early.stop)
+        if True:
             value, sup = self.chosen()
 
             def spawn(target, **keywords):

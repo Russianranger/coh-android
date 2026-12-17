@@ -455,7 +455,7 @@ class StockTravelTests(unittest.TestCase):
         for _ in range(4):
             self.tick(failing)
         self.assertEqual(len(calls), 1)
-        self.assertEqual(failing.spare_report['graphs_checked_ahead'], [{'map_id': None, 'status': 'error', 'error': 'gone'}])
+        self.assertEqual(failing.spare_report['graphs_checked_ahead'], [{'map_id': None, 'status': 'error', 'error_type': 'OSError', 'error': 'gone'}])
         self.assertIsNotNone(failing.spare)
         listing, calls = self.ahead_instance([73], {73: dict(self.REUSED)})
         listing.zone_graph_order = Mock(side_effect=AttributeError('no assets'))
@@ -1115,6 +1115,93 @@ class StockTravelTests(unittest.TestCase):
             value.note_kings_beacons()
             self.assertEqual((value.stock['kings_row_tree']['beacons'], (value.owner.root / zoning.KINGS_SHARED_FILE).exists()),
                              ('loaded', False))
+
+    # ---- 14.0.13: the review of 14.0.12 ---------------------------------------------------------
+    def test_an_unexpected_error_in_kings_rows_check_falls_back_and_never_ends_the_session(self):
+        # 14.0.12's installer raised UnboundLocalError: at a trip, and from the idle check ahead.
+        with patch.dict(zoning.MAPS[5]):
+            value, started = self.spare_instance()
+            value.kings_row_beacon_lock = {'manifest': {'sha256': 'a' * 64}}
+            value.zone_asset_document = {}
+            value.prepare_zone_runtime = Mock(return_value={'runtime': Path('/zones')})
+            value.install_zone_beacon_graph = Mock(side_effect=UnboundLocalError('inventory'))
+            self.assertEqual(value._route_kings_row(), 'kings_row')
+            row = value.stock['kings_row_tree']
+            self.assertEqual((row['route'], row['possible']), ('kings_row', False))
+            self.assertIn('UnboundLocalError', row['reason'])
+        with patch.dict(zoning.MAPS[5]):
+            value, started = self.spare_instance()
+            self.tick(value)
+            started[0][3].output += zoning.SPARE_WAITING
+            value.zone_tree_prepared = {'runtime': value.spare['runtime'], 'preparation': {}}
+            value.zone_graph_order = Mock(return_value=[7])
+            value._graphs_ahead_must_yield = Mock(return_value=False)
+            value.install_zone_beacon_graph = Mock(side_effect=UnboundLocalError('inventory'))
+            value.graphs_ahead = {'tried': set(), 'next': 0.0, 'order': None, 'rows': None, 'rows_until': 0.0, 'stopped': 0}
+            value._check_graph_ahead(value.spare)                # no exception leaves this
+            self.assertEqual(value.spare_report['graphs_checked_ahead'][-1]['error_type'], 'UnboundLocalError')
+            self.assertEqual(value.graphs_ahead['order'], [])    # nothing more ahead in this session
+            value.install_zone_beacon_graph = Mock(side_effect=zoning.base.Cancelled('stop'))
+            value.graphs_ahead['order'] = [7]
+            with self.assertRaises(zoning.base.Cancelled):
+                value._check_graph_ahead(value.spare)
+
+    def test_a_spare_that_refuses_to_stop_stays_owned_and_no_other_starts(self):
+        value, started = self.spare_instance()
+        self.tick(value)
+        process = started[0][3].process
+        process.terminate.side_effect = PermissionError('refused')
+        value._drop_spare('request_for_another_tree')
+        self.assertIsNone(value.spare)
+        self.assertEqual([(item['role'], item['reason']) for item in value.stopping_alive()], [('spare', 'request_for_another_tree')])
+        self.assertEqual(value.spare_report['starts'][0]['stop_refused'], 'PermissionError')
+        self.assertIn('spare_stop_refused', [call.args[0] for call in value.ctx.event.call_args_list])
+        self.tick(value); self.tick(value)
+        self.assertEqual((len(started), value.spare_report['waiting_reason']), (1, 'a_zone_is_stopping'))
+        process.poll.return_value = -9                          # gone at last
+        self.tick(value)
+        self.assertEqual((value.stopping, len(started)), ([], 2))
+
+    def test_the_time_before_a_launch_is_in_the_row_and_the_idle_zone_goes_before_the_check(self):
+        with patch.dict(zoning.MAPS[5]):
+            value, started = self.spare_instance()
+            value.spare_report['requested'] = False
+            value.zone_tree_for = lambda map_id: {1: 'atlas', 5: 'zones', 7: 'zones'}.get(map_id)
+            value.maps[7] = owned()
+            idle = value.maps[7]['process'].process
+            order = []
+            idle.terminate.side_effect = lambda: (order.append('stop'), setattr(idle.poll, 'return_value', -15))
+            value._route_kings_row = lambda: (order.append('check'), 'zones')[1]
+            value.query_count = 0
+            value.query = Mock(return_value='1 Name THORHERO Auth COHLOCAL Ip 127.0.0.1 MapId 1 SmapId 1 InMapXfer\n')
+            sup = self.supervisor(value)
+            value._spawn_map = lambda map_id, **keywords: (order.append('launch'),
+                                                           value.maps.__setitem__(map_id, owned(ready=False)))
+            sup.poll('\n' + supervisor.ACK + '\n' + self.publish(sup, 5, 5, 1))
+            value.serve_external_maps(sup)
+            self.assertEqual(order, ['stop', 'check', 'launch'])
+            row = value.stock['starts'][-1]
+            self.assertGreaterEqual(row['before_launch_seconds'], row['kings_row_route_seconds'])
+            self.assertIn("row['ready_since_request_seconds']", (ROOT / 'android/guest/character_zoning.py').read_text())
+
+    def test_each_kings_row_server_gets_its_own_verdict_about_the_graph(self):
+        with patch.dict(zoning.MAPS[5]):
+            value, started = self.spare_instance()
+            value.kings_row_beacon_lock = {'manifest': {'sha256': 'a' * 64}}
+            value.zone_asset_document = {}
+            value.prepare_zone_runtime = Mock(return_value={'runtime': Path('/zones')})
+            value.install_zone_beacon_graph = Mock(return_value={'verified': True, 'map_id': 5, 'status': 'reused_verified_graph'})
+            value._route_kings_row()
+            value.maps[5] = dict(owned(), launch_utc_ms=1000)
+            value.maps[5]['process'].output = bytearray(b'loading beacons.. done')
+            value.note_kings_beacons(); value.note_kings_beacons()
+            self.assertEqual((value.stock['kings_row_tree']['beacons'], value.stock['kings_row_tree']['beacons_verdicts']), ('loaded', 1))
+            value.maps[5] = dict(owned(), launch_utc_ms=2000)     # stopped and started again
+            value.maps[5]['process'].output = bytearray(b'Beacon file not loaded for map: maps/City_Zones/City_01_02')
+            value.note_kings_beacons()
+            self.assertEqual((value.stock['kings_row_tree']['beacons'], value.stock['kings_row_tree']['beacons_verdicts']), ('not_loaded', 2))
+            self.assertTrue((value.owner.root / zoning.KINGS_SHARED_FILE).is_file())
+            self.assertFalse(value.kings_row_shared_possible())
 
     def test_the_hero_reader_follows_a_restarted_zone(self):
         # Finding 1: a read position belongs to a launch, not to a map number.

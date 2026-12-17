@@ -3503,9 +3503,9 @@ class LocalCharacterServer(login.LocalLoginServer):
             result = dict(result, tree='zones')
         except base.Cancelled:
             raise
-        except (base.DiagnosticError, OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as failure:
-            result = {'format': 1, 'verified': False, 'map_id': 5, 'tree': 'zones',
-                      'status': 'not_installed', 'error': str(failure)[:300]}
+        except Exception as failure:                 # 14.0.13: any failure is "not verified", never the session's end
+            result = {'format': 1, 'verified': False, 'map_id': 5, 'tree': 'zones', 'status': 'not_installed',
+                      'error_type': type(failure).__name__, 'error': str(failure)[:300]}
         result['elapsed_seconds'] = round(time.monotonic() - started, 6)
         self.ctx.report['kings_row_shared_tree_graph'] = result
         return result

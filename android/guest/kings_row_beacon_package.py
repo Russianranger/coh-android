@@ -94,15 +94,15 @@ def install(archive,manifest_path,runtime,*,context,imported_inputs_readonly,loc
             allowed_extra_any=()):
     # allowed_extra_any (14.0.12): the shared zone tree's other pinned collision leaves; see
     # atlas.collision_input_snapshot. Empty for King's Row's own tree, as before.
+    # 14.0.13: 14.0.12 wrapped `inventory` in a nested function of the same name, which made the name
+    # local and unset at its first use: every call raised UnboundLocalError, in both trees. The
+    # module's function is called by name, with the extras, on each of the three passes below.
     started=time.monotonic();runtime=Path(runtime)
-    _inventory=inventory
-    def inventory(runtime,value,context,*,provider_records=None):
-        return _inventory(runtime,value,context,provider_records=provider_records,allowed_extra_any=allowed_extra_any)
     require(imported_inputs_readonly is True,'Qualified readonly Kings world required')
     lock_path=Path(lock_path) if lock_path else Path(manifest_path).with_name(LOCK)
     value,lock=read_manifest(manifest_path,lock_path)
     providers={} if source_input_proof is not None or input_proof_sink is not None else None
-    inputs,input_targets=inventory(runtime,value,context,provider_records=providers)
+    inputs,input_targets=inventory(runtime,value,context,provider_records=providers,allowed_extra_any=allowed_extra_any)
     targets={n:private_target(runtime,n,context) for n in value['files']};marker=private_target(runtime,MARKER,context)
     result={'format':1,'verified':True,'map_id':5,'map':MAP,'native_graph_readback_qualified':True,
         'physical_zoning_verified':False,'full_world_crc':value['native']['full_world_crc'],
@@ -137,7 +137,7 @@ def install(archive,manifest_path,runtime,*,context,imported_inputs_readonly,loc
         input_full_byte_proof_reuse_policy=shared_reason,
         input_full_byte_proof_reuse_basis=(source_input_proof.validation_basis if shared else 'all_destination_inputs_fully_hashed'))
     current_providers={} if providers is not None else None
-    require(inventory(runtime,value,context,provider_records=current_providers)[0]==inputs
+    require(inventory(runtime,value,context,provider_records=current_providers,allowed_extra_any=allowed_extra_any)[0]==inputs
         and current_providers==providers,'Kings inputs changed during proof')
     atlas.regular(archive,2*atlas.MAX_GRAPH,allow_shared_source=True)
     require(pin(archive,context)==lock['archive'],'Kings graph archive differs from APK lock')
@@ -161,7 +161,7 @@ def install(archive,manifest_path,runtime,*,context,imported_inputs_readonly,loc
                 target.chmod(0o400)
             else:atlas.atomic_bytes(target,raw);installed+=1
     current_providers={} if providers is not None else None
-    require(inventory(runtime,value,context,provider_records=current_providers)[0]==inputs
+    require(inventory(runtime,value,context,provider_records=current_providers,allowed_extra_any=allowed_extra_any)[0]==inputs
         and current_providers==providers,'Kings inputs changed before graph receipt')
     atlas.atomic_bytes(marker,canonical({'format':1,'policy':POLICY,'lock':lock,'inputs':inputs,
         'graphs':atlas.fingerprints(runtime,targets,context)}))
