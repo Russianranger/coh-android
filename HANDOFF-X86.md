@@ -623,6 +623,66 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 14.0.12 (127): a trip waits for its slot, Kings Row on the shared zone tree, the second screen's folder
+
+**Thor, 14.0.11 (owner, 2026-12-16; exports in `/home/claude/scratch/exp1411/a` (setup) and `b` (play, session
+87b2ff2f, 01:29-01:44 UTC)).** "Supergroup base did work ... going to kings row took forever. The first attempt said
+map not available"; then "second screen map did not show. I did not test the powers". A second review by "Astra"
+(`7c35da0e-...`, pasted in the conversation) covered the same session; the owner asked for everything in one release.
+- Session: Trallen in Nova Praetoria (36; the early zone had guessed Prima's Skyway City 7) -> switch to Prima (7,
+  warm spare, 10.4 s) -> base 915 (spare, 1.0 s) -> back to 7 -> Kings Row (5).
+- 01:38:41 "Map failed to start": plan `start 5 evict [915]`; `_evict_map` moved 915 to `stopping`; `_spawn_map`
+  required `loaded_zone_count() < 2` and saw 7 + the stopping 915: "Duplicate or unreviewed zoning MapServer launch",
+  `start_failed`, DbServer delink. 915 exited 3.3 s later. **A 14.0.11 regression.** (My first reading, that the base
+  was the occupied zone, was wrong: the hero was back in 7.)
+- 01:39:10 second ask: client `xfer.wait` -> `xfer.scene.done` 248.9 s. `kings_row_preparation.phase_seconds`:
+  `cold_server_data_mirror` 63.65, `kings_row_beacon_graph` 49.66 (8,396 inputs, 500 MB hashed); stale-bin pass
+  `every_bin` dropped `classes.bin` and `powers.bin` (about 57 s of parsing); spare 3 (tree `zones`) dropped
+  `request_for_another_tree`.
+- Second screen: client stdio has no `ARMPORT_COMPANION_*` line at all. `CpCompanion` was built with `getFilesDir()`;
+  the game's files are in `files/s` (`CpController.socketDir`). Wrong since 14.0.9: the panel's powers came from the
+  controller's HUD state, so only the map and the game's own lists were missing; 14.0.11's marker went to `files/` too.
+- 6,996 "Error evaluating expression: x" (verified count in `armport_stdio.txt`); session marked failed on the
+  game's own Quit (`COH_CLIENT_EXIT_V1 exit_code=0`); no memory warning, MemAvailable 5.5-9.7 GB.
+
+**Changes.**
+- `character_zoning._wait_for_room(map_id)`: after the evictions in `_start_stock_map`, and after a spare of another
+  tree is dropped, polls `tick_stopping` until nothing asked to stop is alive (`STOP_WAIT_POLL_SECONDS` 0.1), kills at
+  `STOP_WAIT_KILL_SECONDS` 8, raises "has not exited" at `STOP_WAIT_SECONDS` 25 (`zone_start_waited_in_vain`). Event
+  `zone_start_waited_for_room`; start row `waited_for_room_seconds`.
+- Kings Row: `zone_tree_for(5)` returns `zones` when `kings_row_shared_possible()` (zone assets, stock travel, graph
+  lock, no refusal file, not running from its own tree, env `COH_KINGS_ROW_SHARED_TREE` not `0`).
+  `_route_kings_row()` (from `_start_stock_map` and `_spawn_map`) prepares the zone tree and calls
+  `install_zone_beacon_graph(5)` -> `local_character_server.install_kings_graph_on_zone_tree`:
+  `kings_row_beacon_package.install` on the shared runtime with `allowed_extra_any` = zone and mission collision
+  files (`atlas.collision_input_snapshot`: declared inputs all required and hashed; only named extras tolerated).
+  Verified: `MAPS[5]['shared_zone_tree'] = True`; else own tree for the session (`MAPS[5]['port'] = 7003`).
+  `note_kings_beacons()` (each `tick_spare`): "Beacon file not loaded" writes `<root>/kings-row-shared-tree.json`
+  (refused, keyed by the graph manifest sha256). Report `stock['kings_row_tree']`, events `kings_row_tree`,
+  `kings_row_beacons`, report key `kings_row_shared_tree_graph`. 5 is first in `_check_graph_ahead`.
+  **Never run with a real tree**: CI has no zone assets, so there the route is `no_zone_assets` and nothing changes.
+- `ClientActivity`: `new CpCompanion(this,new File(getFilesDir(),"s"),...)`; `CpCompanion.poll` calls `wanted(true)`
+  each time; patch 0150 prints `ARMPORT_COMPANION_WANTED_V1 on=N` at every change.
+- `_make_room_for_spare`: `spare_room_arrival` gives each `active_since_monotonic` one question regardless of
+  `spare_room_next`. `enter_chosen_zone` stops an early zone the game never asked for
+  (`the_player_chose_a_hero_in_another_zone`, `initial['unused_early_zone_stopped']`), unless keep-previous is on.
+- Client patch 0151 (`Common/bases/basedata.c requirementsMet`): one token `x` returns true without the evaluator
+  (it read the word's pointer as a float: non-zero, so true, with an error). Client only; the server is unchanged.
+- `read_back_after_client_quit(exit_code)` (hook `client_exited` in `client_interactive_diagnostic`, wired in
+  `character_creation_diagnostic`): `validate_character_rows` with the expected LoginCount for up to
+  `HERO_SWITCH_SAVE_SECONDS`; report `client_quit_save`. The session still fails "client exited".
+- Not done: the own-tree Kings Row path (fallback) unchanged; tree preparation still blocks the loop; the review's
+  "repeat visit" measurement needs the owner.
+
+**CI at `53ff686a3`**, every run first try: build 49963744917, switch probe 49977106384, mission and controller
+49983092026, runtime 49987623962, APK 49992715109 (94,155,352 bytes, sha256
+`8581f2811862720f63f18089b944aa3939b037268ba2e247526bbf70291d4feb`, signer unchanged, 54 guest files equal).
+
+**Tests.** `allsuites`: armport 787 OK, tools/android 203 OK, javac 243. New: the 14.0.12 block in
+`test_stock_travel.py` (its `owned()` processes now exit on terminate unless `lingers=True`), `Thor14011` in
+`armport/tests/test_new_hero_in_session.py`, `test_tolerated_extra_leaves...` in `test_collision_input_snapshot.py`.
+`kings_row_beacon_package.py` added to `CHANGED_RUNTIME`.
+
 ## 14.0.11 (126): the second screen's map and taps, the review of 14.0.10
 
 **Thor, 14.0.10 (owner, 2026-12-16; exports in `/home/claude/scratch/exp1410/a,b`).** "Powers on second screen
