@@ -169,7 +169,9 @@ public final class ClientActivity extends Activity {
         if(!controller.loadError().isEmpty())Toast.makeText(this,controller.loadError()+" · using the default bindings",Toast.LENGTH_LONG).show();
         consolePort=new CpController(this,root,root.indexOfChild(cursor),controller,controllerOutput,getFilesDir(),consolePortHost());
         // 14.0.9 (owner, 2026-12-14): the second-screen companion; nothing of it exists without a second display or with its option off.
-        companion=new CpCompanion(this,getFilesDir(),new CpCompanion.Host(){
+        // 14.0.12: the game's files are in files/s (the guest's /presentation-socket), where the controller
+        // layer reads them. Since 14.0.9 the panel looked in files/, so it never saw the game's map or lists.
+        companion=new CpCompanion(this,new File(getFilesDir(),"s"),new CpCompanion.Host(){
             @Override public CpHudState hud(){return consolePort==null?CpHudState.EMPTY:consolePort.gameState();}
             @Override public boolean send(ClientCommands.Command command,String name){
                 return inputActive&&service!=null&&!textDialogVisible&&service.requestGameCommand(command,name);}

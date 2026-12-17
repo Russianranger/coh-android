@@ -162,7 +162,7 @@ def actual_targets(runtime, names, context):
 
 
 def collision_input_snapshot(runtime, selected, scopes, context, *, required=(), zone="Atlas", provider_records=None,
-                             allowed_extra=()):
+                             allowed_extra=(), allowed_extra_any=()):
     """Inventory and fingerprint one bounded collision namespace in one walk.
 
     DirEntry caches the type/target stat rather than rediscovering the same
@@ -174,6 +174,10 @@ def collision_input_snapshot(runtime, selected, scopes, context, *, required=(),
     them, or none): the mission collision files of a zone tree made with "Start mission maps".
     No zone map names them, so a zone's graph is the same with and without them; refusing the
     tree for them left every zone without its graph in 0.13.84-85 (Thor 20261126-014613).
+
+    allowed_extra_any (14.0.12): further leaves of which any may be there: King's Row's graph,
+    proved in its own tree, read in the shared zone tree, whose object library also holds the
+    other zones' pinned collision leaves. Every declared input is still required and hashed.
     """
     runtime = Path(runtime)
     declared = {name.casefold(): name for name in selected}
@@ -270,6 +274,9 @@ def collision_input_snapshot(runtime, selected, scopes, context, *, required=(),
             'Every required original Atlas geometry leaf must exist before graph installation')
     extra = set(actual) - set(declared)
     allowed = {name.casefold() for name in allowed_extra}
+    if allowed_extra_any:
+        tolerated = {name.casefold() for name in allowed_extra_any}
+        extra -= tolerated
     require(set(declared) <= set(actual) and not allowed & set(declared) and (not extra or extra == allowed),
             'Actual ' + zone + ' source inventory has no qualified native profile')
     return fingerprints_by_name, targets

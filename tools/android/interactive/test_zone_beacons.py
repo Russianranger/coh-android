@@ -881,10 +881,14 @@ class ZoneTreeGraphTests(unittest.TestCase):
         with self.assertRaises(self.server.base.Cancelled):
             self.run_install(cancelled)
 
-    def test_atlas_and_kings_row_are_not_shared_tree_zones(self):
-        for map_id in (1, 5):
-            result, _ = self.run_install(lambda *args, **kwargs: self.fail('no install'), map_id=map_id)
-            self.assertIsNone(result)
+    def test_atlas_is_not_a_shared_tree_zone_and_kings_row_brings_its_own_graph(self):
+        result, _ = self.run_install(lambda *args, **kwargs: self.fail('no install'), map_id=1)
+        self.assertIsNone(result)
+        # 14.0.12: King's Row's graph is its own pack's, checked in the shared tree by its own installer.
+        source = (host.ROOT / 'android/guest/local_character_server.py').read_text()
+        self.assertIn("        if map_id == 5 and key not in graphs:\n"
+                      "            graphs[key] = self.install_kings_graph_on_zone_tree(target, context)\n", source)
+        self.assertIn("allowed_extra_any=(*zone_index.COLLISION_FILES, *mission_index.COLLISION_FILES))", source)
 
     def test_each_shared_tree_zone_start_installs_its_graph_first(self):
         source = (host.ROOT / 'android/guest/character_zoning.py').read_text()

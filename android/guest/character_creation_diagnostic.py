@@ -453,6 +453,19 @@ class CharacterCreationDiagnostic(login.ClientLoginDiagnostic):
         # worker first so cleanup cannot race index publication or shared data.
         return super().cleanup()
 
+    def client_exited(self, exit_code):
+        """14.0.12: the game was closed from its own menu; the hero is read back before the servers stop."""
+        hook = getattr(getattr(self, 'local_server', None), 'read_back_after_client_quit', None)
+        if hook is None:
+            return
+        try:
+            hook(exit_code)
+        except base.Cancelled:
+            raise
+        except Exception as failure:                              # never in the way of the session's end
+            self.ctx.report['client_quit_save'] = {'format': 1, 'rows_verified': False, 'reason': 'hook_failed',
+                                                   'error_type': type(failure).__name__}
+
     def between_polls(self):
         """0.13.81: a zone start request is taken within half a second, not at the next inspection.
 

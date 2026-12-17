@@ -97,6 +97,12 @@ SPARE_SETTLE_SECONDS = 30          # in the zone this long before a spare starts
 SPARE_TICK_SECONDS = 5
 SPARE_ROOM_PROBE_SECONDS = 120     # the DbServer is asked where the hero is at most this often
 # 14.0.11 (review of 14.0.10): a stop request is followed to the exit, and a memory warning is answered.
+KINGS_SHARED_ENV = 'COH_KINGS_ROW_SHARED_TREE'   # 14.0.12: '0' keeps King's Row on its own tree
+KINGS_SHARED_FILE = 'kings-row-shared-tree.json'
+KINGS_SHARED_POLICY = 'kings_row_graph_verified_in_the_shared_zone_tree_else_its_own_tree_v1'
+STOP_WAIT_SECONDS = 25             # 14.0.12: a trip waits this long for the zone it displaces to exit
+STOP_WAIT_KILL_SECONDS = 8         # ... and kills a process that ignored the request for this long
+STOP_WAIT_POLL_SECONDS = 0.1
 STOP_RETRY_SECONDS = 10            # a zone server asked to stop and still there is asked again after this long
 STOP_RETRIES = 3                   # ... this many times; the last one kills
 PRESSURE_LOW_LEVEL = 10            # Android's TRIM_MEMORY_RUNNING_LOW
@@ -1577,6 +1583,21 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         initial = self.dynamic_initial()
         if initial is not None:
             initial.update(map_id=map_id, map_name=zone_name(map_id), left_loaded_zone_map_id=previous)
+        # 14.0.12 (second review, Thor 14.0.11): the zone started beside the client was the hero's
+        # the launch expected (Skyway City); the player entered with another (Nova Praetoria), and
+        # the unused server stayed loaded, 1.7 GB, until the spare's cleanup two minutes later.
+        # The game never asked for it and nobody is in it: it goes now, unless the owner keeps a
+        # zone left behind. A request for it later starts it like any zone (from the spare).
+        try:
+            left = self.maps.get(previous)
+            if (left is not None and left.get('early') is True and left.get('early_requested_monotonic') is None
+                    and previous not in self.stock_starts and not getattr(self, 'keep_previous_zone', False)
+                    and hasattr(self, 'stock')):
+                stopped = self._evict_map(previous, 'the_player_chose_a_hero_in_another_zone')
+                if initial is not None:
+                    initial['unused_early_zone_stopped'] = bool(stopped)
+        except (base.DiagnosticError, OSError, KeyError, AttributeError, TypeError):
+            pass
 
     def created_hero_supported(self):
         return self.dynamic_initial() is not None and self.stock_travel_active()
@@ -2512,6 +2533,8 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                 and self.loaded_zone_count() < 2 + (1 if getattr(self, 'keep_previous_zone', False) else 0),
                 'Duplicate or unreviewed zoning MapServer launch')
         require(cookie is None or type(cookie) is int and 0 < cookie < 2 ** 31, 'Invalid map start cookie')
+        if map_id == 5 and hasattr(self, 'stock'):
+            self._route_kings_row()                     # 14.0.12: sets MAPS[5] for one tree or the other
         if port is None:
             port = MAPS[map_id]['port'] or free_zone_port({owned.get('port', MAPS.get(other, {}).get('port'))
                                                           for other, owned in self.maps.items()})
@@ -3331,10 +3354,147 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         if map_id in (1, 101):
             return 'atlas'
         if map_id == 5:
+            if self.kings_row_shared_possible():
+                return 'zones'                      # 14.0.12; verified at the start (_route_kings_row)
             return 'kings_row' if getattr(self, 'monorail_qualified', False) is True else None
         if map_id in zone_index.ZONES and getattr(self, 'zone_asset_document', None) is not None:
             return 'zones'
         return None
+
+    # ---- King's Row from the shared zone tree (14.0.12) -----------------------------------------
+    def _kings_refusal_path(self):
+        return self.owner.root / KINGS_SHARED_FILE
+
+    def _kings_manifest_sha256(self):
+        try:
+            return self.kings_row_beacon_lock['manifest']['sha256']
+        except (AttributeError, KeyError, TypeError):
+            return None
+
+    def kings_row_shared_possible(self):
+        """Whether King's Row may be tried from the shared zone tree. Cheap: names and one small file.
+
+        Not while it runs from its own tree, not after a failed try in this session, and not
+        after a MapServer on the shared tree refused its graph (a file kept across sessions,
+        for this graph pack). Decided once per session until one of those happens.
+        """
+        state = self.__dict__.setdefault('kings_shared', {'possible': None, 'reason': None, 'route': None})
+        if state['possible'] is False:
+            return False
+        own = self.maps.get(5)
+        if own is not None and not MAPS[5].get('shared_zone_tree'):
+            return False
+        if state['possible'] is None:
+            reason = None
+            try:
+                if os.environ.get(KINGS_SHARED_ENV, '1') != '1':
+                    reason = 'switched_off'
+                elif getattr(self, 'zone_asset_document', None) is None:
+                    reason = 'no_zone_assets'
+                elif not self.stock_travel_active():
+                    reason = 'needs_the_games_own_zone_travel'
+                elif self._kings_manifest_sha256() is None:
+                    reason = 'graph_pack_not_qualified'
+                else:
+                    path = self._kings_refusal_path()
+                    if path.is_file() and not path.is_symlink() and path.stat().st_size <= 4096:
+                        earlier = json.loads(path.read_text())
+                        if (type(earlier) is dict and earlier.get('format') == 1 and earlier.get('refused') is True
+                                and earlier.get('manifest_sha256') == self._kings_manifest_sha256()):
+                            reason = 'refused_by_a_zone_server_earlier'
+            except (OSError, ValueError, AttributeError, TypeError):
+                reason = 'state_unreadable'
+            state.update(possible=reason is None, reason=reason)
+            self._kings_report()
+        return state['possible']
+
+    def _kings_report(self, **more):
+        state = self.kings_shared
+        state.update(more)
+        row = {'format': 1, 'policy': KINGS_SHARED_POLICY, **{k: v for k, v in state.items() if k != 'graph_full'}}
+        try:
+            self.stock['kings_row_tree'] = row
+        except (AttributeError, TypeError):
+            pass
+
+    def _route_kings_row(self):
+        """'zones' when King's Row's graph is verified in the shared zone tree, else 'kings_row'.
+
+        The work a start needs anyway: the shared tree (made once per session) and the graph
+        (hashed in full the first time, read back from its marker after that; the check ahead
+        does it while a spare waits). MAPS[5] follows: a shared zone takes the port of its launch.
+        """
+        if 5 in self.maps or 5 in self.stock_starts:
+            return 'zones' if MAPS[5].get('shared_zone_tree') else 'kings_row'
+        route, reason, graph = 'kings_row', None, None
+        if self.kings_row_shared_possible():
+            started = time.monotonic()
+            try:
+                runtime = self.prepare_zone_runtime()['runtime']
+                graph = self.install_zone_beacon_graph(5, runtime)
+                if isinstance(graph, dict) and graph.get('verified') is True and graph.get('map_id') == 5:
+                    route = 'zones'
+                else:
+                    reason = 'graph_not_verified'
+            except base.Cancelled:
+                raise
+            except (base.DiagnosticError, OSError, ValueError, KeyError, TypeError, AttributeError) as failure:
+                reason = 'shared_tree_failed: ' + str(failure)[:160]
+            if route != 'zones':
+                self.kings_shared['possible'] = False       # its own tree for the rest of the session
+            self._kings_report(route=route, reason=reason, route_seconds=round(time.monotonic() - started, 3),
+                               graph=None if not isinstance(graph, dict) else
+                               {k: graph.get(k) for k in ('status', 'verified', 'input_files_checked',
+                                                          'input_payload_bytes_hashed', 'elapsed_seconds', 'error')})
+            try:
+                self.ctx.event('kings_row_tree', format=1, session_id=self.owner.args.session_id, route=route,
+                               reason=reason, seconds=self.kings_shared.get('route_seconds'),
+                               graph_status=(graph or {}).get('status') if isinstance(graph, dict) else None)
+            except (AttributeError, TypeError):
+                pass
+        if route == 'zones':
+            MAPS[5]['shared_zone_tree'] = True
+        else:
+            MAPS[5].pop('shared_zone_tree', None)
+            MAPS[5]['port'] = zone_travel.FIXED_PORTS[5]
+        return route
+
+    def note_kings_beacons(self):
+        """What King's Row's server on the shared tree said about its graph, once (14.0.12).
+
+        "Beacon file not loaded": the world it built is not the one the graph was made for.
+        Pets and NPCs do not path on this visit; the shared route is switched off for this
+        graph pack (a small file), so the next start uses King's Row's own tree again.
+        """
+        state = getattr(self, 'kings_shared', None)
+        owned = self.maps.get(5)
+        if state is None or owned is None or not MAPS[5].get('shared_zone_tree') or state.get('beacons') is not None:
+            return
+        try:
+            text = bytes(owned['process'].output[-262144:])
+        except (AttributeError, TypeError, KeyError):
+            return
+        if b'Beacon file not loaded for map' in text:
+            verdict = 'not_loaded'
+        elif re.search(rb'loading beacons\.\. *done', text) is not None:
+            verdict = 'loaded'
+        else:
+            return
+        self._kings_report(beacons=verdict)
+        if verdict == 'not_loaded':
+            state['possible'] = False
+            try:
+                path = self._kings_refusal_path()
+                temporary = path.with_name(path.name + '.new')
+                temporary.write_text(json.dumps({'format': 1, 'refused': True, 'reason': 'beacon_file_not_loaded',
+                    'manifest_sha256': self._kings_manifest_sha256(), 'utc_ms': int(time.time() * 1000)}))
+                os.replace(temporary, path)
+            except OSError:
+                pass
+        try:
+            self.ctx.event('kings_row_beacons', format=1, session_id=self.owner.args.session_id, beacons=verdict)
+        except (AttributeError, TypeError):
+            pass
 
     def stock_occupied(self):
         """The zone the hero is on, asked of the DbServer when a request needs room.
@@ -3585,6 +3745,49 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         del self.stock['evictions'][:-32]
         return True
 
+    def _wait_for_room(self, map_id):
+        """Wait, bounded, until every process asked to stop has exited. Seconds waited, or None.
+
+        A request the policy admitted is kept, with its cookie, while the process it displaces
+        goes away: the stop was asked once (_evict_map); this follows it (tick_stopping), kills a
+        process that ignores the request after STOP_WAIT_KILL_SECONDS and gives up, with a reason
+        of its own, at STOP_WAIT_SECONDS. Nothing else starts meanwhile: the loop is here.
+        """
+        if not self.stopping_alive():
+            self.tick_stopping()
+            return None
+        began = time.monotonic()
+        killed = False
+        while True:
+            self.tick_stopping()
+            alive = self.stopping_alive()
+            waited = time.monotonic() - began
+            if not alive:
+                break
+            if waited >= STOP_WAIT_SECONDS:
+                self._stopping_event('zone_start_waited_in_vain', map_id, alive[0]['owned'], alive[0]['reason'],
+                                     waited_seconds=round(waited, 1), still_alive=len(alive))
+                raise base.DiagnosticError('A zone server asked to stop has not exited; the new zone was not started')
+            if waited >= STOP_WAIT_KILL_SECONDS and not killed:
+                killed = True
+                for item in alive:
+                    try:
+                        process = item['owned']['process'].process
+                        (process.kill if hasattr(process, 'kill') else process.terminate)()
+                        item['retried'] += 1
+                    except (OSError, AttributeError, KeyError, TypeError):
+                        pass
+            if getattr(self.ctx, 'cancelled', lambda: False)() is True:
+                raise base.Cancelled('Stopped while a zone server was exiting')
+            time.sleep(STOP_WAIT_POLL_SECONDS)
+        waited = round(waited, 3)
+        try:
+            self.ctx.event('zone_start_waited_for_room', format=1, session_id=self.owner.args.session_id,
+                           map_id=map_id, waited_seconds=waited, killed=killed)
+        except (AttributeError, TypeError):
+            pass
+        return waited
+
     def _stopping_event(self, name, map_id, owned, reason, **more):
         try:
             self.ctx.event(name, format=1, session_id=self.owner.args.session_id, map_id=map_id,
@@ -3733,8 +3936,17 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         map_id = entry['map_id']
         row = self._stock_row(entry)
         self.stock_start_began = None
+        if map_id == 5 and plan['tree'] == 'zones':
+            # The shared tree only with the graph verified there; else its own tree, as before.
+            plan['tree'] = self._route_kings_row()
         for other in plan['evict']:
             self._evict_map(other, 'room_for_' + str(map_id))
+        # 14.0.12 (Thor 14.0.11, 2026-12-17 01:38:41 UTC): the base asked to stop for King's Row
+        # still counted 5 ms later, the launch was refused ("Map failed to start") and the trip was
+        # lost; the base had gone 3.3 s after. The trip now waits here for the real exit.
+        waited = self._wait_for_room(map_id)
+        if waited is not None:
+            row['waited_for_room_seconds'] = waited
         started = self.stock_start_began = time.monotonic()
         if plan.get('mission'):
             # The policy admitted it (admit_mission_request); the name is the DbServer's own.
@@ -3788,6 +4000,7 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                     except (KeyError, TypeError, AttributeError):
                         pass
                     self._drop_spare('request_for_another_tree')
+                    self._wait_for_room(map_id)               # its memory really back before the start
                 self._spawn_map(map_id, cookie=entry['cookie'], port=port, options=options)
         finally:
             self.stock_spawn_timing = None
@@ -4008,6 +4221,7 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         # 14.0.11 (review, findings 3 and 4): the zone left behind gives way and a memory warning is
         # answered whether or not a spare is wanted.
         self.tick_stopping()
+        self.note_kings_beacons()
         pressure = self.memory_pressure_state()
         cleanup = self.tick_zone_cleanup()
         if report['requested'] is not True:
@@ -4092,6 +4306,8 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         try:
             if state['order'] is None:
                 state['order'] = self.zone_graph_order(self.active_map_id)
+                if self.kings_row_shared_possible() and 5 not in self.maps:
+                    state['order'].insert(0, 5)             # 14.0.12: King's Row's graph in the shared tree
             if state['rows'] is None or now >= state['rows_until']:
                 state['rows'], state['rows_until'] = {}, now + SPARE_GRAPHS_AHEAD_ROWS_SECONDS
             while state['order']:
@@ -4169,7 +4385,14 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         The DbServer says where the hero is (stock_occupied: the entity log lags by up to a
         minute); only a ready zone the hero is not on is stopped, and never without that answer.
         """
-        if now < self.spare_room_next:
+        # 14.0.12 (second review, Thor 14.0.11): the wait between two questions belonged to no
+        # arrival, so a hero who arrived within 120 s of the last question kept both zones loaded
+        # (Skyway City and King's Row, 1.7 GB each, at the end of that session). Every arrival
+        # gets one question of its own once it has settled; repeats for it stay 120 s apart.
+        arrival = getattr(self, 'active_since_monotonic', None)
+        if arrival != getattr(self, 'spare_room_arrival', None):
+            self.spare_room_arrival = arrival
+        elif now < self.spare_room_next:
             return 'resident_zone_still_running'
         self.spare_room_next = now + SPARE_ROOM_PROBE_SECONDS
         before = self.active_map_id
@@ -4357,6 +4580,62 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
             self.switch_waiting = None
             return False
         return self.switch_hero(entered[1], entered[2], entered[0], logs, now_ms)
+
+    def read_back_after_client_quit(self, exit_code):
+        """The player closed the game from its own menu: read the hero back before the servers stop.
+
+        Thor 14.0.11 (second review): "Quit" in the game ended the session as a failure ("client
+        exited") with the hero's last save, and a supergroup base's new room, never read back.
+        The game's own quit logs the hero out; the zone server hands it to the DbServer, which
+        writes it a moment later. Here the hero's rows are asked for until they show that logout
+        (identity, powers, costume and LoginCount, as at a hero switch), for at most
+        HERO_SWITCH_SAVE_SECONDS. The session still ends as "the client exited": this is evidence
+        about the save, recorded and reported, not a Save / Finish proof. Never an error.
+        """
+        record = {'format': 1, 'policy': 'hero_rows_read_back_after_the_games_own_quit_v1',
+                  'client_exit_code': exit_code, 'rows_verified': None, 'reason': None}
+        started = time.monotonic()
+        try:
+            if exit_code != 0:
+                record['reason'] = 'the_client_did_not_exit_cleanly'
+            elif not self.creation_report.get('connected_on_atlas'):
+                record['reason'] = 'no_hero_was_in_the_world'
+            elif getattr(self, 'created_in_session', False) or getattr(self, 'baseline_snapshot', None) is None:
+                record['reason'] = 'a_hero_made_in_this_session_has_no_earlier_rows_to_compare'
+            else:
+                hero, before = self.CHARACTER_ID, self.baseline_snapshot
+                logins = self.creation_report.get('logins_in_session', 1)
+                record.update(character_id=hero, map_id=self.active_map_id,
+                              expected_login_count=before['login_count'] + logins)
+                problem = None
+                while True:
+                    try:
+                        saved = character.validate_character_rows(self.character_rows(hero), self.baseline, self.inventory(),
+                            self.schema['expected_attributes'], self.auth_id, existing_identity=before['identity'],
+                            expected_login_count=before['login_count'] + logins)
+                        record.update(rows_verified=True, login_count=saved['login_count'])
+                        break
+                    except base.Cancelled:
+                        raise
+                    except base.DiagnosticError as error:
+                        problem = str(error)[:200]
+                    if time.monotonic() - started >= HERO_SWITCH_SAVE_SECONDS:
+                        record.update(rows_verified=False, reason='rows_did_not_show_the_logout_in_time', problem=problem)
+                        break
+                    time.sleep(1)
+        except base.Cancelled:
+            raise
+        except Exception as failure:                              # evidence only: the session is ending anyway
+            record.update(rows_verified=False, reason='read_back_failed', error_type=type(failure).__name__,
+                          problem=str(failure)[:200])
+        record['seconds'] = round(time.monotonic() - started, 3)
+        self.creation_report['client_quit_save'] = record
+        try:
+            self.ctx.report['client_quit_save'] = record
+            self.ctx.event('client_quit_save', session_id=self.owner.args.session_id, **record)
+        except (AttributeError, TypeError):
+            pass
+        return record
 
     def switch_hero(self, name, map_id, resume_ms, logs, now_ms):
         """See HERO_SWITCH_ENV. Returns False while the hero that was left is not yet committed (asked again next poll)."""

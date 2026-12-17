@@ -184,6 +184,7 @@ final class CpCompanion implements DisplayManager.DisplayListener {
 
     private final Runnable poll=new Runnable(){@Override public void run(){
         if(!polling||panel==null)return;
+        wanted(true);       // 14.0.12: again at every poll; a session start may clear or create the folder after the panel showed
         final File file=new File(folder,CpCompanionState.FILE_NAME);
         try{
             reader.execute(()->{

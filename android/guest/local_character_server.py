@@ -3447,6 +3447,8 @@ class LocalCharacterServer(login.LocalLoginServer):
         require(prepared is not None and Path(target) == prepared['runtime'], 'Zone graph outside the prepared shared zone tree')
         graphs = prepared['preparation'].setdefault('beacon_graph', {})
         key = str(map_id)
+        if map_id == 5 and key not in graphs:
+            graphs[key] = self.install_kings_graph_on_zone_tree(target, context)
         if key in graphs or map_id not in zone_beacon_package.WORLDS:
             return graphs.get(key)
         started = time.monotonic()
@@ -3466,6 +3468,46 @@ class LocalCharacterServer(login.LocalLoginServer):
         result['navigation_map_pack'] = 'bound' if navigation else 'not_imported'
         result['elapsed_seconds'] = round(time.monotonic() - started, 6)
         graphs[key] = result
+        return result
+
+    def install_kings_graph_on_zone_tree(self, target, context=None):
+        """King's Row's own verified graph, written into the shared zone tree (14.0.12).
+
+        Thor 14.0.11 (2026-12-17): a trip to King's Row took 249 s, 122 s of them making its own
+        server tree (a 64 s data mirror and 50 s of graph proof) before its MapServer started,
+        and 57 s more parsing powers its tree had no prepared copy of; no spare can serve another
+        tree. The shared zone tree already holds King's Row's 52 collision leaves (all of them
+        are among zone_index.COLLISION_FILES, pinned by the zone asset pack) and its map files.
+
+        The graph is the pack King's Row always used. Every one of its declared inputs must be in
+        the shared tree and is hashed in full against the manifest, as in its own tree; the only
+        difference is that the shared object library may also hold the other zones' and the
+        missions' pinned leaves, which King's Row's map does not name. The date file's CRC is the
+        manifest's; the MapServer compares it with the world it loads, and character_zoning reads
+        its console for "Beacon file not loaded" (then the shared route is off, see there).
+        Not verified here means: King's Row starts from its own tree, as before.
+        """
+        import kings_row_beacon_package
+        import mission_index
+        import zone_index
+        started = time.monotonic()
+        try:
+            require(getattr(self, 'kings_row_beacon_lock', None) is not None
+                    and getattr(self, 'zone_asset_document', None) is not None,
+                    "King's Row graph pack or zone assets are not qualified")
+            assets = self.owner.args.assets
+            result = kings_row_beacon_package.install(assets / kings_row_beacon_package.ARCHIVE,
+                assets / kings_row_beacon_package.MANIFEST, target, context=self.ctx if context is None else context,
+                imported_inputs_readonly=True, lock_path=assets / kings_row_beacon_package.LOCK,
+                allowed_extra_any=(*zone_index.COLLISION_FILES, *mission_index.COLLISION_FILES))
+            result = dict(result, tree='zones')
+        except base.Cancelled:
+            raise
+        except (base.DiagnosticError, OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as failure:
+            result = {'format': 1, 'verified': False, 'map_id': 5, 'tree': 'zones',
+                      'status': 'not_installed', 'error': str(failure)[:300]}
+        result['elapsed_seconds'] = round(time.monotonic() - started, 6)
+        self.ctx.report['kings_row_shared_tree_graph'] = result
         return result
 
     def zone_graph_with_receipt(self, package, source, target, map_id, context=None, rows=None):

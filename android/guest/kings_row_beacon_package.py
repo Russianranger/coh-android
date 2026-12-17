@@ -69,10 +69,11 @@ def read_manifest(path,lock_path):
     return value,lock
 
 
-def inventory(runtime,value,context,*,provider_records=None):
+def inventory(runtime,value,context,*,provider_records=None,allowed_extra_any=()):
     return atlas.collision_input_snapshot(runtime,value['input_files'],
         (('data/object_library',('.geo','.txt','.rootnames')),
-         ('data/maps/city_zones/city_01_02',('.txt',)),('data/tricks',('.txt',))),context,zone='Kings',provider_records=provider_records)
+         ('data/maps/city_zones/city_01_02',('.txt',)),('data/tricks',('.txt',))),context,zone='Kings',provider_records=provider_records,
+        allowed_extra_any=allowed_extra_any)
 
 
 
@@ -89,8 +90,14 @@ def private_target(runtime,name,context):
 
 
 def install(archive,manifest_path,runtime,*,context,imported_inputs_readonly,lock_path=None,
-            source_input_proof=None,source_cache_identity=None,owner_root=None,input_proof_sink=None):
+            source_input_proof=None,source_cache_identity=None,owner_root=None,input_proof_sink=None,
+            allowed_extra_any=()):
+    # allowed_extra_any (14.0.12): the shared zone tree's other pinned collision leaves; see
+    # atlas.collision_input_snapshot. Empty for King's Row's own tree, as before.
     started=time.monotonic();runtime=Path(runtime)
+    _inventory=inventory
+    def inventory(runtime,value,context,*,provider_records=None):
+        return _inventory(runtime,value,context,provider_records=provider_records,allowed_extra_any=allowed_extra_any)
     require(imported_inputs_readonly is True,'Qualified readonly Kings world required')
     lock_path=Path(lock_path) if lock_path else Path(manifest_path).with_name(LOCK)
     value,lock=read_manifest(manifest_path,lock_path)

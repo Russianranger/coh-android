@@ -1,7 +1,7 @@
 name: ArmPort Thor APK (M5 candidate)
 
 # User-authorized M5 development: build and sign COH Atlas
-# Gameplay 14.0.11, the 0.13.36 app plus the ARM64 client option, for the M5
+# Gameplay 14.0.12, the 0.13.36 app plus the ARM64 client option, for the M5
 # Thor play test. Uploads a workflow artifact; publish_release=true (only for a
 # user-approved candidate) also publishes it as a GitHub pre-release.
 on:
@@ -238,7 +238,7 @@ jobs:
               'target', 'status', 'source_commit', 'ndk_version', 'compiler', 'files', 'patches',
               'ioctl_command_filter_patch', 'corresponding_sources')}))
           EOF
-      - name: Build and sign COH Atlas Gameplay 14.0.11
+      - name: Build and sign COH Atlas Gameplay 14.0.12
         env: {COH_INTERACTIVE_KEYSTORE_PASSWORD: android}
         run: |
           mkdir -p out/thor
@@ -265,7 +265,7 @@ jobs:
             --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
             --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --keystore "$RUNNER_TEMP/coh-retained-signing/coh-client-interactive.jks" \
-            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-14.0.11.apk "${server_args[@]}"
+            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-14.0.12.apk "${server_args[@]}"
       - name: Remove retained signing material
         if: always()
         run: rm -rf "$RUNNER_TEMP/coh-retained-signing"
@@ -293,7 +293,7 @@ jobs:
           EOF
       - uses: actions/upload-artifact@v4
         with:
-          name: coh-atlas-gameplay-14.0.11-apk
+          name: coh-atlas-gameplay-14.0.12-apk
           path: out/thor/
           retention-days: 30
           if-no-files-found: error
@@ -308,25 +308,49 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: coh-atlas-gameplay-14.0.11-apk
+          name: coh-atlas-gameplay-14.0.12-apk
           path: apk
-      - name: Publish the 14.0.11 release
+      - name: Publish the 14.0.12 release
         env: {GH_TOKEN: '${{ github.token }}'}
         run: |
           set -euo pipefail
           cd apk
-          test -f COH-Atlas-Gameplay-14.0.11.apk
-          sha256sum COH-Atlas-Gameplay-14.0.11.apk > COH-Atlas-Gameplay-14.0.11.apk.sha256
+          test -f COH-Atlas-Gameplay-14.0.12.apk
+          sha256sum COH-Atlas-Gameplay-14.0.12.apk > COH-Atlas-Gameplay-14.0.12.apk.sha256
           # The pack this APK pins (its build report's record names the pack's release).
           pack=$(python3 -c "import json, sys; r = json.load(open('thor-apk-build-report.json')).get('navigation_map_pack'); print('https://github.com/' + sys.argv[1] + '/releases/tag/' + r['release_tag'] if r else 'its release (see the test sheet)')" "$GITHUB_REPOSITORY")
           cat > notes.md <<EOF
-          COH Atlas Gameplay 14.0.11 for the AYN Thor: single-player City of Heroes, client and servers on the device.
+          COH Atlas Gameplay 14.0.12 for the AYN Thor: single-player City of Heroes, client and servers on the device.
 
           Source ${GITHUB_SHA} on ${GITHUB_REF_NAME}; APK run ${GITHUB_RUN_ID}; qualified app runtime ${M4_RUN_ID}.
           In-place update over the installed app; it keeps app data, the saved hero and imported assets.
           The next release after 14.0.3 (Android version code 119 after 118), published as a full release like it.
 
-          New in 14.0.11 (owner on the Thor, 2026-12-16: "Powers on second screen activate with a
+          New in 14.0.12 (owner on the Thor, 2026-12-16, on 14.0.11: Kings Row "said map not
+          available", the second attempt "took forever", the second screen map "did not show";
+          and a second review of that session, all of it asked for in one release):
+          - "Map failed to start": a trip that displaces a loaded zone now waits the few seconds
+            until that zone's process has really gone, then starts. (14.0.11 counted the leaving
+            zone and refused the trip; the request was lost.)
+          - Kings Row is served from the shared zone tree like every other zone, when its
+            navigation graph checks out there; the warm spare can take it. If the check fails it
+            starts from its own tree as before. On the Thor that own tree cost 122 s before the
+            server started and 57 s more reading powers.
+          - Second screen: the panel now reads the folder the game writes to (since 14.0.9 it
+            looked one folder up, so it never saw the map or the game's lists), and keeps its
+            marker there. The game logs whether it sees the panel.
+          - The zone you left: each arrival gets its own "where is the hero" question after 30 s
+            (it could be put off for 120 s). A zone started at login for another hero than the one
+            you entered with is stopped at once.
+          - Supergroup base: 6,996 "Error evaluating expression" messages in one visit are gone
+            (rooms and plots that say "Requires x"; same answer as before, no error).
+          - Quit from the game's own menu: the hero is read back from the database before the
+            servers stop, and the result is in the report. The session still ends as "client exited".
+          - Not done: the Kings Row own-tree path itself is unchanged (it is the fallback).
+          - Not shown in CI: any of this on a device. CI has no shared zone tree, no second screen
+            and no third zone; Kings Row on the shared tree has run nowhere yet.
+
+          From 14.0.11 (owner on the Thor, 2026-12-16: "Powers on second screen activate with a
           delay, map on second screen never loads"; and the review of 14.0.10, all of it asked for):
           - Second screen: the zone map now appears in city zones (the game sent the picture but
             not the zone's bounds). A tap on a power or an inspiration goes to the game through a
@@ -808,7 +832,7 @@ jobs:
           Unchanged: any character name the game accepts, one hero per saved game; every zone can
           start; at most two zone servers (three with the optional one); supergroup bases are not served; the full-window view, gear button
           and controller.
-          Test sheet: THOR-TEST-14.0.11.md.
+          Test sheet: THOR-TEST-14.0.12.md.
           EOF
           if [ "$SERVER_OPTION" = true ]; then
             echo "Servers: the CI-built MapServer with trusted prepared data by default (device-run in 0.13.69); unticking Fast server runs the 0.13.36 MapServer." >> notes.md
@@ -817,7 +841,7 @@ jobs:
           else
             echo "Servers: shipping MapServer, so the prepared server caches still load. The Fast server option has no effect in this build." >> notes.md
           fi
-          gh release create "coh-atlas-gameplay-v14.0.11" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --latest --title "COH Atlas Gameplay 14.0.11" --notes-file notes.md \
-            COH-Atlas-Gameplay-14.0.11.apk COH-Atlas-Gameplay-14.0.11.apk.sha256
-          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v14.0.11"
+          gh release create "coh-atlas-gameplay-v14.0.12" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --latest --title "COH Atlas Gameplay 14.0.12" --notes-file notes.md \
+            COH-Atlas-Gameplay-14.0.12.apk COH-Atlas-Gameplay-14.0.12.apk.sha256
+          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v14.0.12"

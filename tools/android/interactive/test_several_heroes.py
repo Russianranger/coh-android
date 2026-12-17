@@ -338,7 +338,11 @@ class SeveralHeroesTests(unittest.TestCase):
             value.maps[5]['process'].output = bytearray()
             value.current_logs = Mock(return_value=[])
             self.assertTrue(value.observe_chosen_hero())
-            self.assertEqual((value.CHARACTER_ID, value.active_map_id, sorted(value.maps)), (2, 1, [1, 5]))
+            # 14.0.12 (Thor 14.0.11): the zone nobody entered and the game never asked for goes at once.
+            self.assertEqual((value.CHARACTER_ID, value.active_map_id, sorted(value.maps)), (2, 1, [1]))
+            self.assertEqual(([item['map_id'] for item in value.stopping], value.stock['evictions'][-1]['reason'],
+                              initial['unused_early_zone_stopped']),
+                             ([5], 'the_player_chose_a_hero_in_another_zone', True))
             self.assertEqual((initial['map_id'], initial['expected_map_id'], initial['left_loaded_zone_map_id']), (1, 1, 5))
             value.verify_initial_connection(initial)
             self.assertEqual(value.ready_floor_ms, launched - 999)

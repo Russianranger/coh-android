@@ -109,6 +109,29 @@ class CollisionInputSnapshotTests(unittest.TestCase):
                 ('data', 'Data')):
             (self.runtime / source).rename(self.runtime / destination)
 
+    def test_tolerated_extra_leaves_do_not_stand_in_for_a_declared_input(self):
+        # 14.0.12: King's Row's graph read in the shared zone tree, whose object library also
+        # holds other zones' pinned leaves. Any of the named extras may be there; nothing else.
+        other = 'data/object_library/buildings/style/deco/deco2/deco2.geo'
+        mission = 'data/object_library/missions/office/office.geo'
+        self.write(other, b'another zone')
+        with self.assertRaisesRegex(ERRORS, 'no qualified native profile'):
+            self.snapshot()
+        def tolerant(names):
+            return package.collision_input_snapshot(self.runtime, self.selected, SCOPES, Context(),
+                                                    required=self.required, allowed_extra_any=names)
+        observed, targets = tolerant((other, mission))                    # one of the two is there
+        self.assertEqual(set(observed), set(self.selected))               # the extras are no inputs
+        observed, _ = tolerant((other.upper(), mission, 'data/object_library/group/Building.GEO'))
+        self.assertEqual(set(observed), set(self.selected))               # a declared input may be named too
+        self.write('data/object_library/stranger/stranger.geo', b'unknown')
+        with self.assertRaisesRegex(ERRORS, 'no qualified native profile'):
+            tolerant((other, mission))
+        (self.runtime / 'data/object_library/stranger/stranger.geo').unlink()
+        (self.runtime / 'data/tricks/Trick.txt').unlink()                 # a declared input missing
+        with self.assertRaisesRegex(ERRORS, 'no qualified native profile'):
+            tolerant((other, mission))
+
     def test_exact_snapshot_matches_retained_inventory_with_mixed_case_directories(self):
         self.mixed_case_directories()
         old, old_targets = retained_inventory(self.runtime, self.selected, SCOPES, Context())

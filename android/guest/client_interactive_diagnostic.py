@@ -74,6 +74,9 @@ class ClientInteractiveDiagnostic(startup.ClientStartupDiagnostic):
     def between_polls(self):
         """Every pass of the loop (ten a second); the base session has nothing to do here."""
 
+    def client_exited(self, exit_code):
+        """The client's process has gone and is not started again; the base session has nothing to add."""
+
     WINE_TRACE_WORDS = re.compile(r'set_config|onfigure|delaying|ullscreen|net_wm_state|wm_state|whole_window|client_window|'
                                   r'xrandr|settings|esize_desktop|map_window|WindowPos|create_gl|drawable|monitor|virtual', re.I)
 
@@ -381,6 +384,7 @@ class ClientInteractiveDiagnostic(startup.ClientStartupDiagnostic):
                         registry_output = ''
                         console = None
                         continue
+                    self.client_exited(self.client.process.poll())
                     require(False, 'Actual CoH client exited during startup or observation')
                 require(self.xserver.process.poll() is None, 'Owned presentation display exited')
                 now = time.monotonic()

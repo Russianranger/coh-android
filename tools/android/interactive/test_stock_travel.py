@@ -1,5 +1,6 @@
 """The game's own zone travel: requested zones started with their cookie, two servers, arrival."""
 from pathlib import Path
+import json
 import sys
 import tempfile
 import time
@@ -24,9 +25,13 @@ def record(map_id, cookie, sequence):
             'command': COMMAND.format(map_id=map_id, cookie=cookie)}
 
 
-def owned(alive=True, ready=True):
+def owned(alive=True, ready=True, lingers=False):
+    """A zone server's row. Asked to stop, its process exits (14.0.12: a trip waits for that);
+    `lingers` keeps it alive until the test says otherwise."""
     process = SimpleNamespace(process=Mock(), overflow=False)
     process.process.poll.return_value = None if alive else 1
+    if not lingers:
+        process.process.terminate.side_effect = lambda: setattr(process.process.poll, 'return_value', -15)
     return {'process': process, 'progress_path': Path('/nonexistent/progress.bin'), 'ready': ready}
 
 
@@ -243,6 +248,8 @@ class StockTravelTests(unittest.TestCase):
         def start(label, command, env):
             process = SimpleNamespace(process=Mock(), overflow=False, output=bytearray())
             process.process.poll.return_value = None
+            process.process.terminate.side_effect = (lambda mock=process.process:
+                                                     setattr(mock.poll, 'return_value', -15))
             started.append((label, command, env, process))
             return process
         value.ctx.start = start
@@ -563,7 +570,7 @@ class StockTravelTests(unittest.TestCase):
 
     def test_the_zone_the_hero_left_gives_way_to_the_spare_only_on_the_dbservers_word(self):
         value, started = self.spare_instance()
-        value.maps[5] = owned()
+        value.maps[5] = owned(lingers=True)
         value.query_count = 0
         value.query = Mock(return_value='1 Name THORHERO Auth COHLOCAL Ip 127.0.0.1 MapId 5 SmapId 5\n')
         value._stock_arrival = Mock(side_effect=lambda target, sample: setattr(value, 'active_map_id', target))
@@ -920,7 +927,7 @@ class StockTravelTests(unittest.TestCase):
 
     def test_a_lingering_zone_is_asked_again_and_killed_at_last(self):
         value, started = self.spare_instance()
-        value.maps[5] = owned()
+        value.maps[5] = owned(lingers=True)
         old = value.maps[5]['process'].process
         self.assertTrue(value._evict_map(5, 'test'))
         base_time = value.stopping[0]['requested']
@@ -981,6 +988,133 @@ class StockTravelTests(unittest.TestCase):
         with patch.object(zoning, 'available_memory_mib', return_value=zoning.PRESSURE_CRITICAL_MIB - 1):
             self.tick(value)
         self.assertIsNone(value.spare)
+
+    # ---- 14.0.12: Thor 14.0.11, 2026-12-17 ("Map failed to start", then four minutes to King's Row) ----
+    def test_a_trip_waits_for_the_zone_it_displaces_and_is_not_refused(self):
+        # Two zones loaded, a third asked for: the idle one is stopped and takes a moment to go.
+        value, started = self.spare_instance()
+        value.spare_report['requested'] = False
+        value.maps[5] = owned(lingers=True)
+        old = value.maps[5]['process'].process
+        polls = []
+        def poll():
+            polls.append(1)
+            return None if len(polls) < 6 else -15             # gone after a few looks
+        old.poll.side_effect = poll
+        value.query_count = 0
+        value.query = Mock(return_value='1 Name THORHERO Auth COHLOCAL Ip 127.0.0.1 MapId 1 SmapId 1 InMapXfer\n')
+        sup = self.supervisor(value)
+        counted = []
+        value._spawn_map = lambda map_id, **keywords: (counted.append(value.loaded_zone_count()),
+                                                       value.maps.__setitem__(map_id, owned(ready=False)))
+        sup.poll('\n' + supervisor.ACK + '\n' + self.publish(sup, 7, 5, 1))
+        with patch.object(zoning, 'STOP_WAIT_POLL_SECONDS', 0):
+            value.serve_external_maps(sup)
+        old.terminate.assert_called_once_with()
+        self.assertEqual(counted, [1])                         # the old one had really gone at the launch
+        row = value.stock['starts'][-1]
+        self.assertEqual((row['map_id'], row['cookie'], 'failure' in row), (7, 5, False))
+        self.assertGreaterEqual(row['waited_for_room_seconds'], 0)
+        names = [call.args[0] for call in value.ctx.event.call_args_list]
+        self.assertIn('zone_start_waited_for_room', names); self.assertIn('zone_stopped', names)
+
+    def test_a_zone_that_will_not_go_is_killed_and_then_the_wait_ends_with_its_own_reason(self):
+        value, started = self.spare_instance()
+        value.maps[5] = owned(lingers=True)
+        old = value.maps[5]['process'].process
+        self.assertTrue(value._evict_map(5, 'room_for_7'))
+        clock = [1000.0]
+        def monotonic():
+            clock[0] += 1.0
+            return clock[0]
+        with patch.object(zoning.time, 'monotonic', side_effect=monotonic), patch.object(zoning.time, 'sleep'):
+            value.stopping[0]['requested'] = 1000.0
+            with self.assertRaisesRegex(zoning.base.DiagnosticError, 'has not exited'):
+                value._wait_for_room(7)
+        old.kill.assert_called()
+        self.assertIn('zone_start_waited_in_vain', [call.args[0] for call in value.ctx.event.call_args_list])
+        self.assertEqual(value.loaded_zone_count(), 2)         # still visible, still counted
+
+    def test_every_arrival_gets_its_own_question_about_where_the_hero_is(self):
+        value, started = self.spare_instance()
+        value.spare_report['requested'] = False
+        value.spare_room_next = time.monotonic() + 1000        # a question was asked a moment ago
+        value.spare_room_arrival = 'the arrival before'
+        value.maps[5] = owned()
+        old = value.maps[5]['process'].process
+        value.query_count = 0
+        value.query = Mock(return_value='1 Name THORHERO Auth COHLOCAL Ip 127.0.0.1 MapId 1 SmapId 1\n')
+        self.tick(value)
+        old.terminate.assert_called_once_with()                # 14.0.11 would have waited up to 120 s
+        self.assertEqual(value.stock['last_cleanup']['result'], 'made_room')
+        value.maps[7] = owned()
+        self.tick(value)                                       # the same arrival: not asked again yet
+        self.assertEqual((value.query.call_count, value.stock['last_cleanup']['result']), (1, 'resident_zone_still_running'))
+
+    def test_kings_row_goes_to_the_shared_tree_only_with_its_graph_verified_there(self):
+        def make(graph):
+            value, started = self.spare_instance()
+            value.kings_row_beacon_lock = {'manifest': {'sha256': 'a' * 64}}
+            value.zone_asset_document = {}
+            value.prepare_zone_runtime = Mock(return_value={'runtime': Path('/zones')})
+            value.install_zone_beacon_graph = Mock(return_value=graph)
+            value.monorail_qualified = True
+            return value
+        good = {'verified': True, 'map_id': 5, 'status': 'installed_verified_graph'}
+        with patch.dict(zoning.MAPS[5]):
+            value = make(good)
+            self.assertEqual((zoning.LocalCharacterZoningServer.zone_tree_for(value, 5), value._route_kings_row()), ('zones', 'zones'))
+            self.assertIs(zoning.MAPS[5].get('shared_zone_tree'), True)
+            self.assertEqual(value.stock['kings_row_tree']['route'], 'zones')
+        with patch.dict(zoning.MAPS[5]):
+            value = make({'verified': False, 'map_id': 5, 'status': 'not_installed', 'error': 'no qualified native profile'})
+            self.assertEqual((zoning.LocalCharacterZoningServer.zone_tree_for(value, 5), value._route_kings_row()), ('zones', 'kings_row'))
+            self.assertEqual((zoning.MAPS[5].get('shared_zone_tree'), zoning.MAPS[5]['port']), (None, 7003))
+            self.assertEqual((zoning.LocalCharacterZoningServer.zone_tree_for(value, 5), value.stock['kings_row_tree']['reason']), ('kings_row', 'graph_not_verified'))
+        with patch.dict(zoning.MAPS[5]):
+            value = make(good)
+            with patch.dict('os.environ', {zoning.KINGS_SHARED_ENV: '0'}):
+                self.assertEqual(zoning.LocalCharacterZoningServer.zone_tree_for(value, 5), 'kings_row')
+            value = make(good); value.zone_asset_document = None
+            self.assertEqual(zoning.LocalCharacterZoningServer.zone_tree_for(value, 5), 'kings_row')
+
+    def test_a_zone_server_that_refuses_kings_rows_graph_switches_the_shared_route_off(self):
+        with patch.dict(zoning.MAPS[5]):
+            value, started = self.spare_instance()
+            value.kings_row_beacon_lock = {'manifest': {'sha256': 'a' * 64}}
+            value.zone_asset_document = {}
+            value.prepare_zone_runtime = Mock(return_value={'runtime': Path('/zones')})
+            value.install_zone_beacon_graph = Mock(return_value={'verified': True, 'map_id': 5, 'status': 'reused_verified_graph'})
+            self.assertEqual(value._route_kings_row(), 'zones')
+            value.maps[5] = owned()
+            value.maps[5]['process'].output = bytearray(b'... Beacon file not loaded for map: maps/City_Zones/City_01_02 ...')
+            value.note_kings_beacons()
+            self.assertEqual(value.stock['kings_row_tree']['beacons'], 'not_loaded')
+            self.assertIs(json.loads((value.owner.root / zoning.KINGS_SHARED_FILE).read_text())['refused'], True)
+            again, _ = self.spare_instance()
+            again.owner.root = value.owner.root
+            again.zone_asset_document = {}
+            again.kings_row_beacon_lock = {'manifest': {'sha256': 'a' * 64}}
+            again.monorail_qualified = True
+            self.assertEqual((zoning.LocalCharacterZoningServer.zone_tree_for(again, 5), again.stock['kings_row_tree']['reason']),
+                             ('kings_row', 'refused_by_a_zone_server_earlier'))
+            again2, _ = self.spare_instance()                  # another graph pack: tried again
+            again2.owner.root = value.owner.root
+            again2.zone_asset_document = {}
+            again2.kings_row_beacon_lock = {'manifest': {'sha256': 'b' * 64}}
+            self.assertEqual(zoning.LocalCharacterZoningServer.zone_tree_for(again2, 5), 'zones')
+        with patch.dict(zoning.MAPS[5]):
+            value, started = self.spare_instance()
+            value.kings_row_beacon_lock = {'manifest': {'sha256': 'a' * 64}}
+            value.zone_asset_document = {}
+            value.prepare_zone_runtime = Mock(return_value={'runtime': Path('/zones')})
+            value.install_zone_beacon_graph = Mock(return_value={'verified': True, 'map_id': 5, 'status': 'reused_verified_graph'})
+            value._route_kings_row()
+            value.maps[5] = owned()
+            value.maps[5]['process'].output = bytearray(b'loading beacons.. done')
+            value.note_kings_beacons()
+            self.assertEqual((value.stock['kings_row_tree']['beacons'], (value.owner.root / zoning.KINGS_SHARED_FILE).exists()),
+                             ('loaded', False))
 
     def test_the_hero_reader_follows_a_restarted_zone(self):
         # Finding 1: a read position belongs to a launch, not to a map number.

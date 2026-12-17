@@ -115,7 +115,7 @@ index e32da6e..1a3623a 100644
 +}
 +#endif
 diff --git a/Game/src/UI/uiTray.c b/Game/src/UI/uiTray.c
-index 6f57762..48aa109 100644
+index 6f57762..3c61d1c 100644
 --- a/Game/src/UI/uiTray.c
 +++ b/Game/src/UI/uiTray.c
 @@ -3547,6 +3547,8 @@ void  tray_toggleSticky( CurTrayType tray )
@@ -127,7 +127,7 @@ index 6f57762..48aa109 100644
  // ArmPort (patch 0140): the tray and dialog state for the device app's ConsolePort button HUD
  // (integrations/consoleport). With ARMPORT_HUD_FILE set, a small text file is rewritten at most
  // five times a second when its content changed, and every five seconds when it did not (the
-@@ -3827,6 +3829,286 @@ static void armportHudWrite(int length)
+@@ -3827,6 +3829,296 @@ static void armportHudWrite(int length)
          DeleteFileA(armport_hud.tmp);
  }
  
@@ -332,8 +332,18 @@ index 6f57762..48aa109 100644
 +    if (armport_companion.last_poll && (DWORD)(now - armport_companion.last_poll) < 1000)
 +        return;
 +    armport_companion.last_poll = now ? now : 1;
-+    if (!armportCompanionWanted())
-+        return;
++    {
++        // 14.0.12: say once, and at every change, whether the app's panel asks for this work, so a
++        // report shows why a panel stayed empty (Thor 14.0.11: the app kept its marker in another folder).
++        static int shown = -1;
++        int wanted = armportCompanionWanted();
++        if (wanted != shown) {
++            shown = wanted;
++            printf("ARMPORT_COMPANION_WANTED_V1 on=%d\n", wanted);
++        }
++        if (!wanted)
++            return;
++    }
 +    e = playerPtr();
 +    if (e && e->pl && e->pchar && !shell_menu()) {
 +        armportHudAppend(b, size, &at, "game 1 ");
@@ -414,7 +424,7 @@ index 6f57762..48aa109 100644
  // Called once per frame from the main loop (game.c, beside patch 0121's poll).
  void armportHudStatePoll(void)
  {
-@@ -3856,6 +4138,8 @@ void armportHudStatePoll(void)
+@@ -3856,6 +4148,8 @@ void armportHudStatePoll(void)
          return;
      armport_hud.last_poll = now ? now : 1;
      armport_hud_icons.budget = 2;           // patch 0142: picture files written in this poll

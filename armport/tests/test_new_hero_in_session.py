@@ -172,7 +172,8 @@ class ReviewOf14010(unittest.TestCase):
                      '+    armportCompanionCommand();              // patch 0150: a tap on the second-screen panel'):
             self.assertIn(line, patch)
         # Review, finding 6: the companion's file is gathered only while the panel shows.
-        self.assertIn('+    if (!armportCompanionWanted())\n+        return;', patch)
+        self.assertIn('+        int wanted = armportCompanionWanted();', patch)
+        self.assertIn('+        if (!wanted)\n+            return;', patch)
         panel = (self.JAVA / 'CpCompanion.java').read_text()
         self.assertIn('static final String WANTED_FILE="consoleport-companion-on";', panel)
         self.assertIn('static final String COMMAND_FILE="consoleport-command.txt";', panel)
@@ -198,6 +199,88 @@ class ReviewOf14010(unittest.TestCase):
         guest = (ROOT / 'armport/app/armport_interactive.py').read_text()
         at = guest.index("                cache['counters_error_type'] = type(error).__name__")
         self.assertIn("\n        try:\n            profile = call_profile_record()", guest[at:at + 500])     # outside the handler now
+
+
+class Thor14011(unittest.TestCase):
+    """14.0.12: the owner's report on 14.0.11 (2026-12-16) and the second review of that session."""
+    JAVA = ROOT / 'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive'
+
+    def test_the_panel_reads_the_folder_the_game_writes_and_keeps_its_marker_there(self):
+        # "Second screen map did not show": since 14.0.9 the panel read files/, the game wrote files/s.
+        activity = (self.JAVA / 'ClientActivity.java').read_text()
+        self.assertIn('companion=new CpCompanion(this,new File(getFilesDir(),"s"),new CpCompanion.Host(){', activity)
+        self.assertIn('socketDir=new File(filesDir,"s");', (self.JAVA / 'CpController.java').read_text())   # the same folder
+        panel = (self.JAVA / 'CpCompanion.java').read_text()
+        poll = panel[panel.index('private final Runnable poll=new Runnable(){'):]
+        self.assertIn('if(!polling||panel==null)return;\n        wanted(true);', poll[:400])
+        patch = (ROOT / 'armport/patches/0150-armport-second-screen-companion-file.patch').read_text()
+        self.assertIn('+            printf("ARMPORT_COMPANION_WANTED_V1 on=%d\\n", wanted);', patch)
+        self.assertIn('+        if (!wanted)\n+            return;', patch)
+
+    def test_a_bare_x_requirement_is_answered_without_an_error(self):
+        patch = (ROOT / 'armport/patches/0151-armport-base-requires-x-without-errors.patch').read_text()
+        self.assertIn('+    if( ppchReq && e && eaSize(&ppchReq) == 1 && ppchReq[0] && !strcmp(ppchReq[0], "x") )\n+        return true;', patch)
+        self.assertEqual([line for line in patch.splitlines() if line.startswith('-') and not line.startswith('---')], [])
+        self.assertIn('0151-armport-base-requires-x-without-errors.patch', (ROOT / 'armport/patches/series').read_text())
+
+    def test_a_quit_from_the_games_menu_reads_the_hero_back(self):
+        loop = (ROOT / 'android/guest/client_interactive_diagnostic.py').read_text()
+        self.assertIn("                    self.client_exited(self.client.process.poll())\n"
+                      "                    require(False, 'Actual CoH client exited during startup or observation')", loop)
+        sys.path.insert(0, str(ROOT / 'android/guest'))
+        import character_zoning as zoning
+        from unittest.mock import Mock, patch as mock_patch
+        def make(**more):
+            value = zoning.LocalCharacterZoningServer.__new__(zoning.LocalCharacterZoningServer)
+            value.creation_report = {'connected_on_atlas': True, 'logins_in_session': 2}
+            value.ctx = Mock(); value.ctx.report = {}
+            value.owner = Mock(); value.CHARACTER_ID = 4; value.active_map_id = 5
+            value.baseline_snapshot = {'login_count': 7, 'identity': {'containerid': 4}}
+            value.baseline, value.schema, value.auth_id = [], {'expected_attributes': {}}, 1
+            value.character_rows = Mock(return_value={}); value.inventory = Mock(return_value=[])
+            value.__dict__.update(more)
+            return value
+        value = make()
+        with mock_patch.object(zoning.character, 'validate_character_rows', return_value={'login_count': 9}) as check:
+            record = value.read_back_after_client_quit(0)
+        self.assertEqual((record['rows_verified'], record['login_count'], record['expected_login_count']), (True, 9, 9))
+        self.assertEqual(check.call_args.kwargs['expected_login_count'], 9)
+        self.assertIs(value.ctx.report['client_quit_save'], record)
+        value = make()
+        clock = iter(range(0, 1000, 5))
+        with mock_patch.object(zoning.character, 'validate_character_rows', side_effect=zoning.base.DiagnosticError('LoginCount')), \
+                mock_patch.object(zoning.time, 'sleep'), mock_patch.object(zoning.time, 'monotonic', side_effect=lambda: next(clock)):
+            record = value.read_back_after_client_quit(0)
+        self.assertEqual((record['rows_verified'], record['reason']), (False, 'rows_did_not_show_the_logout_in_time'))
+        for code, more, reason in ((1, {}, 'the_client_did_not_exit_cleanly'),
+                                   (0, {'creation_report': {}}, 'no_hero_was_in_the_world'),
+                                   (0, {'created_in_session': True}, 'a_hero_made_in_this_session_has_no_earlier_rows_to_compare')):
+            record = make(**more).read_back_after_client_quit(code)
+            self.assertEqual((record['rows_verified'], record['reason']), (None, reason))
+        value = make(); value.character_rows = Mock(side_effect=RuntimeError('sql'))
+        self.assertEqual(value.read_back_after_client_quit(0)['reason'], 'read_back_failed')     # never an error
+
+    def test_the_unused_login_zone_goes_when_the_player_enters_with_another_hero(self):
+        sys.path.insert(0, str(ROOT / 'android/guest'))
+        import character_zoning as zoning
+        from unittest.mock import Mock
+        def make(keep=False, asked=None):
+            value = zoning.LocalCharacterZoningServer.__new__(zoning.LocalCharacterZoningServer)
+            value.creation_report, value.stock, value.stock_starts = {}, {'evictions': []}, {}
+            value.initial_zone = {'activated': True}
+            value.active_map_id, value.keep_previous_zone = 7, keep
+            value.maps = {7: {'early': True, 'early_requested_monotonic': asked, 'ready': True},
+                          36: {'ready': True, 'launch_utc_ms': 5000}}
+            value._activate = lambda map_id: setattr(value, 'active_map_id', map_id)
+            value._evict_map = Mock(return_value=True)
+            return value
+        value = make()
+        value.enter_chosen_zone(36)
+        value._evict_map.assert_called_once_with(7, 'the_player_chose_a_hero_in_another_zone')
+        self.assertEqual((value.active_map_id, value.initial_zone['unused_early_zone_stopped']), (36, True))
+        for value in (make(keep=True), make(asked=12.0)):         # the owner keeps one; the game asked for it
+            value.enter_chosen_zone(36)
+            value._evict_map.assert_not_called()
 
 
 if __name__ == '__main__':
