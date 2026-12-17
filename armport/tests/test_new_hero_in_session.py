@@ -224,9 +224,7 @@ class Thor14011(unittest.TestCase):
         self.assertIn('0151-armport-base-requires-x-without-errors.patch', (ROOT / 'armport/patches/series').read_text())
 
     def test_a_quit_from_the_games_menu_reads_the_hero_back(self):
-        loop = (ROOT / 'android/guest/client_interactive_diagnostic.py').read_text()
-        self.assertIn("                    self.client_exited(self.client.process.poll())\n"
-                      "                    require(False, 'Actual CoH client exited during startup or observation')", loop)
+        # 14.0.14: where the hook is called from is tested in Thor14013 below.
         sys.path.insert(0, str(ROOT / 'android/guest'))
         import character_zoning as zoning
         from unittest.mock import Mock, patch as mock_patch
@@ -314,6 +312,69 @@ class Thor14011(unittest.TestCase):
         for value in (make(keep=True), make(asked=12.0)):         # the owner keeps one; the game asked for it
             value.enter_chosen_zone(36)
             value._evict_map.assert_not_called()
+
+
+class Thor14013(unittest.TestCase):
+    """14.0.14: the owner's report on 14.0.13 (2026-12-17) and what its exports showed."""
+    JAVA = ROOT / 'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive'
+
+    def test_a_base_is_saved_at_every_edit(self):
+        # "It did not save the added room": the buy came 13 s after a save, inside the game's ten-minute
+        # wait, and the base's server was then stopped with a signal (no shutdown save).
+        for name in ('patches/mapserver-single-player/0002-unlock-account-content.patch',
+                     'armport/patches/0136-armport-single-player-unlock.patch'):
+            patch = (ROOT / name).read_text()
+            hunk = patch[patch.index('+++ b/MapServer/src/entity/SgrpServer.c'):patch.index('+++ b/MapServer/src/storyarc/contactInteraction.c')]
+            self.assertIn('void sgroup_SaveBase(Base *pBase, Supergroup *sg, int force_save)', hunk)
+            self.assertIn('\n         save = true;\n     }\n', hunk.replace('\r', ''))       # right after the timer's own block
+            added = [line[1:].strip() for line in hunk.replace('\r', '').splitlines() if line.startswith('+') and not line.startswith('+++')]
+            self.assertEqual([line for line in added if line and not line.startswith('//')], ['save = true;'])
+            self.assertEqual([line for line in hunk.splitlines() if line.startswith('-') and not line.startswith('---')], [])
+
+    def test_the_panel_map_zooms_about_the_fingers_and_cannot_be_dragged_away(self):
+        panel = (self.JAVA / 'CpCompanion.java').read_text()
+        self.assertIn('float before=zoom,after=Math.max(1f,Math.min(MAX_ZOOM,zoom*detector.getScaleFactor()));', panel)
+        self.assertIn('panX=fx-(fx-panX)*ratio;panY=fy-(fy-panY)*ratio;zoom=after;', panel)
+        self.assertIn('@Override public boolean onDoubleTap(MotionEvent event){zoom=1f;panX=panY=0f;invalidate();return true;}', panel)
+        self.assertIn('if(!key.equals(zoomedKey)){zoomedKey=key;zoom=1f;panX=panY=0f;}', panel)
+        self.assertIn('float left=(w-drawW)/2f+panX,top=(h-drawH)/2f+panY;', panel)
+        # clampPan, as written: the same arithmetic here.
+        self.assertIn('float limit=Math.max(0f,(fitted*zoom-fitted)/2f);\n        return Math.max(-limit,Math.min(limit,pan));', panel)
+        def clamp(pan, fitted, zoom):
+            limit = max(0.0, (fitted * zoom - fitted) / 2)
+            return max(-limit, min(limit, pan))
+        self.assertEqual((clamp(500, 400, 1), clamp(500, 400, 2), clamp(-500, 400, 2), clamp(90, 400, 2)), (0, 200, -200, 90))
+
+    def test_every_way_the_game_closes_reads_the_hero_back_once(self):
+        sys.path.insert(0, str(ROOT / 'android/guest'))
+        import character_creation_diagnostic as creation
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch as mock_patch
+        source = (ROOT / 'android/guest/character_creation_diagnostic.py').read_text()
+        self.assertIn("            status='failed', passed=False, failures=context.report['failures'])\n"
+                      "        read_back_after_quit(diagnostic, context, str(exc))\n", source)
+        self.assertNotIn('self.client_exited(self.client.process.poll())',
+                         (ROOT / 'android/guest/client_interactive_diagnostic.py').read_text())
+        def run(failure, polls, report=None):
+            process = Mock(); process.poll.side_effect = polls
+            diagnostic = SimpleNamespace(client=SimpleNamespace(process=process), client_exited=Mock())
+            context = SimpleNamespace(report={} if report is None else report)
+            with mock_patch.object(creation.time, 'sleep'):
+                creation.read_back_after_quit(diagnostic, context, failure)
+            return diagnostic, context
+        for failure in creation.QUIT_FAILURES:                     # the window goes a moment before the process
+            diagnostic, _ = run(failure, [None, None, 0, 0])
+            diagnostic.client_exited.assert_called_once_with(0)
+        diagnostic, _ = run('Owned presentation display exited', [0, 0])
+        diagnostic.client_exited.assert_not_called()
+        diagnostic, _ = run(creation.QUIT_FAILURES[0], [0, 0], report={'client_quit_save': {}})
+        diagnostic.client_exited.assert_not_called()               # once
+        clock = iter(range(0, 1000, 3))
+        with mock_patch.object(creation.time, 'monotonic', side_effect=lambda: next(clock)):
+            diagnostic, context = run(creation.QUIT_FAILURES[1], lambda: None)
+        diagnostic.client_exited.assert_not_called()
+        self.assertEqual(context.report['client_quit_save']['reason'], 'the_client_was_still_running')
+        creation.read_back_after_quit(None, SimpleNamespace(report={}), creation.QUIT_FAILURES[0])   # never an error
 
 
 if __name__ == '__main__':

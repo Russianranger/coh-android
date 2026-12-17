@@ -208,15 +208,18 @@ final class ClientAcceptance {
     }
 
     private static boolean windowTitle(String title, long pid, int map) {
+        // 14.0.14 (Thor 14.0.13): the game can put "*" after the PID (seen in the zones visited after a base
+        // was edited). A session that passed and saved in King's Row was refused here for that one
+        // character ("...City_01_02.txt  PID: 616*"). The guest's own title check already allows it.
         if (map != 1 && map != 101 && map != 5) {
             // Another static zone (game's own travel): its own zone folder and world name.
             return title.matches("City of Heroes[ \\t]+:[ \\t]+"
                 + "(?:[A-Za-z0-9_]{1,40}[\\\\/][A-Za-z0-9_]{1,64}[\\\\/][A-Za-z0-9_]{1,64}\\.txt[ \\t]+)?PID:[ \\t]+"
-                + pid);
+                + pid + "\\*?");
         }
         String world = map == 5 ? "City_01_02" : "City_01_01";
         return title.matches("City of Heroes[ \\t]+:[ \\t]+"
-                + "(?:City_Zones[\\\\/]" + world + "[\\\\/]" + world + "\\.txt[ \\t]+)?PID:[ \\t]+" + pid);
+                + "(?:City_Zones[\\\\/]" + world + "[\\\\/]" + world + "\\.txt[ \\t]+)?PID:[ \\t]+" + pid + "\\*?");
     }
 
     static boolean savedDestinationEvent(Object value, String session, boolean monorailQualified) {

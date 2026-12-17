@@ -210,7 +210,7 @@ class KingsRowGraphThroughTheSession(KingsRowGraphInstall):
             value.owner = SimpleNamespace(args=SimpleNamespace(assets=self.assets, session_id='s'), root=self.root)
             value.ctx = Context(); value.ctx.report = {}; value.ctx.event = lambda *a, **k: None
             value.stock, value.maps, value.stock_starts = {}, {}, {}
-            value.stock_travel_active = lambda: True
+            value.stock['requested'] = True
             value.zone_tree_prepared = {'runtime': runtime, 'preparation': {}}
             value.prepare_zone_runtime = lambda: value.zone_tree_prepared
             return value

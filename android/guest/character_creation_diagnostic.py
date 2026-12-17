@@ -31,6 +31,39 @@ REQUIRED = login.REQUIRED | {'character_creation_diagnostic.py', 'local_characte
     'atlas_world_assets.py', 'atlas-world-supplement.zip', 'atlas-world-supplement-manifest.json'}
 
 
+QUIT_FAILURES = ('Actual CoH client exited during startup or observation',
+                 'Actual CoH window or startup evidence disappeared during observation')
+QUIT_EXIT_WAIT_SECONDS = 8
+
+
+def read_back_after_quit(diagnostic, context, failure):
+    """A session that ended because the game went away: if the game closed itself, read the hero back.
+
+    14.0.13 (Thor, 2026-12-17): the game's own Quit was seen as "window or startup evidence
+    disappeared" (its window goes a moment before its process), a path the 14.0.12 hook was not on,
+    so nothing was read back. Every such ending comes through here now, once: the client is given a
+    few seconds to finish exiting, and only a clean exit (code 0) is a quit. Never an error.
+    """
+    try:
+        if diagnostic is None or failure not in QUIT_FAILURES or 'client_quit_save' in context.report:
+            return
+        process = getattr(getattr(diagnostic, 'client', None), 'process', None)
+        if process is None:
+            return
+        deadline = time.monotonic() + QUIT_EXIT_WAIT_SECONDS
+        while process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.25)
+        code = process.poll()
+        if code is None:
+            context.report['client_quit_save'] = {'format': 1, 'rows_verified': None,
+                                                  'reason': 'the_client_was_still_running'}
+            return
+        diagnostic.client_exited(code)
+    except Exception as failure:                                  # the session is ending; this only adds evidence
+        context.report.setdefault('client_quit_save', {'format': 1, 'rows_verified': False, 'reason': 'hook_failed',
+                                                       'error_type': type(failure).__name__})
+
+
 def validate_args(args):
     # The accepted menu/login entry points keep their short fixed budgets.
     # This separate mode bounds Atlas startup plus a twenty-minute creator.
@@ -665,6 +698,7 @@ def run(argv, diagnostic_type, scope, mode):
         # This announces failure only; it does not prove cleanup or acceptance.
         context.event('character_session_failed', session_id=args.session_id,
             status='failed', passed=False, failures=context.report['failures'])
+        read_back_after_quit(diagnostic, context, str(exc))
     finally:
         context.server_health = None
         if diagnostic is not None:

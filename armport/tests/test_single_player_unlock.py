@@ -26,6 +26,7 @@ class SinglePlayerUnlock(unittest.TestCase):
         self.assertEqual([line[6:] for line in client.splitlines() if line.startswith('+++ b/')],
                          ['Common/account/AccountData.c', 'Common/entity/character_base.c',
                           'MapServer/src/cmdparse/cmdserver.c', 'MapServer/src/dbcomm/dbcomm.c',
+                          'MapServer/src/entity/SgrpServer.c',
                           'MapServer/src/storyarc/contactInteraction.c', 'MapServer/src/storyarc/pnpc.c'])
         self.assertEqual((ROOT / 'armport/patches/series').read_text().split()[135], CLIENT.name)   # the 136th patch; later ones follow it
         # Nothing is removed: with both switches unset every function runs its original lines.
@@ -110,6 +111,7 @@ class SinglePlayerUnlock(unittest.TestCase):
         self.assertEqual([line[6:] for line in patch.splitlines() if line.startswith('+++ b/')],
                          ['Common/account/AccountData.c', 'Common/entity/character_base.c',
                           'MapServer/src/cmdparse/cmdserver.c', 'MapServer/src/dbcomm/dbcomm.c',
+                          'MapServer/src/entity/SgrpServer.c',
                           'MapServer/src/storyarc/contactInteraction.c', 'MapServer/src/storyarc/pnpc.c'])
         # 14.0.8 (owner on the Thor, 14.0.7: 14 of the vendor's powers came back): the automatic grant
         # skips the vendor's own powers on the server; the hero may set its level with /levelup_xp.

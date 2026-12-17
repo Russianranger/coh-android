@@ -958,7 +958,7 @@ class StockTravelTests(unittest.TestCase):
 
     def test_a_memory_warning_releases_a_warm_spare_and_holds_preloading_for_a_minute(self):
         # Finding 4.
-        value, started = self.spare_instance(memory=8000)
+        value, started = self.spare_instance(memory=6000)     # 14.0.14: acted on under 7,168 MiB
         self.tick(value)
         started[0][3].output += zoning.SPARE_WAITING
         self.tick(value)
@@ -1202,6 +1202,46 @@ class StockTravelTests(unittest.TestCase):
             self.assertEqual((value.stock['kings_row_tree']['beacons'], value.stock['kings_row_tree']['beacons_verdicts']), ('not_loaded', 2))
             self.assertTrue((value.owner.root / zoning.KINGS_SHARED_FILE).is_file())
             self.assertFalse(value.kings_row_shared_possible())
+
+    # ---- 14.0.14: Thor 14.0.13 ---------------------------------------------------------------
+    def test_a_warning_from_android_with_plenty_of_memory_is_recorded_and_changes_nothing(self):
+        # "Running critical" (15) arrived with 7,983 MiB available.
+        value, started = self.spare_instance(memory=7983)
+        self.tick(value)
+        started[0][3].output += zoning.SPARE_WAITING
+        self.tick(value)
+        value._check_graph_ahead = Mock()
+        state = value.owner.args.state
+        (state / 'memory-pressure.json').write_text(json.dumps({
+            'format': 1, 'session_id': value.owner.args.session_id, 'level': 15, 'utc_ms': 2000}))
+        self.tick(value)
+        self.assertIsNotNone(value.spare)                       # nothing given up
+        value._check_graph_ahead.assert_called()                # and the work ahead goes on
+        row = value.spare_report['memory_pressure'][-1]
+        self.assertEqual((row['kind'], row['level'], row['available_mib']), ('ignored', 15, 7983))
+        self.assertNotIn('memory_pressure_response', [call.args[0] for call in value.ctx.event.call_args_list])
+        # The same warning with less available is acted on; and very little memory needs no warning.
+        (state / 'memory-pressure.json').write_text(json.dumps({
+            'format': 1, 'session_id': value.owner.args.session_id, 'level': 15, 'utc_ms': 3000}))
+        with patch.object(zoning, 'available_memory_mib', return_value=zoning.PRESSURE_CRITICAL_ROOMY_MIB - 1):
+            self.tick(value)
+        self.assertIsNone(value.spare)
+
+    def test_a_hero_saved_in_kings_row_gets_the_shared_tree_before_the_travel_layer_is_up(self):
+        with patch.dict(zoning.MAPS[5]):
+            value, started = self.spare_instance()
+            value.kings_row_beacon_lock = {'manifest': {'sha256': 'a' * 64}}
+            value.zone_asset_document = {}
+            value.stock_travel_active = lambda: False            # as at the early start: asked for, layer not installed
+            self.assertIs(value.stock['requested'], True)
+            self.assertTrue(value.kings_row_shared_possible())
+            self.assertEqual(zoning.LocalCharacterZoningServer.zone_tree_for(value, 5), 'zones')
+            off, _ = self.spare_instance()
+            off.kings_row_beacon_lock = {'manifest': {'sha256': 'a' * 64}}
+            off.zone_asset_document = {}
+            off.stock['requested'] = False
+            self.assertFalse(off.kings_row_shared_possible())
+            self.assertEqual(off.stock['kings_row_tree']['reason'], 'needs_the_games_own_zone_travel')
 
     def test_the_hero_reader_follows_a_restarted_zone(self):
         # Finding 1: a read position belongs to a launch, not to a map number.

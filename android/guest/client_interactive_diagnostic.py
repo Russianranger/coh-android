@@ -384,7 +384,8 @@ class ClientInteractiveDiagnostic(startup.ClientStartupDiagnostic):
                         registry_output = ''
                         console = None
                         continue
-                    self.client_exited(self.client.process.poll())
+                    # 14.0.14: the hero's read-back after a quit runs where every such ending arrives
+                    # (character_creation_diagnostic.read_back_after_quit), not only on this path.
                     require(False, 'Actual CoH client exited during startup or observation')
                 require(self.xserver.process.poll() is None, 'Owned presentation display exited')
                 now = time.monotonic()

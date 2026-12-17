@@ -61,10 +61,11 @@ SINGLE_PLAYER_SOURCES = ('MapServer/src/gameComm/NpcNames.c', 'MapServer/src/pla
 # consumable products unchanged). ARMPORT_PRIMALIST=1: the Primalist archetype's product is owned.
 # 14.0.4: the same patch also reads ARMPORT_CREATION_SETS=1: the products that open a power set, a power
 # pool or an archetype (34 codes named in the patch) are owned; nothing else is.
-UNLOCK_PATCH = '79a8edcac576d607390ec7a0557a3b23a56e6e5c38145739fe6a7d4b7e5875c4'
+UNLOCK_PATCH = 'b5e9331dfee136e21fc853337e34fa4050a247c711f0b5ebaaac2e43dcceb87b'
 # 14.0.7: the same patch holds the VIP Vendor (ARMPORT_POWER_VENDOR=1): three more server sources.
 UNLOCK_SOURCES = ('Common/account/AccountData.c', 'MapServer/src/storyarc/pnpc.c', 'MapServer/src/storyarc/contactInteraction.c',
-                  'MapServer/src/dbcomm/dbcomm.c', 'Common/entity/character_base.c', 'MapServer/src/cmdparse/cmdserver.c')
+                  'MapServer/src/dbcomm/dbcomm.c', 'Common/entity/character_base.c', 'MapServer/src/cmdparse/cmdserver.c',
+                  'MapServer/src/entity/SgrpServer.c')
 UNLOCK_ALL_ENV, PRIMALIST_ENV = 'ARMPORT_UNLOCK_ALL', 'ARMPORT_PRIMALIST'
 # 0.13.92 (patches/mapserver-single-player/0003): always on. A player still flagged "entering a
 # mission" who logs in on a zone returns to where they stood at the mission door (setInitialPosition

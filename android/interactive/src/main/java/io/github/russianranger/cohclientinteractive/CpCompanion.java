@@ -15,7 +15,10 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Display;
+import android.view.GestureDetector;
 import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.ScaleGestureDetector;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
@@ -400,11 +403,48 @@ final class CpCompanion implements DisplayManager.DisplayListener {
         }
     }
 
+    /** How far the zoomed map may be moved: never so far that an edge of it leaves its own fitted place. */
+    static float clampPan(float pan,float fitted,float zoom){
+        float limit=Math.max(0f,(fitted*zoom-fitted)/2f);
+        return Math.max(-limit,Math.min(limit,pan));
+    }
     /** The zone map: the game's own picture, the markers the game's map shows, and the hero. */
     private final class MapView extends View {
         private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
         private final RectF where=new RectF();private final Path arrow=new Path();
-        MapView(Context context){super(context);}
+        // 14.0.14 (owner on the Thor, 2026-12-17: "I would like to be able to pinch and zoom in/out on the map on
+        // the second screen"): two fingers zoom about the point between them, one finger drags, a double tap
+        // goes back to the whole map. The zoom is the view's own; a new zone's map starts whole again.
+        static final float MAX_ZOOM=8f;
+        private float zoom=1f,panX,panY;private String zoomedKey;
+        private final ScaleGestureDetector pinch;private final GestureDetector drag;
+        MapView(Context context){
+            super(context);
+            pinch=new ScaleGestureDetector(context,new ScaleGestureDetector.SimpleOnScaleGestureListener(){
+                @Override public boolean onScale(ScaleGestureDetector detector){
+                    float before=zoom,after=Math.max(1f,Math.min(MAX_ZOOM,zoom*detector.getScaleFactor()));
+                    if(after==before)return true;
+                    // The map point under the fingers stays under them: its offset from the view's centre grows with the zoom.
+                    float fx=detector.getFocusX()-getWidth()/2f,fy=detector.getFocusY()-getHeight()/2f,ratio=after/before;
+                    panX=fx-(fx-panX)*ratio;panY=fy-(fy-panY)*ratio;zoom=after;
+                    invalidate();return true;
+                }
+            });
+            drag=new GestureDetector(context,new GestureDetector.SimpleOnGestureListener(){
+                @Override public boolean onDown(MotionEvent event){return true;}
+                @Override public boolean onScroll(MotionEvent first,MotionEvent now,float dx,float dy){
+                    if(zoom<=1f||pinch.isInProgress())return false;
+                    panX-=dx;panY-=dy;invalidate();return true;
+                }
+                @Override public boolean onDoubleTap(MotionEvent event){zoom=1f;panX=panY=0f;invalidate();return true;}
+            });
+        }
+        @Override public boolean onTouchEvent(MotionEvent event){
+            // The list around the panel must not take a drag that belongs to the map.
+            if(getParent()!=null)getParent().requestDisallowInterceptTouchEvent(zoom>1f||event.getPointerCount()>1);
+            boolean scaled=pinch.onTouchEvent(event),dragged=drag.onTouchEvent(event);
+            return scaled||dragged||super.onTouchEvent(event);
+        }
         private int colour(int type){
             switch(type){
                 case CpCompanionState.MARK_MISSION:case CpCompanionState.MARK_WAYPOINT:return 0xffff5a36;
@@ -429,7 +469,12 @@ final class CpCompanion implements DisplayManager.DisplayListener {
             }
             // The picture's shape when there is one, else the zone's own proportions; fitted and centred.
             float mapW=mapBitmap!=null?mapBitmap.getWidth():Math.max(1,s.maxX-s.minX),mapH=mapBitmap!=null?mapBitmap.getHeight():Math.max(1,s.maxZ-s.minZ);
-            float scale=Math.min(w/mapW,h/mapH),drawW=mapW*scale,drawH=mapH*scale,left=(w-drawW)/2f,top=(h-drawH)/2f;
+            String key=s.mapPicture==null?"":s.mapPicture;
+            if(!key.equals(zoomedKey)){zoomedKey=key;zoom=1f;panX=panY=0f;}     // another zone: the whole map again
+            float fit=Math.min(w/mapW,h/mapH),scale=fit*zoom,drawW=mapW*scale,drawH=mapH*scale;
+            panX=clampPan(panX,mapW*fit,zoom);panY=clampPan(panY,mapH*fit,zoom);
+            float left=(w-drawW)/2f+panX,top=(h-drawH)/2f+panY;
+            canvas.save();canvas.clipRect((w-mapW*fit)/2f,(h-mapH*fit)/2f,(w+mapW*fit)/2f,(h+mapH*fit)/2f);
             where.set(left,top,left+drawW,top+drawH);
             if(mapBitmap!=null){paint.setColor(Color.WHITE);canvas.drawBitmap(mapBitmap,null,where,paint);}
             else{
@@ -463,6 +508,13 @@ final class CpCompanion implements DisplayManager.DisplayListener {
                     paint.setStyle(Paint.Style.FILL);paint.setColor(YELLOW);canvas.drawPath(arrow,paint);
                     canvas.restore();
                 }
+            }
+            canvas.restore();
+            if(zoom>1f){
+                paint.setStyle(Paint.Style.FILL);paint.setTextSize(11*density);
+                String label=String.format(java.util.Locale.ROOT,"%.1fx  (double tap: whole map)",zoom);
+                paint.setColor(INK);canvas.drawText(label,9*density,h-9*density,paint);
+                paint.setColor(TEXT);canvas.drawText(label,8*density,h-10*density,paint);
             }
         }
     }

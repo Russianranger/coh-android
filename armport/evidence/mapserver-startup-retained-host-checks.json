@@ -3,7 +3,7 @@
   "role": "armport_server_metrics_source_checks",
   "status": "passed",
   "variant": "retained_progress",
-  "build_input_sha256": "8a4dd9343311960aff570b23bbbac4a86dcccfeaf50b58382899d8f5316af1fe",
+  "build_input_sha256": "811c7246e7d3f292ebb441a7e493d5b5f4572e838def5b8c28e4b98df57821ce",
   "source_sha256": {
     "MapServer/src/svr/svr_init.c": "c995b18cbf5d9c1a9c2c86fe13c43d6fa6898210b76aef3df21768b9cadeeaed",
     "libs/UtilitiesLib/src/utils/file.c": "c8c4172c7fd7054041ce976f3fc46667adc9794c4864aa850ccba7d3d9529b71",
@@ -31,6 +31,7 @@
     "MapServer/src/dbcomm/dbcomm.c": "965ad0112aa98830d04501c5ac37617a28fdde86ff4ddbba4ce56f74f309ae6e",
     "Common/entity/character_base.c": "632a534c1b00c9938721e5dc6613f12e11424260df0d96578198fcc8791c99d2",
     "MapServer/src/cmdparse/cmdserver.c": "9bd53b1263b364ddc84a35e0a4f05ebce7a845cec285a8b5ae21115875f649e4",
+    "MapServer/src/entity/SgrpServer.c": "c21f05459e263ca6885a947ddb2e2c342586ad6419105bbb0f198c1ce199173e",
     "MapServer/src/beacon/beacon.c": "1488570791d10746645106e4a66d9a40a1803f4f132a06c4023bcde2d3ef50f5"
   },
   "original_sha256": {
@@ -54,6 +55,7 @@
     "MapServer/src/dbcomm/dbcomm.c": "cfca70ab79291ba327857530490ddf8293b73a666f2939597d66103f8d08b761",
     "Common/entity/character_base.c": "76bcdc171ef8b2c520dd2e274cfbaeb31a320d8201ec7966993a1573ed209572",
     "MapServer/src/cmdparse/cmdserver.c": "914c1eb79ff79c35c31f8aada3826dcb51757e7cfc519495bfae84340958f57b",
+    "MapServer/src/entity/SgrpServer.c": "d637f94bb447e1e8e78c18cef0967a1b870eca4d644f8c80c694059750e06aa3",
     "MapServer/src/beacon/beacon.c": "344e764aafe480a26996cf6cda117dec20af7d3cfe582fe599899d9b717cfc5c"
   },
   "fixture_sha256": {

@@ -419,6 +419,22 @@ index 996a4a7..f9f4977 100644
                      character_ResetBoostsets(e->pchar);                // reapply all set bonuses 
  
                      // update contact information, as this may have changed based on new purchased content
+diff --git a/MapServer/src/entity/SgrpServer.c b/MapServer/src/entity/SgrpServer.c
+index ab0a6fd..b3aaf83 100644
+--- a/MapServer/src/entity/SgrpServer.c
++++ b/MapServer/src/entity/SgrpServer.c
+@@ -3184,6 +3184,11 @@ void sgroup_SaveBase(Base *pBase, Supergroup *sg, int force_save)
+         save = true;
+     }
+ 
++    // ArmPort single player (Thor 14.0.11 and 14.0.13): a room bought 13 s after the last save waited for
++    // the ten-minute timer above or for the map's ordinary shutdown; this app stops an idle base server
++    // with a signal, so the room was lost, twice. One player, one base: every edit is saved.
++    save = true;
++
+     beaconRequestBeaconizing(db_state.map_name);
+ 
+     verify(pBase && (pBase->supergroup_id || pBase->user_id));
 diff --git a/MapServer/src/storyarc/contactInteraction.c b/MapServer/src/storyarc/contactInteraction.c
 index 99e3d4e..2abed36 100644
 --- a/MapServer/src/storyarc/contactInteraction.c

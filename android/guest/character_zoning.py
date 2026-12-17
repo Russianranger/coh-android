@@ -109,6 +109,11 @@ PRESSURE_LOW_LEVEL = 10            # Android's TRIM_MEMORY_RUNNING_LOW
 PRESSURE_CRITICAL_LEVEL = 15       # Android's TRIM_MEMORY_RUNNING_CRITICAL (and the stronger levels above it)
 PRESSURE_CRITICAL_MIB = 1024       # available memory under this is treated as a critical warning
 PRESSURE_QUIET_SECONDS = 60        # no preloading for this long after a warning
+# 14.0.14: a warning from Android is acted on only with less than this available. Android closed the
+# app on 2026-12-14 and 2026-12-15 with 4.9-5.7 GB "available" here, so the bound is well above that;
+# the warning that was ignored-worthy on 2026-12-17 came with 7,983 MiB.
+PRESSURE_CRITICAL_ROOMY_MIB = 7168
+PRESSURE_LOW_ROOMY_MIB = 7168
 # Navigation graphs ahead of a trip, while a warm spare waits and no zone is starting.
 # 0.13.79: Thor 0.13.78 (20261121-053448), first trip to Port Oakes: the hand-over waited 2.27 s
 # for that zone's graph receipt check; 0.13.79 did the check ahead for zones with a receipt.
@@ -3392,7 +3397,11 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                     reason = 'switched_off'
                 elif getattr(self, 'zone_asset_document', None) is None:
                     reason = 'no_zone_assets'
-                elif not self.stock_travel_active():
+                elif not (isinstance(getattr(self, 'stock', None), dict) and self.stock.get('requested') is True):
+                    # 14.0.14 (Thor 14.0.13): asked for, not yet "active". A hero saved in King's Row
+                    # has its zone started beside the client, before the DbServer layer of the
+                    # game's own travel is installed; "not active yet" was taken as "off" and kept
+                    # for the session, so that login used King's Row's own tree (72-103 s).
                     reason = 'needs_the_games_own_zone_travel'
                 elif self._kings_manifest_sha256() is None:
                     reason = 'graph_pack_not_qualified'
@@ -3936,8 +3945,23 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         # Read at every tick of the spare (five seconds apart): one short read of /proc/meminfo.
         available = available_memory_mib()
         state['available_mib'] = available
-        critical = (fresh and warning['level'] >= PRESSURE_CRITICAL_LEVEL) or (available is not None and available < PRESSURE_CRITICAL_MIB)
-        low = fresh and PRESSURE_LOW_LEVEL <= warning['level'] < PRESSURE_CRITICAL_LEVEL
+        # 14.0.14 (Thor 14.0.13): Android said "running critical" (15) with 7,983 MiB available. Its
+        # warning is about the device as Android counts it, not about what the game side can still
+        # use. A warning is acted on only when available memory is also under a bound (unknown counts
+        # as low); otherwise it is recorded as "ignored" and nothing is given up.
+        roomy_for_critical = available is not None and available >= PRESSURE_CRITICAL_ROOMY_MIB
+        roomy_for_low = available is not None and available >= PRESSURE_LOW_ROOMY_MIB
+        critical = ((fresh and warning['level'] >= PRESSURE_CRITICAL_LEVEL and not roomy_for_critical)
+                    or (available is not None and available < PRESSURE_CRITICAL_MIB))
+        low = (fresh and warning['level'] >= PRESSURE_LOW_LEVEL and not critical and not roomy_for_low)
+        if fresh and not critical and not low:
+            state['ignored'] = state.get('ignored', 0) + 1
+            report = getattr(self, 'spare_report', None)
+            if isinstance(report, dict):
+                rows = report.setdefault('memory_pressure', [])
+                rows.append({'utc_ms': int(time.time() * 1000), 'kind': 'ignored', 'level': warning['level'],
+                             'available_mib': available, 'spare_released': None})
+                del rows[:-16]
         if critical or low:
             state['until'] = now + PRESSURE_QUIET_SECONDS
             state['events'] += 1
