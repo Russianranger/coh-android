@@ -111,6 +111,33 @@ class EvidenceTests(unittest.TestCase):
             self.assertFalse(guest.startup_evidence(output, registry, [changed], launch)['startup_observed'])
         self.assertFalse(guest.startup_evidence(output, '', [window], launch)['startup_observed'])
 
+    def test_a_mission_map_title_is_the_live_client_window(self):
+        """Thor 0.13.90 (export 182802): the title of the first mission entered on the phone."""
+        output = 'Renderer initialization complete\nLoaded all data!\n'
+        registry = '    GameProgress    REG_SZ    game_mainLoop\n'
+        launch = {'session_id': SESSION, 'pid': 832}
+        title = ('City of Heroes : MISSIONS/UNIQUE/I21_UNIQUE_MAPS/MERCY_ISLAND/OPERATIVE_KUZMIN/'
+                 'HIDDEN_LONGBOW_BASE.TXT  PID: 832')
+        window = {'window_id': 20971523, 'title': title, 'mapped': True, 'width': 800, 'height': 600}
+        evidence = guest.startup_evidence(output, registry, [window], launch)
+        self.assertTrue(evidence['startup_observed'])
+        self.assertEqual(evidence['client_windows'], [window])
+        for accepted in ['City of Heroes : Missions/Abandoned_Warehouse/Abandoned_Warehouse_30_Layout_01.Txt  PID: 832',
+                         "City of Heroes : Missions/Unique/Dr. Aeon's Lab (v2)/Lab_01, East & West+2.txt  PID: 832",
+                         'City of Heroes : City_Zones/V_City_01_01/V_City_01_01.txt  PID: 832']:
+            with self.subTest(title=accepted):
+                self.assertTrue(guest.current_client_title(accepted, launch))
+        for invalid in [title.replace('832', '833'), title.replace('.TXT', '.EXE'), title.replace('.TXT', ''),
+                title.replace('MISSIONS/', '../MISSIONS/'), title.replace('MISSIONS/', 'MAPS/../MISSIONS/'),
+                title.replace('MISSIONS/', '/MISSIONS/'), title.replace('MISSIONS/', 'Z:/MISSIONS/'),
+                title.replace('UNIQUE/', './'), title.replace('UNIQUE/', '.hidden/'), title.replace('UNIQUE/', 'UNIQUE./'),
+                title.replace('UNIQUE/', ' UNIQUE/'), title.replace('UNIQUE/', 'UNIQUE /'), title.replace('UNIQUE/', '/'),
+                title.replace('/', '\\'), title.replace('KUZMIN', 'KUZ\tMIN'), title.replace('KUZMIN', 'KUZ\nMIN'),
+                title.replace('  PID:', ' PID:'), title + '*', title + ' FPS: 30.00',
+                'City of Heroes : HIDDEN_LONGBOW_BASE.TXT  PID: 832']:
+            with self.subTest(title=invalid):
+                self.assertFalse(guest.current_client_title(invalid, launch))
+
     def test_marker_is_single_session_bound_and_strict_pid(self):
         text = guest.LAUNCH_MARKER + json.dumps({'session_id': SESSION, 'pid': 44})
         self.assertEqual(guest.parse_launch(text, SESSION)['pid'], 44)

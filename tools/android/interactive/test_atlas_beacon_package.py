@@ -374,6 +374,118 @@ class AtlasBeaconPackageTests(unittest.TestCase):
         self.assertEqual(reused['input_payload_bytes_hashed'],0)
         self.assertTrue(reused['fingerprint_walk'])
 
+    # ---- 14.0.15: Atlas Park read in the shared zone tree (the real installer, nothing of it replaced) ----
+    def other_leaf(self, name, raw=b'another zone'):
+        path = self.runtime/name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw); path.chmod(0o444)
+        return path
+
+    def test_the_shared_tree_route_installs_and_reuses_beside_other_zones_leaves(self):
+        other, mission = 'data/object_library/buildings/style/deco/deco2/deco2.geo', 'data/object_library/missions/office/office.geo'
+        self.other_leaf(other)
+        with self.assertRaisesRegex(ValueError, 'no qualified native profile'):
+            self.install()                                         # Atlas's own tree stays strict
+        self.assert_no_graph()
+        def shared():
+            return package.install(self.archive, self.manifest, self.runtime, context=Context(),
+                                   imported_inputs_readonly=True, allowed_extra_any=(other, mission))
+        first = shared()
+        self.assertEqual((first['status'], first['installed_files'], first['map']),
+                         ('installed_verified_graph', 2, package.MAP))
+        self.assertGreater(first['input_payload_bytes_hashed'], 0)
+        again = shared()
+        self.assertEqual((again['status'], again['input_payload_bytes_hashed']), ('reused_verified_graph', 0))
+        self.other_leaf(mission)                                   # the missions' leaves arrive later: still fine
+        self.assertIn(shared()['status'], ('reused_verified_graph', 'installed_verified_graph'))
+
+    def test_the_shared_tree_route_refuses_unknown_geometry_and_a_changed_input(self):
+        other = 'data/object_library/buildings/style/deco/deco2/deco2.geo'
+        def shared():
+            return package.install(self.archive, self.manifest, self.runtime, context=Context(),
+                                   imported_inputs_readonly=True, allowed_extra_any=(other,))
+        stranger = self.other_leaf('data/object_library/stranger/stranger.geo')
+        with self.assertRaisesRegex(ValueError, 'no qualified native profile'):
+            shared()
+        stranger.unlink()
+        self.other_leaf(other)
+        path = self.runtime/'data/object_library/test/g1.geo'
+        path.chmod(0o600); path.write_bytes(b'changed'); path.chmod(0o400)
+        with self.assertRaisesRegex(ValueError, 'Actual Atlas collision/group input differs'):
+            shared()
+        self.assert_no_graph()
+
+    def test_the_session_and_the_route_decision_call_the_real_installer(self):
+        # _route_shared(1) -> install_zone_beacon_graph(1) -> install_atlas_graph_on_zone_tree -> package.install
+        import shutil
+        from types import SimpleNamespace
+        import character_zoning as zoning
+        import zone_index
+        assets = self.runtime.parent/'assets-for-session'; assets.mkdir()
+        shutil.copyfile(self.archive, assets/package.ARCHIVE); shutil.copyfile(self.manifest, assets/package.MANIFEST)
+        self.other_leaf(zone_index.COLLISION_FILES[0])
+        # The fixture's module object (its manifest pin is the fixture's) is the one the session imports.
+        patcher = mock.patch.dict(sys.modules, {'atlas_beacon_package': package}); patcher.start(); self.addCleanup(patcher.stop)
+        def make():
+            value = zoning.LocalCharacterZoningServer.__new__(zoning.LocalCharacterZoningServer)
+            value.zone_asset_document, value.map_package = {}, None
+            value.owner = SimpleNamespace(args=SimpleNamespace(assets=assets, session_id='s'), root=self.runtime.parent)
+            value.ctx = Context(); value.ctx.report = {}; value.ctx.event = lambda *a, **k: None
+            value.stock, value.maps, value.stock_starts = {'requested': True}, {}, {}
+            value.atlas_preparation_deferred = value.atlas_layout_decided = True
+            value.zone_tree_prepared = {'runtime': self.runtime, 'preparation': {}}
+            value.prepare_zone_runtime = lambda: value.zone_tree_prepared
+            return value
+        with mock.patch.dict(zoning.MAPS[1]):
+            value = make()
+            self.assertEqual((value.zone_tree_for(1), value.zone_tree_for(101)), ('zones', 'atlas'))
+            self.assertEqual(value._route_shared(1), 'zones')
+            row = value.stock['atlas_tree']
+            self.assertEqual((row['route'], row['graph']['status'], zoning.MAPS[1]['shared_zone_tree']),
+                             ('zones', 'installed_verified_graph', True))
+            self.assertIs(value.ctx.report['atlas_shared_tree_graph']['verified'], True)
+        with mock.patch.dict(zoning.MAPS[1]):
+            # 14.0.16 (Thor 14.0.15, review): the hero saved in Atlas Park. Its zone is looked up while the
+            # saved destination is read, before the runtime has decided its layout; that early "no" was
+            # kept, and Atlas Park never used the shared tree for Prima. Undecided keeps nothing.
+            value = make(); del value.atlas_preparation_deferred, value.atlas_layout_decided
+            self.assertEqual(value.zone_tree_for(1), 'atlas')              # initial_map_preparation: only "can it start?"
+            self.assertNotIn('atlas_tree', value.stock)                    # nothing decided, nothing reported
+            self.assertIsNone(value.atlas_shared['possible'])
+            value.atlas_preparation_deferred = value.atlas_layout_decided = True   # local_character_server, a moment later
+            self.assertEqual(value.zone_tree_for(1), 'zones')
+            self.assertEqual(value._route_shared(1), 'zones')
+            self.assertEqual(value.stock['atlas_tree']['route'], 'zones')
+        # The real order: the saved destination is read before the layout is decided, in one function.
+        source = (ROOT/'android/guest/local_character_server.py').read_text()
+        self.assertLess(source.index('initial_map = self.initial_map_preparation()'), source.index('self.atlas_layout_decided = True'))
+        self.assertEqual(source.count('self.atlas_layout_decided = True'), 2)      # both layouts say when they are decided
+        route = (ROOT/'android/guest/character_zoning.py').read_text()
+        self.assertLess(route.index("getattr(self, 'atlas_layout_decided', False) is not True"),
+                        route.index("reason = 'atlas_is_this_sessions_own_tree'"))
+        with mock.patch.dict(zoning.MAPS[1]):
+            self.other_leaf('data/object_library/stranger/stranger.geo')
+            value = make()
+            self.assertEqual(value._route_shared(1), 'atlas')
+            self.assertEqual((value.stock['atlas_tree']['reason'], zoning.MAPS[1].get('shared_zone_tree'), zoning.MAPS[1]['port']),
+                             ('graph_not_verified', None, 7001))
+            self.assertEqual(value.zone_tree_for(1), 'atlas')      # its own tree for the rest of the session
+        with mock.patch.dict(zoning.MAPS[1]):
+            for change, reason in (({'atlas_preparation_deferred': False}, 'atlas_is_this_sessions_own_tree'),
+                                   ({'zone_asset_document': None}, 'no_zone_assets'),
+                                   ({'stock': {'requested': False}}, 'needs_the_games_own_zone_travel')):
+                value = make(); value.__dict__.update(change)
+                self.assertEqual((value.zone_tree_for(1), value.stock.get('atlas_tree', {}).get('reason')), ('atlas', reason))
+            # The other layout, decided: Atlas Park's own tree is this session's, and that is kept.
+            value = make(); del value.atlas_preparation_deferred, value.atlas_layout_decided
+            self.assertEqual(value.zone_tree_for(1), 'atlas')
+            value.atlas_layout_decided = True
+            self.assertEqual((value.zone_tree_for(1), value.stock['atlas_tree']['reason']), ('atlas', 'atlas_is_this_sessions_own_tree'))
+            value = make(); value.atlas_map_runtime = self.runtime   # its own tree already made in this session
+            self.assertEqual(value.zone_tree_for(1), 'atlas')
+            with mock.patch.dict('os.environ', {zoning.ATLAS_SHARED_ENV: '0'}):
+                self.assertEqual(make().zone_tree_for(1), 'atlas')
+
     def test_wrong_actual_geometry_blocks_graph_installation(self):
         path=self.runtime/'data/object_library/test/g1.geo';path.chmod(0o600);path.write_bytes(b'changed');path.chmod(0o400)
         with self.assertRaisesRegex(ValueError,'Actual Atlas collision/group input differs'):self.install()

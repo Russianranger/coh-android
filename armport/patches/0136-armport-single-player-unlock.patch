@@ -1,0 +1,886 @@
+diff --git a/Common/account/AccountData.c b/Common/account/AccountData.c
+index 8e70e7f..c64e6a3 100644
+--- a/Common/account/AccountData.c
++++ b/Common/account/AccountData.c
+@@ -27,6 +27,201 @@
+ #include "auth/authUserData.h"
+ #endif
+ 
++// ArmPort single-player (0.13.85). Two switches read once from the environment of the game
++// client and of the map server; unset, every function below answers as before.
++//   ARMPORT_UNLOCK_ALL=1  the one local account owns every store product and every loyalty
++//                         (veteran) reward and is a VIP. Counts of consumable products
++//                         (AccountGetStoreProductCount) are not changed.
++//   ARMPORT_PRIMALIST=1   the Primalist archetype's product ("ctatprim") is owned. It is not
++//                         part of ARMPORT_UNLOCK_ALL: the archetype also needs its class data
++//                         on the map server and its name in the database.
++static int armport_switch(const char *name, int *state)
++{
++    if (*state < 0)
++    {
++        const char *value = getenv(name);
++        *state = (value && value[0] == '1' && value[1] == 0) ? 1 : 0;
++    }
++    return *state;
++}
++
++int armport_unlock_all(void)
++{
++    static int state = -1;
++    return armport_switch("ARMPORT_UNLOCK_ALL", &state);
++}
++
++int armport_primalist(void)
++{
++    static int state = -1;
++    return armport_switch("ARMPORT_PRIMALIST", &state);
++}
++
++int armport_creation_sets(void)
++{
++    static int state = -1;
++    return armport_switch("ARMPORT_CREATION_SETS", &state);
++}
++
++// ArmPort 14.0.7 (owner, 2026-12-12: "work on removal of powers that are granted as veteran rewards
++// and place them on vendors"): with ARMPORT_POWER_VENDOR=1 the store products that only open a
++// power (the BuyRequires of 40 costume powers in temporary_powers_temporary_powers.powers and of 40
++// powers in inherent_inherent.powers) are not owned, whatever ARMPORT_UNLOCK_ALL says, so the map
++// server stops giving those powers by itself. The VIP Vendor (MapServer/src/storyarc/pnpc.c) gives
++// one by setting armport_vendor_granting around the grant, which is the only time they are owned.
++int armport_power_vendor(void)
++{
++    static int state = -1;
++    return armport_switch("ARMPORT_POWER_VENDOR", &state);
++}
++int armport_vendor_granting = 0;
++// ArmPort 14.0.10 (owner on the Thor, 2026-12-15: a new hero "still had a lot of costume powers"):
++// the full names of the powers the VIP Vendor holds, the same list as the vendor's own table
++// (MapServer/src/storyarc/pnpc.c; armport/tests check that the two are one list). 1 when the
++// vendor is on and the name is one of them. The game client grants auto-issue powers to its own
++// copy of the hero too (uiNet.c), and badge reward tables give powers without asking a product,
++// so both sides ask this, and the client is told the vendor is on.
++static const char *const armport_vendor_power_names[] = {
++    "Temporary_Powers.Temporary_Powers.Alt_Witchdoctor_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Harlequin_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Strongman_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Guard_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Coralax_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Council_Penumbra_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Council_Galaxy_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Security_Guard_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Crey_Agent_Costume_Power",
++    "Temporary_Powers.Temporary_Powers.Alt_Crey_Powersuit_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Paragon_Protector_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Freakshow_Stunner_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Freakshow_Boss_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Goldbricker_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Hellion_Thug_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Knives_of_Artemis_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Legacy_Chain_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Malta_Operative_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Malta_Gunslinger_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Nemesis_Soldier_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Outcast_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_PPD_Cop_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_PPD_Swat_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_PPD_Hardsuit_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Lost_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Scrapyarder_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Skulls_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Skyraiders_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Pirate_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Troll_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Tsoo_Inkman_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Vahzilok_Eidolon_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Warrior_Thug_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Rikti_Mentalist",
++    "Temporary_Powers.Temporary_Powers.Alt_Victoria_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Olympian_Guard_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_IDF_Ranger_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Praetorian_Clockwork_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Rula_Shin_Costume",
++    "Temporary_Powers.Temporary_Powers.Alt_Talons_of_Vengeance_Costume",
++    "Inherent.Inherent.prestige_DVD_Glidep",
++    "Inherent.Inherent.prestige_Jump_Pack_Temp",
++    "Inherent.Inherent.prestige_Pocket_D_VIP_Pass",
++    "Inherent.Inherent.prestige_Mission_Teleport",
++    "Inherent.Inherent.Team_Transporter",
++    "Inherent.Inherent.Target:LKT-1700_Rocket_Pack",
++    "Temporary_Powers.Temporary_Powers.LKT-1700_Rocket_Pack",
++    "Inherent.Inherent.Prestige_Ninja_Run",
++    "Inherent.Inherent.Prestige_Beast_Run",
++    "Inherent.Inherent.Prestige_Steam_Jump",
++    "Inherent.Inherent.Alt_Hover_Board",
++    "Inherent.Inherent.Alt_Magic_Carpet",
++    "Inherent.Inherent.Alt_Void_Skiff",
++    "Inherent.Inherent.Alt_Coyote_Travel_Power",
++    "Inherent.Inherent.Alt_Cheetah_Travel_Power",
++    "Inherent.Inherent.Alt_Panther_Travel_Power",
++    "Inherent.Inherent.prestige_Base_Teleport",
++    "Inherent.Inherent.prestige_BestBuy_Sprintp",
++    "Inherent.Inherent.prestige_EB_Sprintp",
++    "Inherent.Inherent.prestige_Gamestop_Sprintp",
++    "Inherent.Inherent.prestige_Team_Recall",
++    "Inherent.Inherent.prestige_generic_Sprintp",
++    "Inherent.Inherent.prestige_Wolf_Pet",
++    "Inherent.Inherent.prestige_BlackWolf_Pet",
++    "Inherent.Inherent.prestige_True_Wolf_Pet",
++    "Inherent.Inherent.prestige_Leprechaun_Pet",
++    "Inherent.Inherent.prestige_Cat_Pet",
++    "Inherent.Inherent.prestige_Lion_Pet",
++    "Inherent.Inherent.prestige_Lioness_Pet",
++    "Inherent.Inherent.prestige_Spider_Pet",
++    "Inherent.Inherent.prestige_Direwolf_Pet",
++    "Inherent.Inherent.prestige_NightstalkerJackal_Pet",
++    "Inherent.Inherent.prestige_NightstalkerPanther_Pet",
++    "Inherent.Inherent.prestige_Coyote_Pet",
++    "Inherent.Inherent.Spider_Pet_Web_Grenade",
++    "Inherent.Inherent.prestige_Frost_Knight",
++    "Inherent.Inherent.Mini_SnowBeast",
++    "Inherent.Inherent.Prestige_DarkFairy_Pet",
++    "Inherent.Inherent.prestige_BlueWisp_Pet",
++    "Inherent.Inherent.prestige_Clockwork_Pet",
++    "Inherent.Inherent.prestige_Demon_Pet",
++    "Inherent.Inherent.prestige_Fairy_Pet",
++    "Inherent.Inherent.prestige_MekMan_Pet",
++    "Inherent.Inherent.prestige_PowerDrone_Pet",
++    "Inherent.Inherent.prestige_PowerOscillator_Pet",
++    "Inherent.Inherent.prestige_RedWisp_Pet",
++    "Inherent.Inherent.prestige_Redcap_Pet",
++    "Inherent.Inherent.prestige_Rikti_Pet",
++    "Inherent.Inherent.prestige_ShieldDrone_Pet",
++    "Inherent.Inherent.prestige_ShieldOscillator_Pet",
++    "Inherent.Inherent.prestige_InspirationGrant",
++    "Inherent.Inherent.prestige_Permanent_Blackwand",
++    "Inherent.Inherent.prestige_Permanent_Blackwand_54",
++    "Inherent.Inherent.prestige_Permanent_Nemesis_Staff",
++    "Inherent.Inherent.prestige_Permanent_Nemesis_Staff_54",
++    "Inherent.Inherent.prestige_Permanent_Sands_of_Mu",
++    "Inherent.Inherent.prestige_Permanent_Undead_Slaying_Axe",
++    "Inherent.Inherent.prestige_SelfRez",
++    "Inherent.Inherent.prestige_reveal",
++    "Inherent.Inherent.Knights_Bastion",
++    "Inherent.Inherent.Renewal_of_Light",
++    "Inherent.Inherent.SnowBall",
++    "Inherent.Inherent.Vanguard_MVAS",
++    "Inherent.Inherent.LKT_Remover",
++    "Inherent.Inherent.prestige_Permanent_SelfDestruction",
++    "Inherent.Inherent.Mystic_Fortune",
++    "Inherent.Inherent.Secondary_Mutation",
++    "Inherent.Inherent.Alt_Frisbee_Granter",
++    "Inherent.Inherent.Shadowy_Presence",
++};
++int armport_vendor_power(const char *full_name)
++{
++    int i;
++    if (!full_name || !armport_power_vendor())
++        return 0;
++    for (i = 0; i < (int)(sizeof(armport_vendor_power_names) / sizeof(armport_vendor_power_names[0])); i++)
++        if (stricmp(full_name, armport_vendor_power_names[i]) == 0)
++            return 1;
++    return 0;
++}
++static int armport_vendor_sku(const char *code)    // eight characters, no terminator
++{
++    static const char codes[] =
++        "cotrjepa" "ctpsdifl" "ctpsfris" "ctpsgrmt" "ctpshove" "ctpsmaca" "ctpstrbp" "ctpstrch"
++        "ctpstrco" "cucpapbr" "cucpccp1" "cucpcpik" "cucpcsdp" "cucphpsr" "cucphpss" "cucphpts"
++        "cucpjppp" "cucplepr" "cucpmanr" "cucpmpmf" "cucpmusm" "cucppdtp" "cucpshpp" "cucpspbw"
++        "cucpspc1" "cucpspca" "cucpsppe" "cucpssjp" "cucpvdwo" "cucpvgpt" "cucpvmtp" "cucpvpco"
++        "cucpvpdw" "cucpvpli" "cucpvpnj" "cucpvpnp" "cucpvpwo" "cuvbchcp" "cuvgbpsc" "cuvgcacp"
++        "cuvgcgcp" "cuvgclcp" "cuvgcmcp" "cuvgcpcp" "cuvgcrcp" "cuvgcscp" "cuvgfbcp" "cuvgfscp"
++        "cuvggacp" "cuvggbcp" "cuvghtcp" "cuvgkacp" "cuvglccp" "cuvglocp" "cuvgm6cp" "cuvgmgcp"
++        "cuvgmocp" "cuvgnscp" "cuvgogcp" "cuvgotcp" "cuvgpccp" "cuvgphcp" "cuvgpicp" "cuvgppcp"
++        "cuvgracp" "cuvgrime" "cuvgrscp" "cuvgsgcp" "cuvgskcp" "cuvgsocp" "cuvgsrcp" "cuvgsycp"
++        "cuvgticp" "cuvgtrcp" "cuvgtvcp" "cuvgvecp" "cuvgwtcp";
++    int n;
++    for (n = 0; n + 8 < (int)sizeof(codes); n += 8)
++        if (strnicmp(code, codes + n, 8) == 0)
++            return 1;
++    return 0;
++}
++
+ // If you modify these functions, Please remember to modify:
+ //            passAccountServerInventoryDB in QueueServer_Passthrough.c
+ //            accountInventoryRelayToClient in accountservercomm.c
+@@ -269,6 +464,9 @@ int accountLoyaltyRewardHasThisNode(U8 *loyalty, LoyaltyRewardNode *node)
+     int bit;
+     int index;
+ 
++    if (node && armport_unlock_all())
++        return true;
++
+     if (!loyalty || !node || node->index >= LOYALTY_BITS)
+         return false;
+ 
+@@ -281,6 +479,9 @@ bool accountLoyaltyRewardHasNode(U8 *loyalty, const char *nodeName)
+ {
+     LoyaltyRewardNode *node;
+ 
++    if (nodeName && armport_unlock_all())
++        return accountLoyaltyRewardFindNode(nodeName) != NULL;
++
+     if (!loyalty || !nodeName)
+         return false;
+ 
+@@ -296,6 +497,9 @@ int accountLoyaltyRewardMasteredThisTier(U8 *loyalty, LoyaltyRewardTier *tier)
+ {
+     int i, count = 0;
+ 
++    if (tier && armport_unlock_all())
++        return true;
++
+     if (!loyalty || !tier)
+         return false;
+ 
+@@ -323,6 +527,9 @@ int accountLoyaltyRewardMasteredTier(U8 *loyalty, const char *tierName)
+ {
+     LoyaltyRewardTier *tier;
+ 
++    if (tierName && armport_unlock_all())
++        return accountLoyaltyRewardFindTier(tierName) != NULL;
++
+     if (!loyalty || !tierName)
+         return false;
+ 
+@@ -339,6 +546,9 @@ int accountLoyaltyRewardUnlockedThisTier(U8 *loyalty, LoyaltyRewardTier *tier)
+ {
+     LoyaltyRewardTier *previousTier;
+ 
++    if (tier && armport_unlock_all())
++        return true;
++
+     if (!loyalty || !tier)
+         return false;
+ 
+@@ -356,6 +566,9 @@ int accountLoyaltyRewardUnlockedTier(U8 *loyalty, const char *tierName)
+ {
+     LoyaltyRewardTier *tier;
+ 
++    if (tierName && armport_unlock_all())
++        return accountLoyaltyRewardFindTier(tierName) != NULL;
++
+     if (!loyalty || !tierName)
+         return false;
+ 
+@@ -369,6 +582,9 @@ int accountLoyaltyRewardUnlockedTier(U8 *loyalty, const char *tierName)
+ 
+ int accountLoyaltyRewardHasThisLevel(int pointEarned, LoyaltyRewardLevel *level)
+ {
++    if (level && armport_unlock_all())
++        return true;
++
+     if (pointEarned <= 0 || !level)
+         return false;
+ 
+@@ -382,6 +598,9 @@ int accountLoyaltyRewardHasLevel(int pointEarned, const char *levelName)
+ {
+     LoyaltyRewardLevel *level;
+ 
++    if (levelName && armport_unlock_all())
++        return accountLoyaltyRewardFindLevel(levelName) != NULL;
++
+     if (pointEarned <= 0 || !levelName)
+         return false;
+ 
+@@ -439,6 +658,8 @@ int accountLoyaltyRewardGetNodesBought(U8 *loyalty)
+ 
+ int AccountIsVIP(AccountInventorySet* invSet, U32 accountStatusFlags)
+ {
++    if (armport_unlock_all())
++        return 1;
+     return accountStatusFlags & ( ACCOUNT_STATUS_FLAG_IS_VIP | ACCOUNT_STATUS_FLAG_DEBUG_VIP );
+ }
+ 
+@@ -560,8 +781,48 @@ S64 accountLoyaltyRewardGetInfluenceCap(int pointEarned, AccountInventorySet* in
+ /////////////////////////////////////////////////////////
+ // Account Store 
+ 
++// ArmPort 14.0.9 (owner, 2026-12-13: "I definitely want to earn them, not just get them"): the
++// store's accolade products ("ctpsac..": defs/badges/badges_update2500.def, the StoreBought*
++// badges, each a "<code> Productowned?" at level 3) are not owned even with everything unlocked.
++// Owned, they gave a new hero nine accolade powers. 1 for such a code.
++static int armport_accolade_sku(const char *code)
++{
++    return code && (code[0] | 32) == 'c' && (code[1] | 32) == 't' && (code[2] | 32) == 'p'
++        && (code[3] | 32) == 's' && (code[4] | 32) == 'a' && (code[5] | 32) == 'c';
++}
++
+ bool AccountHasStoreProduct(AccountInventorySet* invSet, SkuId sku_id)
+ {
++    // ArmPort: the Primalist's product follows its own switch only (see the top of this file).
++    if (skuIdEquals(sku_id, skuIdFromString("ctatprim")))
++        return armport_primalist() != 0;
++    if (armport_power_vendor() && armport_vendor_sku(sku_id.c))
++        return armport_vendor_granting != 0;
++    if (armport_unlock_all())
++        return !armport_accolade_sku(sku_id.c);
++    // ArmPort 14.0.4 (owner, 2026-12-08: "Powersets at character creation should always be unlocked"):
++    // with ARMPORT_CREATION_SETS=1 the products that open a power set or an archetype are owned,
++    // and nothing else is. They are named one by one: every SetAccountProduct / SetAccountRequires
++    // code of defs/powers/*.powersets and every ProductCode of defs/classes/*.def. Other codes that
++    // begin "ctps" open store travel powers (inherent_inherent.powers BuyRequires), badges and
++    // reward tables; a first build that answered by prefix made the map server grant those to
++    // every hero (CI runs 48343048152 and 48351047852: the client stopped for about 250 s when a
++    // hero had been in the world for 18 s). Veteran rewards, costume pieces and the other store
++    // products keep following ARMPORT_UNLOCK_ALL.
++    if (armport_creation_sets())
++    {
++        static const char codes[] =
++            "ctppexpe" "ctppgadg" "ctpppsio" "ctppsorc" "ctpputbe" "ctps2pst" "ctpsbeam" "ctpsbema"
++            "ctpsbiar" "ctpsbrwl" "ctpsdaaf" "ctpsdaas" "ctpsdaco" "ctpsdsum" "ctpselco" "ctpskinm"
++            "ctpsmaas" "ctpsmama" "ctpsnaaf" "ctpspsme" "ctpsrade" "ctpsrame" "ctpssame" "ctpsstaf"
++            "ctpstiwp" "ctpstman" "ctpswabl" "ctpswico"
++            "ctatcont" "ctatmmnd" "ctatpeac" "ctatsold" "ctatveat" "ctatwars";
++        const char *code = sku_id.c;    // eight characters, no terminator
++        int n;
++        for (n = 0; n + 8 < (int)sizeof(codes); n += 8)
++            if (strnicmp(code, codes + n, 8) == 0)
++                return true;
++    }
+     return ( AccountGetStoreProductCount( invSet, sku_id, false ) > 0 );
+ }
+ 
+diff --git a/Common/entity/character_base.c b/Common/entity/character_base.c
+index ac2f4f4..48e1f86 100644
+--- a/Common/entity/character_base.c
++++ b/Common/entity/character_base.c
+@@ -1954,6 +1954,13 @@ void character_GrantAutoIssueBuildSpecificPowerSets(Character *p)
+  * character_GrantAutoIssuePowers
+  *
+  */
++// ArmPort: with the VIP Vendor on, the powers it holds are given only by the vendor. Their store
++// products are refused (AccountData.c), but some are also allowed by an old account flag
++// ("MagicPack auth>") or come from a badge's reward table, and the game client grants auto-issue
++// powers to its own copy of the hero as well (14.0.7 to 14.0.9 on the Thor: powers that came
++// back, and powers the client showed that the server never gave). Both sides ask the same list.
++extern int armport_vendor_power(const char *full_name);
++extern int armport_vendor_granting;
+ void character_GrantAutoIssuePowers(Character *p)
+ {
+     int i;
+@@ -1977,6 +1984,7 @@ void character_GrantAutoIssuePowers(Character *p)
+ 
+                 if(ppowBase->bAutoIssue
+                     && character_OwnsPower(p, ppowBase)==NULL
++                    && !armport_vendor_power(ppowBase->pchFullName)
+                     && character_IsAllowedToHavePower(p, ppowBase))
+                 {
+                     ppow = character_BuyPower(p, pset, ppowBase, 0);
+@@ -2193,6 +2201,10 @@ Power *character_AddRewardPower(Character *p, const BasePower *ppowBase)
+         return NULL;
+     }
+ 
++    // ArmPort 14.0.10: a power the VIP Vendor holds is given by the vendor only, not by a reward table.
++    if (armport_vendor_power(ppowBase->pchFullName) && !armport_vendor_granting)
++        return NULL;
++
+     pset = character_BuyPowerSet(p, ppowBase->psetParent);
+     ppow = character_BuyPowerEx(p, pset, ppowBase, &bAdded, 0, 0, NULL); // checks for duplicates, etc.
+ 
+diff --git a/MapServer/src/cmdparse/cmdserver.c b/MapServer/src/cmdparse/cmdserver.c
+index 1c02b25..443babc 100644
+--- a/MapServer/src/cmdparse/cmdserver.c
++++ b/MapServer/src/cmdparse/cmdserver.c
+@@ -11348,6 +11348,19 @@ void cmdOldServerInit()
+ {
+     //db_state.server_synch_time_cb    = serverSynchTime;
+     //db_state.relay_cmd_cb            = cmdServerHandleRelay;
++    // ArmPort (owner, 2026-12-13): in the single-player game the hero may set its own level, to
++    // try later powers and to reach level 10 for a supergroup. /levelup_xp <level> gives the
++    // experience of that level; the hero then trains as usual. Only with ARMPORT_LEVEL_COMMAND=1.
++    {
++        const char *armport_level = getenv("ARMPORT_LEVEL_COMMAND");
++        if (armport_level && armport_level[0] == '1' && !armport_level[1])
++        {
++            Cmd *armport_cmd;
++            for (armport_cmd = server_cmds; armport_cmd->name; armport_cmd++)
++                if (strcmp(armport_cmd->name, "levelup_xp") == 0)
++                    armport_cmd->access_level = 0;
++        }
++    }
+     cmdOldInit(server_cmds);
+     cmdOldInit(chat_cmds);
+     cmdOldInit(client_sgstat_cmds);
+diff --git a/MapServer/src/dbcomm/dbcomm.c b/MapServer/src/dbcomm/dbcomm.c
+index 996a4a7..f9f4977 100644
+--- a/MapServer/src/dbcomm/dbcomm.c
++++ b/MapServer/src/dbcomm/dbcomm.c
+@@ -1417,6 +1417,11 @@ int dbMessageCallback(Packet *pak,int cmd,NetLink *link)
+                 {
+                     character_ActivateAllAutoPowers(e->pchar);
+                     character_GrantAutoIssuePowers(e->pchar);        // grant powers that should be granted automatically
++                    {
++                        // ArmPort 14.0.7: the VIP Vendor's one removal for a hero (pnpc.c).
++                        extern void armportVendorLogin(Entity *e);
++                        armportVendorLogin(e);
++                    }
+                     character_ResetBoostsets(e->pchar);                // reapply all set bonuses 
+ 
+                     // update contact information, as this may have changed based on new purchased content
+diff --git a/MapServer/src/entity/SgrpServer.c b/MapServer/src/entity/SgrpServer.c
+index ab0a6fd..b3aaf83 100644
+--- a/MapServer/src/entity/SgrpServer.c
++++ b/MapServer/src/entity/SgrpServer.c
+@@ -3184,6 +3184,11 @@ void sgroup_SaveBase(Base *pBase, Supergroup *sg, int force_save)
+         save = true;
+     }
+ 
++    // ArmPort single player (Thor 14.0.11 and 14.0.13): a room bought 13 s after the last save waited for
++    // the ten-minute timer above or for the map's ordinary shutdown; this app stops an idle base server
++    // with a signal, so the room was lost, twice. One player, one base: every edit is saved.
++    save = true;
++
+     beaconRequestBeaconizing(db_state.map_name);
+ 
+     verify(pBase && (pBase->supergroup_id || pBase->user_id));
+diff --git a/MapServer/src/storyarc/contactInteraction.c b/MapServer/src/storyarc/contactInteraction.c
+index 99e3d4e..2abed36 100644
+--- a/MapServer/src/storyarc/contactInteraction.c
++++ b/MapServer/src/storyarc/contactInteraction.c
+@@ -115,9 +115,13 @@ void ContactResponseSend(ContactResponse* response, Packet* pak)
+ void ContactDialogResponsePkt(Packet* pakIn, Entity* player)
+ {
+     int link = pktGetBitsPack(pakIn, 1);
++    extern int armportVendorAnswer(Entity *e, int link);    // ArmPort 14.0.7: the VIP Vendor (pnpc.c)
+ 
+     LOG_ENT(player, LOG_ENTITY, LOG_LEVEL_IMPORTANT, 0, "ContactInteract:Response Received response %d to contact %d", link, player->storyInfo->interactTarget);
+ 
++    if (armportVendorAnswer(player, link))
++        return;
++
+     ContactGeneralInteract(player, player->storyInfo->interactTarget, link);
+ }
+ 
+diff --git a/MapServer/src/storyarc/pnpc.c b/MapServer/src/storyarc/pnpc.c
+index bc79d86..4ee0bd0 100644
+--- a/MapServer/src/storyarc/pnpc.c
++++ b/MapServer/src/storyarc/pnpc.c
+@@ -12,6 +12,7 @@
+  */
+ 
+ #include "pnpc.h"
++extern int armport_power_vendor(void);    // ArmPort 14.0.7: the VIP Vendor (Common/account/AccountData.c)
+ #include "storyarcprivate.h"
+ #include "group/grouputil.h"
+ #include "comm_game.h"
+@@ -185,6 +186,11 @@ int pnpcLoader(GroupDefTraverser* traverser)
+             strcpy(ent->name, displayname);
+         if (!displayname) 
+             strcpy(ent->name, "No name!");
++        // ArmPort 14.0.7: the Merit Vendors are the VIP Vendor (the code is further down this file).
++        if (def->name && armport_power_vendor()
++            && (stricmp(def->name, "Merit_Vendor_Atlas_Female") == 0 || stricmp(def->name, "Merit_Vendor_Atlas_Male") == 0
++                || stricmp(def->name, "Merit_Vendor_Mercy_Male") == 0))
++            strcpy(ent->name, "VIP Vendor");
+ 
+         // hook up to contact
+         if (def->contact)
+@@ -315,11 +321,406 @@ void PNPCReload()
+     PNPCLoad();
+ }
+ 
++// ---------------------------------------------------------------------------------------------
++// ArmPort 14.0.7: the VIP Vendor (owner, 2026-12-12: "Other City of Heroes servers utilize the
++// Merit Vendor which exists outside in Atlas Park by the statue ... and rename her as the VIP
++// Vendor"; price free; Atlas Park and Mercy Island). With ARMPORT_POWER_VENDOR=1 the three Merit
++// Vendors of the data (two in Atlas Park, one on Mercy Island; they have no store, contact or
++// dialog of their own) are named "VIP Vendor" and a click opens a dialog built here: five lists
++// of powers, eight a page, each line taking the power or giving it back. The powers are the
++// store's costume, travel, pet and prestige powers and the veteran reward powers (the table
++// below; a test compares it with the definitions). A hero's catalogue powers are removed once,
++// at the first login with the switch on (reward token TestToken, see ARMPORT_VENDOR_TOKEN).
++// ---------------------------------------------------------------------------------------------
++#include "contactDialog.h"            // AddResponse
++#include "contactInteraction.h"      // ContactResponseSend
++#include "entity/RewardToken.h"
++#include "entity/powers.h"
++#include "entity/character_base.h"
++#include "dbcomm/logcomm.h"
++#include "entity/entityRef.h"
++#include <utilitieslib/utils/file.h>
++extern int armport_vendor_granting;
++typedef struct ArmportVendorPower { int list; const char *name; } ArmportVendorPower;
++static const ArmportVendorPower armport_vendor_powers[] = {
++    // Costume powers
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Witchdoctor_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Harlequin_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Strongman_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Guard_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Coralax_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Council_Penumbra_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Council_Galaxy_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Security_Guard_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Crey_Agent_Costume_Power" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Crey_Powersuit_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Paragon_Protector_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Freakshow_Stunner_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Freakshow_Boss_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Goldbricker_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Hellion_Thug_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Knives_of_Artemis_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Legacy_Chain_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Malta_Operative_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Malta_Gunslinger_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Nemesis_Soldier_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Outcast_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_PPD_Cop_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_PPD_Swat_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_PPD_Hardsuit_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Lost_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Scrapyarder_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Skulls_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Skyraiders_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Pirate_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Troll_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Tsoo_Inkman_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Vahzilok_Eidolon_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Warrior_Thug_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Rikti_Mentalist" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Victoria_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Olympian_Guard_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_IDF_Ranger_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Praetorian_Clockwork_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Rula_Shin_Costume" },
++    { 0, "Temporary_Powers.Temporary_Powers.Alt_Talons_of_Vengeance_Costume" },
++    // Travel powers
++    { 1, "Inherent.Inherent.prestige_DVD_Glidep" },
++    { 1, "Inherent.Inherent.prestige_Jump_Pack_Temp" },
++    { 1, "Inherent.Inherent.prestige_Pocket_D_VIP_Pass" },
++    { 1, "Inherent.Inherent.prestige_Mission_Teleport" },
++    { 1, "Inherent.Inherent.Team_Transporter" },
++    { 1, "Inherent.Inherent.Target:LKT-1700_Rocket_Pack" },
++    { 1, "Temporary_Powers.Temporary_Powers.LKT-1700_Rocket_Pack" },   // 14.0.10: the JetPack badge's reward (Thor, 2026-12-15)
++    { 1, "Inherent.Inherent.Prestige_Ninja_Run" },
++    { 1, "Inherent.Inherent.Prestige_Beast_Run" },
++    { 1, "Inherent.Inherent.Prestige_Steam_Jump" },
++    { 1, "Inherent.Inherent.Alt_Hover_Board" },
++    { 1, "Inherent.Inherent.Alt_Magic_Carpet" },
++    { 1, "Inherent.Inherent.Alt_Void_Skiff" },
++    { 1, "Inherent.Inherent.Alt_Coyote_Travel_Power" },
++    { 1, "Inherent.Inherent.Alt_Cheetah_Travel_Power" },
++    { 1, "Inherent.Inherent.Alt_Panther_Travel_Power" },
++    { 1, "Inherent.Inherent.prestige_Base_Teleport" },
++    { 1, "Inherent.Inherent.prestige_BestBuy_Sprintp" },
++    { 1, "Inherent.Inherent.prestige_EB_Sprintp" },
++    { 1, "Inherent.Inherent.prestige_Gamestop_Sprintp" },
++    { 1, "Inherent.Inherent.prestige_Team_Recall" },
++    { 1, "Inherent.Inherent.prestige_generic_Sprintp" },
++    // Pets
++    { 2, "Inherent.Inherent.prestige_Wolf_Pet" },
++    { 2, "Inherent.Inherent.prestige_BlackWolf_Pet" },
++    { 2, "Inherent.Inherent.prestige_True_Wolf_Pet" },
++    { 2, "Inherent.Inherent.prestige_Leprechaun_Pet" },
++    { 2, "Inherent.Inherent.prestige_Cat_Pet" },
++    { 2, "Inherent.Inherent.prestige_Lion_Pet" },
++    { 2, "Inherent.Inherent.prestige_Lioness_Pet" },
++    { 2, "Inherent.Inherent.prestige_Spider_Pet" },
++    { 2, "Inherent.Inherent.prestige_Direwolf_Pet" },
++    { 2, "Inherent.Inherent.prestige_NightstalkerJackal_Pet" },
++    { 2, "Inherent.Inherent.prestige_NightstalkerPanther_Pet" },
++    { 2, "Inherent.Inherent.prestige_Coyote_Pet" },
++    { 2, "Inherent.Inherent.Spider_Pet_Web_Grenade" },
++    { 2, "Inherent.Inherent.prestige_Frost_Knight" },
++    { 2, "Inherent.Inherent.Mini_SnowBeast" },
++    { 2, "Inherent.Inherent.Prestige_DarkFairy_Pet" },
++    { 2, "Inherent.Inherent.prestige_BlueWisp_Pet" },
++    { 2, "Inherent.Inherent.prestige_Clockwork_Pet" },
++    { 2, "Inherent.Inherent.prestige_Demon_Pet" },
++    { 2, "Inherent.Inherent.prestige_Fairy_Pet" },
++    { 2, "Inherent.Inherent.prestige_MekMan_Pet" },
++    { 2, "Inherent.Inherent.prestige_PowerDrone_Pet" },
++    { 2, "Inherent.Inherent.prestige_PowerOscillator_Pet" },
++    { 2, "Inherent.Inherent.prestige_RedWisp_Pet" },
++    { 2, "Inherent.Inherent.prestige_Redcap_Pet" },
++    { 2, "Inherent.Inherent.prestige_Rikti_Pet" },
++    { 2, "Inherent.Inherent.prestige_ShieldDrone_Pet" },
++    { 2, "Inherent.Inherent.prestige_ShieldOscillator_Pet" },
++    // Veteran powers
++    { 3, "Inherent.Inherent.prestige_InspirationGrant" },
++    { 3, "Inherent.Inherent.prestige_Permanent_Blackwand" },
++    { 3, "Inherent.Inherent.prestige_Permanent_Blackwand_54" },
++    { 3, "Inherent.Inherent.prestige_Permanent_Nemesis_Staff" },
++    { 3, "Inherent.Inherent.prestige_Permanent_Nemesis_Staff_54" },
++    { 3, "Inherent.Inherent.prestige_Permanent_Sands_of_Mu" },
++    { 3, "Inherent.Inherent.prestige_Permanent_Undead_Slaying_Axe" },
++    { 3, "Inherent.Inherent.prestige_SelfRez" },
++    { 3, "Inherent.Inherent.prestige_reveal" },
++    // Other powers
++    { 4, "Inherent.Inherent.Knights_Bastion" },
++    { 4, "Inherent.Inherent.Renewal_of_Light" },
++    { 4, "Inherent.Inherent.SnowBall" },
++    { 4, "Inherent.Inherent.Vanguard_MVAS" },
++    { 4, "Inherent.Inherent.LKT_Remover" },
++    { 4, "Inherent.Inherent.prestige_Permanent_SelfDestruction" },
++    { 4, "Inherent.Inherent.Mystic_Fortune" },
++    { 4, "Inherent.Inherent.Secondary_Mutation" },
++    { 4, "Inherent.Inherent.Alt_Frisbee_Granter" },
++    { 4, "Inherent.Inherent.Shadowy_Presence" },
++};
++#define ARMPORT_VENDOR_COUNT ((int)(sizeof(armport_vendor_powers) / sizeof(armport_vendor_powers[0])))
++#define ARMPORT_VENDOR_LISTS 5
++// The mark of the one removal. A reward token is kept for a hero only when the data define it
++// (reward_GetTokenType); an invented name is silently not stored, and the removal and the trial ran
++// at every login (CI run 49011520752). TestToken is defined in reward/rewardtokens.reward as a
++// player token and nothing in the data gives or asks for it.
++#define ARMPORT_VENDOR_TOKEN "TestToken"
++#define ARMPORT_VENDOR_PAGE 8
++// Dialog links: far from the game's own (the last is CONTACTLINK_WEBSTORE).
++#define ARMPORT_VENDOR_LINK_HOME   0x41500000
++#define ARMPORT_VENDOR_LINK_LIST   0x41510000   // + list * 256 + page
++#define ARMPORT_VENDOR_LINK_POWER  0x41520000   // + index * 256 + page
++#define ARMPORT_VENDOR_LINK_ALL    0x41530000   // + list * 256 + page
++#define ARMPORT_VENDOR_LINK_NONE   0x41540000   // + list * 256 + page
++static const char *armport_vendor_list_names[ARMPORT_VENDOR_LISTS] = { "Costume powers", "Travel powers", "Pets", "Veteran powers", "Other powers" };
++
++static int armportVendorIsDef(const PNPCDef *def)
++{
++    return def && def->name && armport_power_vendor()
++        && (stricmp(def->name, "Merit_Vendor_Atlas_Female") == 0 || stricmp(def->name, "Merit_Vendor_Atlas_Male") == 0
++            || stricmp(def->name, "Merit_Vendor_Mercy_Male") == 0);
++}
++static const BasePower *armportVendorBase(int index)
++{
++    return powerdict_GetBasePowerByFullNameEx(&g_PowerDictionary, armport_vendor_powers[index].name, false);
++}
++static int armportVendorHas(Entity *e, int index)
++{
++    const BasePower *base = armportVendorBase(index);
++    return base && e && e->pchar && character_OwnsPower(e->pchar, base) != NULL;
++}
++// 1 when the hero has the power afterwards.
++static int armportVendorTake(Entity *e, int index)
++{
++    const BasePower *base = armportVendorBase(index);
++    if (!base || !e || !e->pchar)
++        return 0;
++    if (character_OwnsPower(e->pchar, base))
++        return 1;
++    armport_vendor_granting = 1;
++    character_AddRewardPower(e->pchar, base);
++    armport_vendor_granting = 0;
++    return character_OwnsPower(e->pchar, base) != NULL;
++}
++static void armportVendorGiveBack(Entity *e, int index)
++{
++    const BasePower *base = armportVendorBase(index);
++    if (base && e && e->pchar && character_OwnsPower(e->pchar, base))
++        character_RemoveBasePower(e->pchar, base);
++}
++static const char *armportVendorLabel(Entity *e, int index)
++{
++    const BasePower *base = armportVendorBase(index);
++    const char *name = base && base->pchDisplayName ? localizedPrintf(e, base->pchDisplayName) : NULL;
++    return name && name[0] ? name : strrchr(armport_vendor_powers[index].name, '.') + 1;
++}
++static void armportVendorSend(Entity *e, ContactResponse *response)
++{
++    START_PACKET(pak, e, SERVER_CONTACT_DIALOG_OPEN)
++        ContactResponseSend(response, pak);
++    END_PACKET
++}
++static void armportVendorHome(Entity *e, const char *note)
++{
++    ContactResponse response;
++    int list, i;
++    char line[LEN_CONTACT_RESPONSE];
++    memset(&response, 0, sizeof(ContactResponse));
++    strcat(response.dialog, "<b>VIP Vendor</b><BR><BR>");
++    if (note && note[0]) { strcat(response.dialog, note); strcat(response.dialog, "<BR><BR>"); }
++    strcat(response.dialog, "Everything here is free. Take a power and it is yours; give it back and it is gone until you take it again.<BR>");
++    for (list = 0; list < ARMPORT_VENDOR_LISTS; list++)
++    {
++        int total = 0, have = 0;
++        for (i = 0; i < ARMPORT_VENDOR_COUNT; i++)
++            if (armport_vendor_powers[i].list == list && armportVendorBase(i)) { total++; have += armportVendorHas(e, i); }
++        snprintf(line, sizeof(line), "%s (you have %d of %d)", armport_vendor_list_names[list], have, total);
++        line[sizeof(line) - 1] = 0;
++        AddResponse(&response, line, ARMPORT_VENDOR_LINK_LIST + list * 256);
++    }
++    AddResponse(&response, "Leave", CONTACTLINK_BYE);
++    armportVendorSend(e, &response);
++}
++static void armportVendorList(Entity *e, int list, int page, const char *note)
++{
++    ContactResponse response;
++    int i, seen = 0, shown = 0, total = 0;
++    char line[LEN_CONTACT_RESPONSE];
++    if (list < 0 || list >= ARMPORT_VENDOR_LISTS) { armportVendorHome(e, NULL); return; }
++    for (i = 0; i < ARMPORT_VENDOR_COUNT; i++)
++        if (armport_vendor_powers[i].list == list && armportVendorBase(i)) total++;
++    if (page < 0 || page * ARMPORT_VENDOR_PAGE >= total) page = 0;
++    memset(&response, 0, sizeof(ContactResponse));
++    snprintf(response.dialog, 512, "<b>VIP Vendor: %s</b> (page %d of %d)<BR><BR>", armport_vendor_list_names[list], page + 1,
++             total ? (total + ARMPORT_VENDOR_PAGE - 1) / ARMPORT_VENDOR_PAGE : 1);
++    if (note && note[0]) { strcat(response.dialog, note); strcat(response.dialog, "<BR><BR>"); }
++    strcat(response.dialog, "Choose a power to take it, or to give it back if you have it.<BR>");
++    for (i = 0; i < ARMPORT_VENDOR_COUNT; i++)
++    {
++        if (armport_vendor_powers[i].list != list || !armportVendorBase(i)) continue;
++        if (seen++ < page * ARMPORT_VENDOR_PAGE || shown >= ARMPORT_VENDOR_PAGE) continue;
++        snprintf(line, sizeof(line), "%.60s: %s", armportVendorLabel(e, i), armportVendorHas(e, i) ? "give back (you have it)" : "take");
++        line[sizeof(line) - 1] = 0;
++        AddResponse(&response, line, ARMPORT_VENDOR_LINK_POWER + i * 256 + page);
++        shown++;
++    }
++    // Eight powers and three more lines fill the dialog (MAX_CONTACT_RESPONSES is 11).
++    if (total > ARMPORT_VENDOR_PAGE)
++        AddResponse(&response, "More of this list", ARMPORT_VENDOR_LINK_LIST + list * 256 + ((page + 1) * ARMPORT_VENDOR_PAGE >= total ? 0 : page + 1));
++    else
++        AddResponse(&response, "Take all in this list", ARMPORT_VENDOR_LINK_ALL + list * 256 + page);
++    AddResponse(&response, "Back to the lists (take all and give back all are there)", ARMPORT_VENDOR_LINK_HOME + 1 + list);
++    AddResponse(&response, "Leave", CONTACTLINK_BYE);
++    armportVendorSend(e, &response);
++}
++// The page of one list that offers the two "all" lines (reached from a list's "Back" line).
++static void armportVendorAllPage(Entity *e, int list)
++{
++    ContactResponse response;
++    memset(&response, 0, sizeof(ContactResponse));
++    snprintf(response.dialog, 512, "<b>VIP Vendor: %s</b><BR><BR>All of this list at once, or back to the lists.<BR>", armport_vendor_list_names[list]);
++    AddResponse(&response, "Take all in this list", ARMPORT_VENDOR_LINK_ALL + list * 256);
++    AddResponse(&response, "Give back all in this list", ARMPORT_VENDOR_LINK_NONE + list * 256);
++    AddResponse(&response, "Look at this list again", ARMPORT_VENDOR_LINK_LIST + list * 256);
++    AddResponse(&response, "The other lists", ARMPORT_VENDOR_LINK_HOME);
++    AddResponse(&response, "Leave", CONTACTLINK_BYE);
++    armportVendorSend(e, &response);
++}
++// A click on a persistent NPC: 1 when it was the VIP Vendor.
++static int armportVendorTouched(Entity *e, Entity *npc)
++{
++    if (!e || !e->pchar || !npc || !npc->persistentNPCInfo || !armportVendorIsDef(npc->persistentNPCInfo->pnpcdef))
++        return 0;
++    LOG_ENT(e, LOG_ENTITY, LOG_LEVEL_IMPORTANT, 0, "ArmPort:VipVendor opened");
++    armportVendorHome(e, NULL);
++    return 1;
++}
++// An answer of a contact dialog: 1 when the player is talking to the VIP Vendor (called from
++// ContactDialogResponsePkt before the game's own handling).
++int armportVendorAnswer(Entity *e, int link)
++{
++    Entity *npc = e && e->storyInfo ? erGetEnt(e->storyInfo->interactEntityRef) : NULL;
++    char note[256];
++    int kind, a, page, i, changed = 0, refused = 0;
++    if (!e || !e->pchar || !npc || !npc->persistentNPCInfo || e->storyInfo->interactTarget
++        || !armportVendorIsDef(npc->persistentNPCInfo->pnpcdef))
++        return 0;
++    if ((link & 0xfff00000) != 0x41500000)
++    {
++        // Leave closes; any other link is not the vendor's (another dialog while the reference
++        // still names the vendor) and goes the game's own way.
++        if (link != CONTACTLINK_BYE)
++            return 0;
++        e->storyInfo->interactEntityRef = 0;
++        START_PACKET(pak, e, SERVER_CONTACT_DIALOG_CLOSE)
++        END_PACKET
++        return 1;
++    }
++    kind = link & 0xffff0000; a = (link >> 8) & 0xff; page = link & 0xff;
++    note[0] = 0;
++    if (kind == ARMPORT_VENDOR_LINK_HOME)
++    {
++        if (page >= 1 && page <= ARMPORT_VENDOR_LISTS) armportVendorAllPage(e, page - 1);
++        else armportVendorHome(e, NULL);
++    }
++    else if (kind == ARMPORT_VENDOR_LINK_LIST)
++        armportVendorList(e, a, page, NULL);
++    else if (kind == ARMPORT_VENDOR_LINK_POWER && a < ARMPORT_VENDOR_COUNT)
++    {
++        if (armportVendorHas(e, a))
++        {
++            armportVendorGiveBack(e, a);
++            snprintf(note, sizeof(note), "You gave back %.60s.", armportVendorLabel(e, a));
++            LOG_ENT(e, LOG_ENTITY, LOG_LEVEL_IMPORTANT, 0, "ArmPort:VipVendor gave back %s", armport_vendor_powers[a].name);
++        }
++        else if (armportVendorTake(e, a))
++        {
++            snprintf(note, sizeof(note), "%.60s is yours.", armportVendorLabel(e, a));
++            LOG_ENT(e, LOG_ENTITY, LOG_LEVEL_IMPORTANT, 0, "ArmPort:VipVendor took %s", armport_vendor_powers[a].name);
++        }
++        else
++            snprintf(note, sizeof(note), "%.60s cannot be given to this hero (the power has a condition of its own, such as a level).", armportVendorLabel(e, a));
++        note[sizeof(note) - 1] = 0;
++        armportVendorList(e, armport_vendor_powers[a].list, page, note);
++    }
++    else if ((kind == ARMPORT_VENDOR_LINK_ALL || kind == ARMPORT_VENDOR_LINK_NONE) && a < ARMPORT_VENDOR_LISTS)
++    {
++        for (i = 0; i < ARMPORT_VENDOR_COUNT; i++)
++        {
++            if (armport_vendor_powers[i].list != a || !armportVendorBase(i)) continue;
++            if (kind == ARMPORT_VENDOR_LINK_ALL)
++            {
++                if (!armportVendorHas(e, i)) { if (armportVendorTake(e, i)) changed++; else refused++; }
++            }
++            else if (armportVendorHas(e, i)) { armportVendorGiveBack(e, i); changed++; }
++        }
++        if (kind == ARMPORT_VENDOR_LINK_ALL)
++            snprintf(note, sizeof(note), "%d taken%s.", changed, refused ? "; some could not be given to this hero" : "");
++        else
++            snprintf(note, sizeof(note), "%d given back.", changed);
++        note[sizeof(note) - 1] = 0;
++        LOG_ENT(e, LOG_ENTITY, LOG_LEVEL_IMPORTANT, 0, "ArmPort:VipVendor %s list %d: %d changed, %d refused", kind == ARMPORT_VENDOR_LINK_ALL ? "took all of" : "gave back all of", a, changed, refused);
++        armportVendorHome(e, note);
++    }
++    else
++        armportVendorHome(e, NULL);
++    return 1;
++}
++// Once for a hero, at a login with the switch on (dbcomm.c, where the account's inventory has
++// arrived and automatic powers are given): the catalogue powers the hero has are removed.
++// ARMPORT_VENDOR_SELFTEST=1 (CI only) then takes one costume power, gives it back and takes one
++// veteran power, and prints what it saw on the console.
++void armportVendorLogin(Entity *e)
++{
++    int i, removed = 0, known = 0;
++    const char *selftest;
++    if (!armport_power_vendor() || !e || !e->pchar || !e->pl || ENTTYPE(e) != ENTTYPE_PLAYER)
++        return;
++    for (i = 0; i < ARMPORT_VENDOR_COUNT; i++) known += armportVendorBase(i) != NULL;
++    if (getRewardToken(e, ARMPORT_VENDOR_TOKEN))
++        return;
++    for (i = 0; i < ARMPORT_VENDOR_COUNT; i++)
++        if (armportVendorHas(e, i)) { armportVendorGiveBack(e, i); removed++; }
++    giveRewardToken(e, ARMPORT_VENDOR_TOKEN);
++    LOG_ENT(e, LOG_ENTITY, LOG_LEVEL_IMPORTANT, 0, "ArmPort:VipVendor first login: %d catalogue powers removed (%d of %d known)", removed, known, ARMPORT_VENDOR_COUNT);
++    printf("ARMPORT_VIP_VENDOR_V1 reset db_id=%d removed=%d known=%d catalogue=%d\n", e->db_id, removed, known, ARMPORT_VENDOR_COUNT);
++    selftest = getenv("ARMPORT_VENDOR_SELFTEST");
++    if (selftest && selftest[0] == '1' && selftest[1] == 0)
++    {
++        int costume = -1, veteran = -1, took, after_back, took_veteran, left = 0;
++        for (i = 0; i < ARMPORT_VENDOR_COUNT; i++)
++        {
++            if (!armportVendorBase(i)) continue;
++            if (costume < 0 && armport_vendor_powers[i].list == 0) costume = i;
++            if (veteran < 0 && armport_vendor_powers[i].list == 3) veteran = i;
++        }
++        took = costume >= 0 && armportVendorTake(e, costume);
++        if (costume >= 0) armportVendorGiveBack(e, costume);
++        after_back = costume >= 0 && armportVendorHas(e, costume);
++        took_veteran = veteran >= 0 && armportVendorTake(e, veteran);
++        for (i = 0; i < ARMPORT_VENDOR_COUNT; i++) left += armportVendorHas(e, i);
++        printf("ARMPORT_VIP_VENDOR_V1 selftest db_id=%d costume_taken=%d costume_after_give_back=%d veteran_taken=%d catalogue_powers_now=%d\n",
++               e->db_id, took, after_back, took_veteran, left);
++    }
++    fflush(fileGetStdout());    // never the C runtime's stdout here: file.h defines fflush as the game's own
++}
++
+ // called when a NPC in the world is touched by a player
+ void PNPCTouched(ClientLink* client, Entity* npc)
+ {
+     if (!npc->persistentNPCInfo) 
+         return; // not one of mine
++    if (armportVendorTouched(client->entity, npc))
++    {
++        // As below: the answer finds this NPC again by the reference.
++        client->entity->storyInfo->interactEntityRef = erGetRef(npc);
++        client->entity->storyInfo->interactTarget = 0;
++        client->entity->storyInfo->interactDialogTree = 0;
++        client->entity->storyInfo->interactCell = 0;
++        client->entity->storyInfo->interactPosLimited = 1;
++        copyVec3(ENTPOS(client->entity), client->entity->storyInfo->interactPos);
++        return;
++    }
+ 
+     // Try to finish a item delivery task if possible.
+     client->entity->storyInfo->interactEntityRef = erGetRef(npc);

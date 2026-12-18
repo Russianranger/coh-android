@@ -1,0 +1,57 @@
+diff --git a/MapServer/src/beacon/beacon.c b/MapServer/src/beacon/beacon.c
+index 83db68c..aa79d2a 100644
+--- a/MapServer/src/beacon/beacon.c
++++ b/MapServer/src/beacon/beacon.c
+@@ -336,6 +336,17 @@ static void beaconGetNearestBeaconHelper(Array* beaconArray, void* userData){
+         Beacon* beacon = beacons[i];
+         F32    distSQR = distance3Squared(posPoint(beacon), collectClusterBeacons.pos);
+         
++        // ArmPort: a beacon without a connection of its own leads nowhere and is a cluster of
++        // one. The graphs made for the zones hold some (Mercy Island 125 of 407,059, at encounter
++        // and spawn positions; 857 in 31 of the 64 zones of the map pack). A player whose
++        // nearest beacon was one of them counted as cut off from the zone, and the waypoint
++        // request below in parseClientInput.c sent the mission marker to the nearest door that
++        // had a path "out" (Thor 0.13.91: the lobby beside the spawn points of its own exit,
++        // 1,265 feet from the mission door). Such a beacon is never the nearest one.
++        if(!beacon->gbConns.size && !beacon->rbConns.size){
++            continue;
++        }
++
+         if(distSQR < collectClusterBeacons.minDistSQR){
+             collectClusterBeacons.closestBeacon = beacon;
+             collectClusterBeacons.minDistSQR = distSQR;
+diff --git a/MapServer/src/player/parseClientInput.c b/MapServer/src/player/parseClientInput.c
+index eb5d4f2..34f3f64 100644
+--- a/MapServer/src/player/parseClientInput.c
++++ b/MapServer/src/player/parseClientInput.c
+@@ -1590,9 +1590,29 @@ int parseClientInput( Packet *pak, ClientLink *client )
+                                 targetBeacon->block->galaxy->cluster)
+                             {
+                                 BeaconBlock* targetCluster = targetBeacon->block->galaxy->cluster;
++                                // ArmPort: one line for each of the first 64 answers of this map
++                                // process, so that a report shows where the server sent a marker:
++                                // "same_cluster=0 path=1" is an answer that is a door on the way,
++                                // not the place asked for.
++                                static int armportWaypointLines;
++                                Vec3 armportAsked;
++                                int armportPath;
++
++                                copyVec3(pos, armportAsked);
+ 
+                                 // Can potentially fail, but still send back pos so the user sees a waypoint
+-                                beaconGetNextClusterWaypoint(sourceCluster, targetCluster, pos);
++                                armportPath = beaconGetNextClusterWaypoint(sourceCluster, targetCluster, pos);
++
++                                if(armportWaypointLines < 64)
++                                {
++                                    armportWaypointLines++;
++                                    printf("ARMPORT_WAYPOINT_V1 map_id=%d from=%.1f,%.1f,%.1f to=%.1f,%.1f,%.1f same_cluster=%d path=%d answer=%.1f,%.1f,%.1f\n",
++                                           db_state.map_id, ENTPOSX(e), ENTPOSY(e), ENTPOSZ(e),
++                                           armportAsked[0], armportAsked[1], armportAsked[2],
++                                           sourceCluster == targetCluster ? 1 : 0, armportPath ? 1 : 0,
++                                           pos[0], pos[1], pos[2]);
++                                    fflush(fileGetStdout());
++                                }
+ 
+                                 START_PACKET(pak, e, SERVER_UPDATE_WAYPOINT);
+                                 pktSendBitsPack(pak, 1, uid);

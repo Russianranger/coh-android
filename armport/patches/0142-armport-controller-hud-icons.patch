@@ -1,0 +1,366 @@
+diff --git a/Game/src/UI/uiTray.c b/Game/src/UI/uiTray.c
+index 7adabe9..e2c7476 100644
+--- a/Game/src/UI/uiTray.c
++++ b/Game/src/UI/uiTray.c
+@@ -3562,12 +3562,21 @@ void  tray_toggleSticky( CurTrayType tray )
+ //                                 choice or defeat window is up (the app wakes its cursor)
+ //   tray KIND NUMBER              per kind: the tray (1-10) the slot commands use
+ //   slot KIND SLOT READY FLAGS NAME
++//   icon KIND SLOT KEY            (patch 0142) the slot's picture: the file
++//                                 consoleport-icon-KEY.rgba beside this one
++//   power KEY NAME                (patch 0142) a click or toggle power the hero has, by
++//                                 display name, and its picture (for buttons bound by name)
++//   insp KEY NAME                 (patch 0142) an inspiration the hero carries
+ //   end
++// A picture file is "COHICON1", the width and the height (16 bits each, low byte first), four
++// zero bytes, then width x height RGBA pixels, rows from the top. Each is written once per
++// client run, at most two in a poll, and its lines appear once it is there. Slots hold powers,
++// inspirations and macros (patch 0140 listed powers only).
+ // KIND 0, 1, 2: the trays of powexec_slot, powexec_altslot and powexec_alt2slot (after
+ // tray_razer_adjust, as those commands). READY 0-1000 (recharge done); FLAGS 1 toggle on,
+ // 2 auto power, 4 not enough endurance. Empty slots are not listed. Win32 calls only (the CRT
+ // file calls are the game's wrappers here). Without the variable nothing runs.
+-#define ARMPORT_HUD_MAX 6144
++#define ARMPORT_HUD_MAX 12288
+ typedef struct ArmportHud {
+     int checked, enabled, seq, last_length, text_length;
+     DWORD last_poll, last_write;
+@@ -3605,6 +3614,122 @@ static void armportHudName(char *buffer, int size, int *at, const char *name)
+         buffer[(*at)++] = (name[n] >= 32 && name[n] < 127) ? name[n] : ' ';
+ }
+ 
++// ---- patch 0142: the pictures -------------------------------------------------------------
++#define ARMPORT_HUD_ICONS 192
++#define ARMPORT_HUD_ICON_KEY 40
++#define ARMPORT_HUD_ICON_SIDE 128
++typedef struct ArmportHudIcons {
++    int count, budget, written, refused;
++    const AtlasTex *tex[ARMPORT_HUD_ICONS];
++    char key[ARMPORT_HUD_ICONS][ARMPORT_HUD_ICON_KEY + 1];
++    char state[ARMPORT_HUD_ICONS];          // 1 the file is written, 2 refused
++} ArmportHudIcons;
++static ArmportHudIcons armport_hud_icons;
++
++// consoleport-icon-KEY.rgba beside the state file: a temporary file, then MoveFileEx.
++static int armportHudIconWrite(const char *key, const U8 *pixels, int width, int height)
++{
++    static const char prefix[] = "consoleport-icon-";
++    char path[MAX_PATH], tmp[MAX_PATH];
++    unsigned char head[16] = { 'C', 'O', 'H', 'I', 'C', 'O', 'N', '1', 0, 0, 0, 0, 0, 0, 0, 0 };
++    DWORD written = 0, bytes = (DWORD)width * (DWORD)height * 4;
++    int folder = 0, at = 0, n;
++    BOOL ok;
++    HANDLE file;
++
++    for (n = 0; armport_hud.path[n]; n++)
++        if (armport_hud.path[n] == '\\' || armport_hud.path[n] == '/')
++            folder = n + 1;
++    if (folder + (int)sizeof(prefix) + ARMPORT_HUD_ICON_KEY + 16 >= MAX_PATH)
++        return 0;
++    memcpy(path, armport_hud.path, folder);
++    at = folder;
++    armportHudAppend(path, MAX_PATH, &at, prefix);
++    armportHudAppend(path, MAX_PATH, &at, key);
++    armportHudAppend(path, MAX_PATH, &at, ".rgba");
++    path[at] = 0;
++    memcpy(tmp, path, at);
++    armportHudAppend(tmp, MAX_PATH, &at, ".tmp");
++    tmp[at] = 0;
++    head[8] = (unsigned char)(width & 255);
++    head[9] = (unsigned char)(width >> 8);
++    head[10] = (unsigned char)(height & 255);
++    head[11] = (unsigned char)(height >> 8);
++    file = CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
++    if (file == INVALID_HANDLE_VALUE)
++        return 0;
++    ok = WriteFile(file, head, sizeof(head), &written, NULL) && written == sizeof(head);
++    if (ok)
++        ok = WriteFile(file, pixels, bytes, &written, NULL) && written == bytes;
++    CloseHandle(file);
++    if (!ok || !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) {
++        DeleteFileA(tmp);
++        return 0;
++    }
++    return 1;
++}
++
++// The key of a sprite whose picture file is there, or NULL (not written yet, or refused).
++static const char *armportHudIcon(const AtlasTex *tex)
++{
++    ArmportHudIcons *icons = &armport_hud_icons;
++    int i, n, width = 0, height = 0;
++    char *key;
++    U8 *pixels;
++
++    if (!tex || !tex->name)
++        return NULL;
++    for (i = 0; i < icons->count; i++)
++        if (icons->tex[i] == tex)
++            return icons->state[i] == 1 ? icons->key[i] : NULL;
++    if (icons->count >= ARMPORT_HUD_ICONS || icons->budget <= 0)
++        return NULL;
++    icons->budget--;
++    i = icons->count++;
++    icons->tex[i] = tex;
++    icons->state[i] = 2;
++    key = icons->key[i];
++    // The sprite's name without its ending, in lower case; anything else becomes '_'.
++    for (n = 0; tex->name[n] && tex->name[n] != '.' && n < ARMPORT_HUD_ICON_KEY; n++) {
++        char c = tex->name[n];
++        key[n] = (c >= 'A' && c <= 'Z') ? (char)(c + 32)
++               : ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') ? c : '_';
++    }
++    key[n] = 0;
++    if (!n)
++        return NULL;
++    for (n = 0; n < i; n++)
++        if (!strcmp(icons->key[n], key)) {      // another sprite with this key: its file serves both
++            icons->state[i] = icons->state[n];
++            return icons->state[i] == 1 ? key : NULL;
++        }
++    pixels = armportAtlasSpritePixels(tex, ARMPORT_HUD_ICON_SIDE, &width, &height);
++    if (pixels) {
++        if (armportHudIconWrite(key, pixels, width, height))
++            icons->state[i] = 1;
++        free(pixels);
++    }
++    if (icons->state[i] == 1)
++        icons->written++;
++    else
++        icons->refused++;
++    printf("ARMPORT_HUD_ICON_V1 key=%s width=%d height=%d written=%d total=%d refused=%d\n", key, width, height,
++           icons->state[i] == 1, icons->written, icons->refused);
++    return icons->state[i] == 1 ? key : NULL;
++}
++
++// "WORD KEY NAME\n" when there is room for a whole line.
++static void armportHudNamed(char *b, int size, int *at, const char *word, const char *key, const char *name)
++{
++    if (!key || !name || !name[0] || *at + 112 >= size)
++        return;
++    armportHudAppend(b, size, at, word);
++    armportHudAppend(b, size, at, key);
++    armportHudAppend(b, size, at, " ");
++    armportHudName(b, size, at, name);
++    armportHudAppend(b, size, at, "\n");
++}
++
+ static int armportHudDialogUp(void)
+ {
+     return windowUp(WDW_CONTACT_DIALOG) || windowUp(WDW_DIALOG) || windowUp(WDW_STORE) || windowUp(WDW_TRADE)
+@@ -3633,7 +3758,7 @@ void armportHudStatePoll(void)
+ {
+     static const CurTrayType kinds[3] = { kCurTrayType_Primary, kCurTrayType_Alt, kCurTrayType_Alt2 };
+     char *b = armport_hud.body;
+-    int size = ARMPORT_HUD_MAX, at = 0, k, slot, length, in_game;
++    int size = ARMPORT_HUD_MAX, at = 0, k, slot, length, in_game, i, j, listed;
+     Entity *e;
+     DWORD now;
+ 
+@@ -3656,6 +3781,7 @@ void armportHudStatePoll(void)
+     if (armport_hud.last_poll && (DWORD)(now - armport_hud.last_poll) < 200)
+         return;
+     armport_hud.last_poll = now ? now : 1;
++    armport_hud_icons.budget = 2;           // patch 0142: picture files written in this poll
+ 
+     e = playerPtr();
+     in_game = e && e->pl && e->pchar && !shell_menu();
+@@ -3680,29 +3806,48 @@ void armportHudStatePoll(void)
+             armportHudAppend(b, size, &at, "\n");
+             for (slot = 0; slot < TRAY_SLOTS; slot++) {
+                 TrayObj *to = getTrayObj(e->pl->tray, kTrayCategory_PlayerControlled, number, slot, e->pchar->iCurBuild, false);
+-                const Power *pow;
+-                PowerRef ref;
+-                PowerRechargeTimer *prt;
++                const char *name = NULL, *icon;
+                 int ready = 1000, flags = 0;
+-                if (!to || to->type != kTrayItemType_Power)
++                if (!to)
+                     continue;
+-                pow = character_GetPowerFromArrayIndices(e->pchar, to->iset, to->ipow);
+-                if (!pow || !pow->ppowBase)
++                if (to->type == kTrayItemType_Power) {
++                    const Power *pow = character_GetPowerFromArrayIndices(e->pchar, to->iset, to->ipow);
++                    PowerRef ref;
++                    PowerRechargeTimer *prt;
++                    if (!pow || !pow->ppowBase)
++                        continue;
++                    ref.buildNum = e->pchar->iCurBuild;
++                    ref.powerSet = to->iset;
++                    ref.power = to->ipow;
++                    prt = powerInfo_PowerGetRechargeTimer(e->powerInfo, ref);
++                    if (prt && pow->ppowBase->fRechargeTime > 0) {
++                        float left = prt->rechargeCountdown / pow->ppowBase->fRechargeTime;
++                        ready = left >= 1.f ? 0 : left <= 0.f ? 1000 : (int)((1.f - left) * 1000.f);
++                    }
++                    if (trayslot_IsActive(e, to))
++                        flags |= 1;
++                    if (e->pchar->ppowDefault == pow)
++                        flags |= 2;
++                    if (!(flags & 1) && e->pchar->attrCur.fEndurance < pow->ppowBase->fEnduranceCost)
++                        flags |= 4;
++                    name = textStd(pow->ppowBase->pchDisplayName);
++                } else if (to->type == kTrayItemType_Inspiration) {
++                    // Patch 0142: an inspiration or a macro in the slot (tray_GetIcon's cases).
++                    const BasePower *insp;
++                    if (to->iset < 0 || to->ipow < 0 || to->iset >= e->pchar->iNumInspirationCols
++                        || to->ipow >= e->pchar->iNumInspirationRows)
++                        continue;
++                    insp = e->pchar->aInspirations[to->iset][to->ipow];
++                    if (!insp)
++                        continue;
++                    name = textStd(insp->pchDisplayName);
++                } else if (IS_TRAY_MACRO(to->type)) {
++                    name = to->shortName[0] ? to->shortName : "Macro";
++                } else {
+                     continue;
+-                ref.buildNum = e->pchar->iCurBuild;
+-                ref.powerSet = to->iset;
+-                ref.power = to->ipow;
+-                prt = powerInfo_PowerGetRechargeTimer(e->powerInfo, ref);
+-                if (prt && pow->ppowBase->fRechargeTime > 0) {
+-                    float left = prt->rechargeCountdown / pow->ppowBase->fRechargeTime;
+-                    ready = left >= 1.f ? 0 : left <= 0.f ? 1000 : (int)((1.f - left) * 1000.f);
+                 }
+-                if (trayslot_IsActive(e, to))
+-                    flags |= 1;
+-                if (e->pchar->ppowDefault == pow)
+-                    flags |= 2;
+-                if (!(flags & 1) && e->pchar->attrCur.fEndurance < pow->ppowBase->fEnduranceCost)
+-                    flags |= 4;
++                if (!name || !name[0] || at + 160 >= size)
++                    continue;
+                 armportHudAppend(b, size, &at, "slot ");
+                 armportHudInt(b, size, &at, k);
+                 armportHudAppend(b, size, &at, " ");
+@@ -3712,8 +3857,44 @@ void armportHudStatePoll(void)
+                 armportHudAppend(b, size, &at, " ");
+                 armportHudInt(b, size, &at, flags);
+                 armportHudAppend(b, size, &at, " ");
+-                armportHudName(b, size, &at, textStd(pow->ppowBase->pchDisplayName));
++                armportHudName(b, size, &at, name);
+                 armportHudAppend(b, size, &at, "\n");
++                icon = armportHudIcon(tray_GetIcon(to, e));
++                if (icon) {
++                    armportHudAppend(b, size, &at, "icon ");
++                    armportHudInt(b, size, &at, k);
++                    armportHudAppend(b, size, &at, " ");
++                    armportHudInt(b, size, &at, slot + 1);
++                    armportHudAppend(b, size, &at, " ");
++                    armportHudAppend(b, size, &at, icon);
++                    armportHudAppend(b, size, &at, "\n");
++                }
++            }
++        }
++        // Patch 0142: the hero's click and toggle powers and the inspirations carried, by
++        // display name, each with its picture once that is written.
++        listed = 0;
++        for (i = 0; i < eaSize(&e->pchar->ppPowerSets) && listed < 96; i++) {
++            PowerSet *set = e->pchar->ppPowerSets[i];
++            for (j = 0; set && j < eaSize(&set->ppPowers) && listed < 96; j++) {
++                Power *power = set->ppPowers[j];
++                const char *icon;
++                if (!power || !power->ppowBase
++                    || (power->ppowBase->eType != kPowerType_Click && power->ppowBase->eType != kPowerType_Toggle))
++                    continue;
++                icon = armportHudIcon(basepower_GetIcon(power->ppowBase));
++                if (!icon)
++                    continue;
++                armportHudNamed(b, size, &at, "power ", icon, textStd(power->ppowBase->pchDisplayName));
++                listed++;
++            }
++        }
++        for (i = 0; i < e->pchar->iNumInspirationCols && i < CHAR_INSP_MAX_COLS; i++) {
++            for (j = 0; j < e->pchar->iNumInspirationRows && j < CHAR_INSP_MAX_ROWS; j++) {
++                const BasePower *insp = e->pchar->aInspirations[i][j];
++                const char *icon = insp ? armportHudIcon(basepower_GetIcon(insp)) : NULL;
++                if (icon)
++                    armportHudNamed(b, size, &at, "insp ", icon, textStd(insp->pchDisplayName));
+             }
+         }
+     }
+diff --git a/Game/src/graphics/textureatlas.c b/Game/src/graphics/textureatlas.c
+index b10f2d4..4880751 100644
+--- a/Game/src/graphics/textureatlas.c
++++ b/Game/src/graphics/textureatlas.c
+@@ -984,3 +984,64 @@ void atlasFreeAll(void)
+     }
+ }
+ 
++#if defined(__aarch64__) && defined(__MINGW32__)
++// ArmPort (patch 0142): a sprite's pixels for the device app's controller HUD (UI/uiTray.c),
++// loaded the way atlasDemandLoadTexture loads them above (the atlas frees its own copy once
++// the sprite is in a page). RGBA bytes, rows from the top, in a malloc'd block the caller
++// frees. NULL when the sprite has no texture file (the white stand-in, a generated or text
++// texture) or a side is longer than max_side.
++U8 *armportAtlasSpritePixels(const AtlasTex *tex, int max_side, int *width, int *height)
++{
++    BasicTexture *header;
++    TexReadInfo *raw;
++    char skinned[256];
++    const char *name;
++    U8 *copy = 0;
++
++    if (!tex || tex == white_tex_atlas || !tex->name || !tex->name[0] || !tex->data || tex->data->is_gentex
++        || tex->width <= 0 || tex->height <= 0 || tex->width > max_side || tex->height > max_side)
++        return 0;
++    name = tex->name;
++    if ((tex->skin == 1 || tex->skin == 2) && strlen(name) < sizeof(skinned) - 3)
++    {
++        skinned[0] = tex->skin == 2 ? 'p' : 'v';
++        skinned[1] = '_';
++        strcpy(skinned + 2, name);
++        if (texFind(skinned))
++            name = skinned;
++    }
++    header = texFind(name);
++    if (!header || header->texWord)
++        return 0;
++    header = texLoadRawData(name, TEX_LOAD_NOW_CALLED_FROM_MAIN_THREAD, TEX_FOR_UI);
++    if (!header)
++        return 0;
++    if (!header->actualTexture)
++        return 0;
++    if (header->actualTexture->load_state[1] != TEX_LOADED)
++    {
++        // Loads are being queued (a zone is loading): not now. texUnloadRawData wants a loaded texture.
++        if (header->actualTexture->rawReferenceCount > 0)
++            header->actualTexture->rawReferenceCount--;
++        return 0;
++    }
++    raw = header->actualTexture->rawInfo;
++    if (raw)
++    {
++        uncompressRawTexInfo(raw);
++        if (raw->data && raw->width > 0 && raw->height > 0 && raw->width <= max_side && raw->height <= max_side)
++        {
++            size_t bytes = (size_t)raw->width * (size_t)raw->height * 4;
++            copy = (U8 *)malloc(bytes);
++            if (copy)
++            {
++                memcpy(copy, raw->data, bytes);
++                *width = raw->width;
++                *height = raw->height;
++            }
++        }
++    }
++    texUnloadRawData(header);
++    return copy;
++}
++#endif
+diff --git a/Game/src/graphics/textureatlas.h b/Game/src/graphics/textureatlas.h
+index a77a945..1c04ad2 100644
+--- a/Game/src/graphics/textureatlas.h
++++ b/Game/src/graphics/textureatlas.h
+@@ -61,5 +61,11 @@ void reskinTextures(void);
+ 
+ bool isDoingAtlasTex(void);
+ 
++#if defined(__aarch64__) && defined(__MINGW32__)
++// ArmPort (patch 0142): a copy of a sprite's RGBA pixels (rows from the top) for the controller
++// HUD's icon files; free() it. NULL without a texture file or with a side over max_side.
++U8 *armportAtlasSpritePixels(const AtlasTex *tex, int max_side, int *width, int *height);
++#endif
++
+ #endif //_TEXTUREATLAS_H
+ 

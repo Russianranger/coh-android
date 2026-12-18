@@ -1,0 +1,133 @@
+diff --git a/Game/src/UI/uiTray.c b/Game/src/UI/uiTray.c
+index 2c507ed..4a30ca7 100644
+--- a/Game/src/UI/uiTray.c
++++ b/Game/src/UI/uiTray.c
+@@ -3546,6 +3546,7 @@ void  tray_toggleSticky( CurTrayType tray )
+ 
+ #if defined(__aarch64__) && defined(__MINGW32__)
+ #include <utilitieslib/utils/wininclude.h>
++#include <utilitieslib/utils/sysutil.h>
+ // ArmPort (patch 0140): the tray and dialog state for the device app's ConsolePort button HUD
+ // (integrations/consoleport). With ARMPORT_HUD_FILE set, a small text file is rewritten at most
+ // five times a second when its content changed, and every five seconds when it did not (the
+@@ -3566,6 +3567,12 @@ void  tray_toggleSticky( CurTrayType tray )
+ //                                 into the world loaded keybinds.txt here (0: none yet)
+ //   side 0|1|2                    (patch 0144) hero, villain, or in Praetoria: the app
+ //                                 colours its button HUD like the game's windows
++//   bindsfile HASH                (patch 0146, with ARMPORT_HUD_ENTRY) eight hex digits: the
++//                                 FNV-1a hash of the keybinds.txt this client loaded last
++//                                 (00000000: none yet). The app sends a chord only once this
++//                                 names the file its chords were made from
++//   chat 0|1                      (patch 0146) 1 while the chat line has the keyboard: binds
++//                                 do not run then and letters are typed into it
+ //   tray KIND NUMBER              per kind: the tray (1-10) the slot commands use
+ //   slot KIND SLOT READY FLAGS NAME
+ //   icon KIND SLOT KEY            (patch 0142) the slot's picture: the file
+@@ -3587,10 +3594,20 @@ void  tray_toggleSticky( CurTrayType tray )
+ // entry"): with ARMPORT_HUD_ENTRY=N the client does at a hero's entry what the app did seconds
+ // later by typing: it loads keybinds.txt (bindListLoad, as /bind_load) once for each hero that
+ // enters, and with N > 0 starts the stick look at N degrees a second (inpArmportStickLookEntry).
++// Patch 0146 (owner, 2026-12-08, 14.0.2 on the Thor, after Save in the app's HUD arranger: "the
++// controls mess up, the mouse doesnt engage mouse look, the chat box continuously gets typed
++// into, its like thw controls shift"): the app made new chords for the changed layout at once
++// and typed /bind_load into the chat line for the game to follow; nothing told it whether the
++// game had. With ARMPORT_HUD_ENTRY the client now follows the file by itself: while the hero
++// who entered is in the world it reads keybinds.txt again about twice a second and loads it
++// when its bytes changed (the app replaces the file in one rename), and the state says which
++// file is loaded (bindsfile) and whether the chat line is open (chat). Nothing is typed.
+ #define ARMPORT_HUD_MAX 12288
+ typedef struct ArmportHud {
+     int checked, enabled, seq, last_length, text_length;
+     int entry_checked, entry, entry_look, entry_hero;       // patch 0144
++    unsigned binds_hash;                                    // patch 0146
++    int binds_polls, binds_reloads;
+     DWORD last_poll, last_write;
+     char path[MAX_PATH], tmp[MAX_PATH];
+     char body[ARMPORT_HUD_MAX], last[ARMPORT_HUD_MAX], text[ARMPORT_HUD_MAX + 64];
+@@ -3748,6 +3765,49 @@ static int armportHudDialogUp(void)
+         || windowUp(WDW_REWARD_CHOICE) || windowUp(WDW_MAP_SELECT) || windowUp(WDW_DEATH);
+ }
+ 
++// Patch 0146: FNV-1a over the bytes of keybinds.txt beside the game (the file bindListLoad(NULL) reads).
++// 0: absent, empty, unreadable or larger than any bind file the app writes.
++static unsigned armportHudBindsHash(void)
++{
++    static unsigned char data[32768];
++    char dir[FILENAME_MAX], path[FILENAME_MAX + 16];
++    DWORD got = 0, n;
++    unsigned hash = 2166136261u;
++    HANDLE file;
++    int at = 0;
++
++    dir[0] = 0;
++    getExecutableDir(dir);
++    path[0] = 0;
++    armportHudAppend(path, sizeof(path), &at, dir);
++    armportHudAppend(path, sizeof(path), &at, "/keybinds.txt");
++    path[at] = 0;
++    file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
++                       FILE_ATTRIBUTE_NORMAL, NULL);
++    if (file == INVALID_HANDLE_VALUE)
++        return 0;
++    if (!ReadFile(file, data, sizeof(data), &got, NULL))
++        got = 0;
++    CloseHandle(file);
++    if (!got || got >= sizeof(data))
++        return 0;
++    for (n = 0; n < got; n++) {
++        hash ^= data[n];
++        hash *= 16777619u;
++    }
++    return hash ? hash : 1;
++}
++
++static void armportHudHex(char *buffer, int size, int *at, unsigned value)
++{
++    char digits[9];
++    int n;
++    for (n = 7; n >= 0; n--, value >>= 4)
++        digits[n] = "0123456789abcdef"[value & 15];
++    digits[8] = 0;
++    armportHudAppend(buffer, size, at, digits);
++}
++
+ static void armportHudWrite(int length)
+ {
+     DWORD written = 0;
+@@ -3818,10 +3878,25 @@ void armportHudStatePoll(void)
+     }
+     if (armport_hud.entry && in_game && e->db_id > 0 && e->db_id != armport_hud.entry_hero) {
+         armport_hud.entry_hero = e->db_id;
++        // Patch 0146: hashed before it is loaded; a file replaced in between is found by the check below.
++        armport_hud.binds_hash = armportHudBindsHash();
++        armport_hud.binds_polls = 0;
+         bindListLoad(NULL, 1);
+         if (armport_hud.entry_look)
+             inpArmportStickLookEntry(armport_hud.entry_look);
+         printf("ARMPORT_HUD_ENTRY_V1 hero=%d binds=1 look=%d\n", e->db_id, armport_hud.entry_look);
++        printf("ARMPORT_HUD_BINDS_V1 hero=%d hash=%08x reloads=%d\n", e->db_id, armport_hud.binds_hash, armport_hud.binds_reloads);
++    } else if (armport_hud.entry && in_game && e->db_id > 0 && e->db_id == armport_hud.entry_hero
++               && ++armport_hud.binds_polls >= 2) {
++        // Patch 0146: the app saved another layout (or the entry's load met no file yet): load what is there now.
++        unsigned hash = armportHudBindsHash();
++        armport_hud.binds_polls = 0;
++        if (hash && hash != armport_hud.binds_hash) {
++            armport_hud.binds_hash = hash;
++            bindListLoad(NULL, 1);
++            armport_hud.binds_reloads++;
++            printf("ARMPORT_HUD_BINDS_V1 hero=%d hash=%08x reloads=%d\n", e->db_id, hash, armport_hud.binds_reloads);
++        }
+     }
+     armportHudAppend(b, size, &at, "look ");
+     armportHudInt(b, size, &at, in_game && inpArmportStickLook() ? 1 : 0);
+@@ -3829,6 +3904,10 @@ void armportHudStatePoll(void)
+     armportHudInt(b, size, &at, armport_hud.entry ? armport_hud.entry_hero : 0);
+     armportHudAppend(b, size, &at, "\nside ");
+     armportHudInt(b, size, &at, !in_game ? 0 : ENT_IS_IN_PRAETORIA(e) ? 2 : ENT_IS_VILLAIN(e) ? 1 : 0);
++    armportHudAppend(b, size, &at, "\nbindsfile ");
++    armportHudHex(b, size, &at, armport_hud.entry ? armport_hud.binds_hash : 0);
++    armportHudAppend(b, size, &at, "\nchat ");
++    armportHudInt(b, size, &at, in_game && chat_mode() ? 1 : 0);
+     armportHudAppend(b, size, &at, "\n");
+     if (in_game && e->pl->tray && e->powerInfo) {
+         for (k = 0; k < 3; k++) {

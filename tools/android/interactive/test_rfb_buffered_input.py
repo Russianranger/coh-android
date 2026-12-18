@@ -97,8 +97,8 @@ public final class BufferedRfbHost {
             System.out.println("buffered_reads="+current.input.calls+" unbuffered_reads="+old.input.calls+" wire_bytes="+wire.length);
         }
     }
-    static void hostile(int fault) throws Exception {
-        Counted input = new Counted(wire(fault == 1 ? 1025 : 2, 2, fault), Integer.MAX_VALUE);
+    static void hostile(int fault) throws Exception { // 14.0.1: the frame may be up to 1920x1200 (the game at 1280x720 ended a Thor session of 0.13.100)
+        Counted input = new Counted(wire(fault == 1 ? 1921 : 2, 2, fault), Integer.MAX_VALUE);
         InteractiveRfbClient client = new InteractiveRfbClient(input, new ByteArrayOutputStream(), (p,w,h,s) -> {});
         try { client.run(); throw new AssertionError("hostile bounds must reject"); }
         catch (IOException expected) {

@@ -72,11 +72,120 @@ def redacted_value(value, secrets):
     # Redact before encoding; editing JSON text can consume closing delimiters.
     if isinstance(value, str):
         return redact(value, secrets)
+    # list() snapshots each container in one C call, so a background
+    # preparation thread adding report keys cannot break this copy.
     if isinstance(value, dict):
-        return {key: redacted_value(item, secrets) for key, item in value.items()}
+        return {key: redacted_value(item, secrets) for key, item in list(value.items())}
     if isinstance(value, list):
-        return [redacted_value(item, secrets) for item in value]
+        return [redacted_value(item, secrets) for item in list(value)]
     return value
+
+
+REPORT_LIMIT_BYTES = 2 * 1024 * 1024     # what the app accepts for latest-report.json (ClientReports.MAX_JSON_BYTES)
+REPORT_TARGET_BYTES = REPORT_LIMIT_BYTES - 64 * 1024
+REPORT_SQL_OUTPUT_TAIL = 256
+REPORT_PROCESS_OUTPUT_TAIL = 2048
+REPORT_OPTIONAL_SECTIONS = (('character_zoning', 'thread_waits'), ('character_zoning', 'memory_trace'),
+                            ('character_zoning', 'wine_priorities'), ('character_zoning', 'launch_history'),
+                            ('character_zoning', 'console_scan_work'), ('zone_tree_preparation',))
+REPORT_MINIMAL_KEYS = ('format', 'session_id', 'status', 'passed', 'failures', 'cleanup', 'cleanup_complete',
+                       'cleanup_execution', 'postgres_started', 'mapserver_started', 'client_quit_save',
+                       'observation_failures')
+
+
+def _report_bytes(value):
+    return len((json.dumps(value, indent=2) + '\n').encode())
+
+
+def _summarized_output(record, tail):
+    """The record without most of its output: a child's exit and closure evidence is never touched."""
+    output = record.get('output')
+    if type(output) is not str or len(output) <= tail:
+        return record
+    shorter = dict(record)
+    shorter['output'] = output[-tail:] if tail else ''
+    shorter['output_chars'] = len(output)
+    shorter['output_sha256'] = hashlib.sha256(output.encode('utf-8', 'replace')).hexdigest()
+    return shorter
+
+
+def report_document(report, secrets, *, limit=REPORT_TARGET_BYTES):
+    """14.0.16 (Thor 14.0.15): the one writer of latest-report.json's text; it always fits the app's bound.
+
+    A 52-minute session with three heroes produced a report over 2 MiB. The normal writer refused
+    it, the exception handler wrote the whole document anyway, and the app then refused that file
+    at the start of every later Play. Every writer now takes its text from here.
+
+    Always: a successful SQL probe ("sql-fixture", 102 in 23 minutes and 432 KB of a 1.5 MB report)
+    keeps its last 256 characters, its length and its digest; the operation log already carries
+    the text. Then, only while the document is still over the limit, in this order: every child's
+    output to its last 2,048 characters; optional sampling sections replaced by their size; every
+    child's output emptied; and at the very end a minimal valid record. One entry per child with
+    its exit code and input/output closure is kept at every step, as are the status, the failures
+    and the cleanup rows: the app's cleanup check reads exactly those. The steps taken are named
+    in report_bound. JSON is never cut in the middle.
+    """
+    value = redacted_value(report, secrets)
+    if type(value) is not dict:
+        value = {'status': 'failed', 'passed': False, 'failures': ['Guest report is not an object']}
+    original = None
+    steps = []
+    processes = value.get('processes')
+    if type(processes) is list:
+        value['processes'] = [
+            _summarized_output(item, REPORT_SQL_OUTPUT_TAIL)
+            if type(item) is dict and item.get('label') == 'sql-fixture' and item.get('exit_code') == 0 else item
+            for item in processes]
+
+    def fits():
+        return _report_bytes(value) <= limit
+
+    def note(step):
+        nonlocal original
+        steps.append(step)
+        value['report_bound'] = {'format': 1, 'limit_bytes': limit, 'original_bytes': original, 'steps': list(steps),
+                                 'policy': 'child_exit_and_cleanup_rows_kept_optional_evidence_dropped_in_order_v1'}
+
+    if not fits():
+        original = _report_bytes(value)
+        if type(value.get('processes')) is list:
+            value['processes'] = [_summarized_output(item, REPORT_PROCESS_OUTPUT_TAIL) if type(item) is dict else item
+                                  for item in value['processes']]
+            note('process_output_tails')
+        for path in REPORT_OPTIONAL_SECTIONS:
+            if fits():
+                break
+            holder = value
+            for key in path[:-1]:
+                holder = holder.get(key) if type(holder) is dict else None
+            if type(holder) is dict and path[-1] in holder:
+                size = _report_bytes(holder[path[-1]])
+                holder[path[-1]] = {'omitted_for_report_bound': True, 'bytes': size}
+                note('omitted:' + '.'.join(path))
+        if not fits() and type(value.get('processes')) is list:
+            value['processes'] = [_summarized_output(item, 0) if type(item) is dict else item
+                                  for item in value['processes']]
+            note('process_output_emptied')
+        if not fits():
+            kept = {key: value[key] for key in REPORT_MINIMAL_KEYS if key in value}
+            if type(value.get('processes')) is list:
+                kept['processes'] = [
+                    {key: item.get(key) for key in ('label', 'exit_code', 'forced_stop', 'output_capture_closed',
+                                                    'input_closed', 'elapsed_seconds') if key in item}
+                    if type(item) is dict else item for item in value['processes']]
+            dropped = sorted(key for key in value if key not in kept and key != 'report_bound')[:256]
+            value = kept
+            note('minimal_record')
+            value['report_bound']['dropped_keys'] = dropped
+        if not fits():
+            # Nothing above can be this large in practice (several thousand children); still valid JSON.
+            value = {'format': value.get('format'), 'session_id': value.get('session_id'), 'status': 'failed',
+                     'passed': False, 'failures': ['Guest report could not be reduced to its bound'],
+                     'report_bound': {'format': 1, 'limit_bytes': limit, 'original_bytes': original,
+                                      'steps': steps + ['unreducible']}}
+    document = json.dumps(value, indent=2) + '\n'
+    require(len(document.encode()) <= REPORT_LIMIT_BYTES, 'Client report exceeded bound')
+    return document
 
 
 def private_write(path, text):
@@ -91,6 +200,22 @@ def private_write(path, text):
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+# 14.0.1 (owner, 2026-12-07: "Please enable the ability to change the resolution - I would like a
+# bigger screen"): the game's screen size for a client session, chosen in the app (COH_CLIENT_SCREEN,
+# "WIDTHxHEIGHT"). The X display starts at that size and the launcher passes it to the game. Only
+# these sizes are taken; anything else is 800x600, the size every earlier version used.
+CLIENT_SCREENS = ((800, 600), (1024, 768), (1280, 720), (1280, 960), (1600, 900), (1920, 1080))
+CLIENT_SCREEN_ENV = 'COH_CLIENT_SCREEN'
+
+
+def client_screen(environ=None):
+    """(width, height) the app asked for, or (800, 600)."""
+    value = (os.environ if environ is None else environ).get(CLIENT_SCREEN_ENV, '')
+    match = re.fullmatch(r'([1-9][0-9]{2,3})x([1-9][0-9]{2,3})', value if isinstance(value, str) else '')
+    size = (int(match[1]), int(match[2])) if match else CLIENT_SCREENS[0]
+    return size if size in CLIENT_SCREENS else CLIENT_SCREENS[0]
 
 
 def private_dir(path):
@@ -229,6 +354,21 @@ def validate_odbc_driver(output):
             "registry_view": 32, "driver_dll_loaded": True}
 
 
+def note_signal(kind, pid, sig):
+    """One line in the session's log for every signal this side sends (14.0.15).
+
+    Thor 14.0.14 (2026-12-18): Android recorded the app as SIGNALED, status 9, ten seconds after
+    a hero entered Atlas Park, with 7.4 GB available and nothing in the log about who sent it.
+    This side sends signals only to processes it started, by process group or by a checked
+    identity; with every one of them on record, a kill that is not here was not ours. Never an error.
+    """
+    try:
+        print(json.dumps({"type": "guest_signal", "time_utc": utc(), "kind": kind, "pid": pid,
+                          "signal": int(sig), "own_pid": os.getpid(), "own_group": os.getpgrp()}), flush=True)
+    except (OSError, ValueError, TypeError):
+        pass
+
+
 class OwnedProcess:
     """One new session/process group; never signal a process found by name."""
     def __init__(self, label, argv, env, input_text=None):
@@ -275,6 +415,7 @@ class OwnedProcess:
     def stop(self):
         # The original session leader may exit while descendants still hold pipes.
         self.forced_stop = self.forced_stop or self.process.poll() is None or self.reader.is_alive()
+        note_signal("process_group_stop", self.process.pid, signal.SIGTERM)
         try:
             os.killpg(self.process.pid, signal.SIGTERM)
         except ProcessLookupError:
@@ -286,6 +427,7 @@ class OwnedProcess:
         self.reader.join(timeout=0.2)
         # Descendants can ignore TERM and close inherited stdout after the leader
         # exits. The original owned group still needs the final bounded signal.
+        note_signal("process_group_stop", self.process.pid, signal.SIGKILL)
         try:
             os.killpg(self.process.pid, signal.SIGKILL)
         except ProcessLookupError:
@@ -293,6 +435,28 @@ class OwnedProcess:
         self.process.wait(timeout=3)
         self.reader.join(timeout=1)
         self.writer.join(timeout=1)
+
+
+def read_proc_text(path):
+    """One small /proc file: open, read, close.
+
+    Path.read_text() also asks for the descriptor's status before it reads. Under PRoot that
+    is four stops for a file instead of two, and the ownership scan reads two files for every
+    process (Thor 0.13.73, launch B: 82,700 such opens, 139 a second, the supervisor's largest
+    steady source of stops). Same errors as before: OSError from the open or the read,
+    ValueError from the decoding.
+    """
+    descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        blocks = []
+        while len(blocks) < 64:
+            block = os.read(descriptor, 65536)
+            if not block:
+                break
+            blocks.append(block)
+    finally:
+        os.close(descriptor)
+    return b"".join(blocks).decode("utf-8")
 
 
 class WineProcessOwner:
@@ -321,7 +485,7 @@ class WineProcessOwner:
 
     @staticmethod
     def status(path):
-        lines = (path / "status").read_text().splitlines()
+        lines = read_proc_text(path / "status").splitlines()
         fields = {line.split(":", 1)[0]: line.split(":", 1)[1].split()
                   for line in lines if ":" in line}
         return {"uid": int(fields["Uid"][0]), "pid": int(fields["Pid"][0]),
@@ -330,7 +494,7 @@ class WineProcessOwner:
 
     @staticmethod
     def process_stat(path):
-        value = (path / "stat").read_text()
+        value = read_proc_text(path / "stat")
         fields = value.rsplit(") ", 1)[1].split()
         return {"pid": int(value.split(" (", 1)[0]), "state": fields[0],
                 "parent": int(fields[1]), "starttime": int(fields[19])}
@@ -542,6 +706,7 @@ class WineProcessOwner:
                         return
                 raise DiagnosticError("Owned Wine process identity changed before signal")
             require(current == identity, "Owned Wine process identity changed before signal")
+            note_signal("owned_wine_process", identity["pid"], sig)
             if pidfd is not None:
                 signal.pidfd_send_signal(pidfd, sig, None, 0)
                 self.receipt["pidfd_signals"] += 1

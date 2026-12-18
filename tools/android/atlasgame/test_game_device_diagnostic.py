@@ -934,6 +934,69 @@ class DeviceOwnershipTests(unittest.TestCase):
         self.assertEqual(observation['resolution'], 'unresolved_group_permission_denied')
         self.assertEqual(observation['group_pid'], 123)
 
+    def test_an_unreadable_process_is_named_and_looked_at_again(self):
+        """0.13.91. Thor 0.13.90, export 181131: the cleanup stopped on one such process, known by number only."""
+        self.leader['state'] = 'R'
+        (self.group / 'stat').write_text('123 (nteractive) R 77 123 0 0\n')
+        (self.root / '77').mkdir()
+        (self.root / '77' / 'stat').write_text('77 (main thr (x)) S 1 77 0 0\n')
+        self.leader['parent'] = 77
+        self.owner.excluded = {77}
+        # 1. It stays alive and unreadable: the cleanup fails as before, now with its names.
+        with patch.object(self.owner, 'has_token', side_effect=PermissionError(13, 'denied')), \
+                patch.object(guest.time, 'sleep') as slept:
+            with self.assertRaises(PermissionError):
+                self.owner.inspect(123, time.monotonic() + 5)
+        observation = self.owner.receipt['permission_observations'][-1]
+        self.assertEqual((observation['resolution'], observation['name'], observation['parent'], observation['parent_name'],
+                          observation['parent_is_this_session']),
+                         ('unresolved_group_permission_denied', 'nteractive', 77, 'main thr (x)', True))
+        self.assertGreaterEqual(slept.call_count, 1)
+        self.assertEqual(self.owner.receipt['last_inspection_failure']['resolution'], 'unresolved_group_permission_denied')
+        # 2. It has ended at the second look: nothing is left to clean, no failure.
+        waits = []
+        denied = PermissionError(13, 'denied')
+        def ended(path):
+            if path == self.group and waits:
+                raise FileNotFoundError(2, 'gone')
+            return dict(self.leader if path == self.group else self.worker)
+        self.owner.process_stat.side_effect = ended
+        with patch.object(self.owner, 'has_token', side_effect=denied), \
+                patch.object(guest.time, 'sleep', side_effect=waits.append):
+            self.assertIsNone(self.owner.inspect(123, time.monotonic() + 5))
+        self.assertEqual(self.owner.receipt['permission_observations'][-1]['resolution'], 'ended_before_recheck')
+        self.assertEqual(len(waits), 1)
+        # 3. Another process has the number at the second look: the same, and the next pass meets it.
+        waits.clear()
+        def replaced(path):
+            return dict(self.leader, starttime=99 if waits else 10) if path == self.group else dict(self.worker)
+        self.owner.process_stat.side_effect = replaced
+        with patch.object(self.owner, 'has_token', side_effect=denied), \
+                patch.object(guest.time, 'sleep', side_effect=waits.append):
+            self.assertIsNone(self.owner.inspect(123, time.monotonic() + 5))
+        self.assertEqual(self.owner.receipt['permission_observations'][-1]['resolution'], 'ended_before_recheck')
+        # 4. It has become readable: the whole inspection decides (here: it carries this session's token).
+        self.owner.process_stat.side_effect = lambda path: dict(self.leader if path == self.group else self.worker)
+        answers = [PermissionError(13, 'denied'), True]
+        def once(path):
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        with patch.object(self.owner, 'has_token', side_effect=once), patch.object(guest.time, 'sleep'):
+            self.assertEqual(self.owner.inspect(123, time.monotonic() + 5), {'proc_pid': 123, 'pid': 123, 'starttime': 10})
+        self.assertEqual(self.owner.receipt['permission_observations'][-1]['resolution'], 'readable_on_recheck')
+        # ... and without the token it is not this session's, exactly as when it was readable at once.
+        answers[:] = [PermissionError(13, 'denied'), False]
+        with patch.object(self.owner, 'has_token', side_effect=once), patch.object(guest.time, 'sleep'):
+            self.assertIsNone(self.owner.inspect(123, time.monotonic() + 5))
+        # 5. No time left: no second look, the failure as before.
+        with patch.object(self.owner, 'has_token', side_effect=PermissionError(13, 'denied')), \
+                patch.object(guest.time, 'sleep') as slept:
+            with self.assertRaises(PermissionError):
+                self.owner.inspect(123, time.monotonic())
+        slept.assert_not_called()
+
     def test_hidden_foreign_processes_do_not_fill_permission_evidence_budget(self):
         for statuses in ([PermissionError(13, 'hidden')] * 3,
                          [PermissionError(13, 'initial denial'), {'uid': 999}, {'uid': 999}]):

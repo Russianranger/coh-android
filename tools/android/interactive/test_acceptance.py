@@ -101,6 +101,11 @@ public final class ClientAcceptanceHost {
             case "window_boolean_pid": windowPid=true;break;
             case "window_missing_pid": windowPid=null;break;
             case "window_large_pid": windowPid=1L<<32;window.put("title","City of Heroes : PID: 4294967296");break;
+            // 14.0.14 (Thor 14.0.13): the game's "*" after the PID is accepted; nothing else after it is.
+            case "window_pid_star": window.put("title",window.get("title")+"*");expected=true;break;
+            case "window_menu_star": window.put("title","City of Heroes : PID: 672*");expected=true;break;
+            case "window_pid_two_stars": window.put("title",window.get("title")+"**");break;
+            case "window_pid_star_text": window.put("title",window.get("title")+"* x");break;
             case "window_pid_suffix": window.put("title",window.get("title")+"0");break;
             case "window_pid_fraction": window.put("title",window.get("title")+".0");break;
             case "window_pid_leading_zero": window.put("title","City of Heroes : PID: 0672");break;
@@ -290,7 +295,8 @@ public final class ClientAcceptanceHost {
             case "missing_png": frames.get(0).remove("png_verified"); break;
             case "blank_frame": frames.get(0).put("non_uniform",false); break;
             case "bad_hash": frames.get(0).put("png_sha256","not-a-hash"); break;
-            case "wrong_size": frames.get(0).put("source_width",1024); break;
+            // 14.0.1: the game's screen may be any size the app shows (it was 800x600 only); beyond that is refused.
+            case "wrong_size": frames.get(0).put("source_width",1921); break;
             case "short_span": for(int i=0;i<3;i++) frames.get(i).put("captured_elapsed_ms",1000+i*100); break;
             case "before_window": frames.get(0).put("captured_elapsed_ms",999); break;
             case "after_window": frames.get(2).put("captured_elapsed_ms",3501); break;
@@ -355,7 +361,7 @@ class ClientAcceptanceTests(unittest.TestCase):
     def test_owned_window_accepts_menu_or_exact_atlas_title(self):
         cases = ('retained_atlas', 'menu', 'whitespace', 'backslashes', 'mixed_slashes', 'minimum_dimensions',
                  'wrong_pid', 'zero_pid', 'negative_pid', 'fractional_pid', 'string_pid', 'boolean_pid',
-                 'missing_pid', 'large_pid', 'pid_suffix', 'pid_fraction', 'pid_leading_zero', 'wrong_map',
+                 'missing_pid', 'large_pid', 'pid_star', 'menu_star', 'pid_two_stars', 'pid_star_text', 'pid_suffix', 'pid_fraction', 'pid_leading_zero', 'wrong_map',
                  'arbitrary_title', 'path_prefix', 'absolute_path', 'drive_path', 'path_traversal',
                  'backslash_traversal', 'empty_component', 'filename_suffix', 'case_changed', 'trailing_text',
                  'leading_space', 'trailing_space', 'newline', 'missing_title', 'nonstring_title', 'long_title',

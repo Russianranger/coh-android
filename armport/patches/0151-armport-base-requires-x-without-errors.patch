@@ -1,0 +1,18 @@
+diff --git a/Common/bases/basedata.c b/Common/bases/basedata.c
+index 8715b0a..682e8ca 100644
+--- a/Common/bases/basedata.c
++++ b/Common/bases/basedata.c
+@@ -902,6 +902,13 @@ static bool requirementsMet( const char** ppchReq, Entity * e )
+     // ----------
+     // eval
+ 
++    // ArmPort 0151: 55 room templates and 16 plots say "Requires x". The evaluator reads the word as a
++    // number, reports an error and answers true, so these rooms and plots can be bought; the base
++    // window asks for every one of them every frame (Thor 14.0.11: 6,996 errors in one visit, each
++    // a log line and an alert for access level 9). Same answer, no error.
++    if( ppchReq && e && eaSize(&ppchReq) == 1 && ppchReq[0] && !strcmp(ppchReq[0], "x") )
++        return true;
++
+     if( ppchReq && e )
+     {
+         eval_StorePointer(eval, "Entity", (void *)(e));

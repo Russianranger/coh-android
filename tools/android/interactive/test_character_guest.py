@@ -111,6 +111,43 @@ class CharacterObservationTests(unittest.TestCase):
         self.assertEqual(self.d.local_server.character_evidence.call_count, 2)
         self.d.observer.capture.assert_called_once()
 
+    # 14.0.16 (Thor 14.0.15): Save character / log out after a hero switch compared the save against
+    # the first connection and failed ("Saved character differs ..."); Finish never came.
+    def test_a_verified_hero_switch_is_adopted_for_the_final_comparison(self):
+        self.connect()
+        self.d.ctx.report['character_creation'] = identity(character_id=18, name='THORHERO')
+        self.d.local_server.verified_hero_id = 18
+        with patch.object(type(self.d), 'identity_verified', staticmethod(lambda proof, session: proof.get('character_id') == 18)):
+            self.d.local_server.character_evidence.return_value = saved(character_id=18)
+            self.d.observe_console()
+        self.assertTrue(self.d.saved_announced)
+        self.assertEqual(self.d.connected_identity, (18, 900260380))
+        calls = self.d.ctx.event.call_args_list
+        self.assertEqual([call.args[0] for call in calls], ['character_connected', 'character_saved'])
+        self.assertEqual(calls[-1].kwargs['character_id'], 18)
+        self.assertEqual(self.d.ctx.report['connected_identity_history'],
+                         [{'from_character_id': 17, 'to_character_id': 18, 'auth_id_same': True,
+                           'policy': 'adopted_from_a_verified_hero_switch_v1'}])
+
+    def test_without_a_verified_switch_another_heros_save_is_still_refused(self):
+        self.connect()
+        self.d.local_server.verified_hero_id = None
+        self.d.local_server.character_evidence.return_value = saved(character_id=18)
+        with self.assertRaisesRegex(guest.base.DiagnosticError, 'Saved character differs'):
+            self.d.observe_console()
+        self.assertFalse(self.d.saved_announced)
+
+    def test_a_switch_the_report_does_not_bear_out_is_refused(self):
+        self.connect()
+        for change in (dict(), dict(character_id=18, auth_id=5)):
+            with self.subTest(change=change):
+                self.d.ctx.report['character_creation'] = identity(**change)   # still the first hero, or another login
+                self.d.local_server.verified_hero_id = 18
+                self.d.local_server.character_evidence.return_value = saved(character_id=18)
+                with self.assertRaisesRegex(guest.base.DiagnosticError, 'not the verified hero of this local login'):
+                    self.d.observe_console()
+        self.assertEqual(self.d.connected_identity, (17, 900260380))
+
     def test_connection_and_commit_in_one_poll_emit_in_order(self):
         self.d.ctx.report['character_creation'] = identity()
         self.d.local_server.character_evidence.return_value = saved()
