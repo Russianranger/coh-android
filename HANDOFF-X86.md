@@ -623,6 +623,81 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 14.0.16 (131): Play starts again after an oversized report, save after a hero switch, Atlas Park's route decided after the layout
+
+**Thor, 14.0.15 (owner, 2026-12-18; exports in `/home/claude/scratch/exp1415/a..g`: a setup, b session 1
+12:16-12:39 UTC, c the failure carrier of session 2 12:40-13:32, e/f/g three Plays that failed in 3-4 s).**
+Review by Astra (`cf329c98-CoH-14.0.15-Thor-Review-for-Claude.md`), checked against the code; it corrected me twice.
+- c: Prima -> base -> Atlas; switches to Trallen (36) and Ralakar (71); base; Save character / log out 13:30:46.
+  13:32:02 `Saved character differs from the observed graphical connection`:
+  `character_creation_diagnostic.connected_identity` was set at the first connection only. Ralakar's rows had been
+  read (login count 45 after 44, map 71) a second before. The app: `zoning_event_rejected` x4 (events 3-6), the
+  kept connection "Ralakar, ID 1, map 71" with `baseline_character_id` 2 and map name Atlas Park (refused by
+  `characterReopenConnectedEvent`). CI never saw it: its switch probe switches back to the first hero before it saves.
+- 13:32:07 `Cannot persist character report: Client report exceeded bound` (2 MiB). The exception handler wrote
+  the whole document anyway; `ClientReports.preservePrevious` -> `guestSources` -> `regular(latest-report.json,
+  MAX_JSON_BYTES)` then refused it at every Play (`Unsafe or oversized diagnostic file`), before retirement, so
+  nothing ever removed it. b's report was 1,525,927 bytes after 23 minutes (`processes` 649 KB, of which
+  `sql-fixture` 462 KB in 102 entries; `character_zoning` 218 KB).
+- **Atlas shared route never tried, and not by design (my first reading was wrong):** `initial_map_preparation` ->
+  `zone_tree_for(saved)` -> `shared_route_possible(1)` runs before `local_character_server` sets
+  `atlas_preparation_deferred`; the `False` (`atlas_is_this_sessions_own_tree`) was cached for the session.
+- b, client clock (Astra): 1->915 44.4 s, 915->1 12.1, 1->Talos 89.9 (35.2 s between `scene.requested` and
+  `groups.begin`, cause unknown), Talos->Steel 18.7, Steel->KR 21.7, KR->1 53.9. (I had called Talos "Skyway" and
+  quoted guest-clock times.) `loaded_seconds_before_request` 21.7 was measured after 20.6 s of graph work: the
+  spare was 1.1 s old. Checks ahead: 18, 191 s elapsed, 11 installs, 2 zones visited.
+- No Android close; MemAvailable min 5,333 / 5,215 MiB; Quit read-back verified (count 17); `ui_` and
+  `guest_signal` rows present; `held_input_released` 75 of 133 lifecycle rows.
+
+**Changes.**
+- `ClientReports.setAsideOversized(state)` (in `preservePrevious` and `writeGuestOutputs`): an ordinary,
+  single-link guest output over its limit is renamed in place to `oversized-NAME`; `oversized-guest-output.json`
+  (`SET_ASIDE_RECORD`, in `GUEST_FILES` and in `retirePreviousGuestOutput`) is written BEFORE the move. Links,
+  directories, hard links, an unsafe thing in the slot: refused as before. The set-aside file stays on the device
+  (one slot per name) and is not exported.
+- `diagnostic.report_document(report, secrets)`: the one source of `latest-report.json`'s text (six writers:
+  `client_startup_diagnostic.persist_report` and its fallback, `client_interactive_diagnostic`,
+  `client_login_diagnostic`, `character_creation_diagnostic`, `local_character_server` startup observation).
+  Always: successful `sql-fixture` output to its last 256 chars + length + sha256. Over `REPORT_TARGET_BYTES`
+  (2 MiB - 64 KiB), in order: output tails 2,048; `REPORT_OPTIONAL_SECTIONS` replaced by their size; outputs
+  emptied; `REPORT_MINIMAL_KEYS` + one row per child. Steps in `report_bound`.
+- Hero switch: `character_zoning` emits `hero_switch_verified` (character, baseline, map, from, same_map,
+  created_in_session, switches, entry_utc_ms) BEFORE `_stock_arrival`, sets `verified_hero_id`;
+  `character_creation_diagnostic.observe_console` adopts it (same auth, report names that hero,
+  `identity_verified`) -> `connected_identity_history`. App: `ClientAcceptance.switchedConnection` +
+  `ClientRuntime` handler: `connectionHistory`, connection rebuilt with the guest's baseline,
+  `zoning.character`, `sessionBudget.character`, fresh connected views. `hero_switched` is now a record only.
+  CI host (`character_reopen_host_smoke.ReopenEvents`) requires the verified event first.
+- `shared_route_possible(1)`: returns False and keeps nothing until `atlas_layout_decided` (set in both branches
+  of `local_character_server` after the layout decision).
+- `note_quit_outcome` -> `session_outcome` + event `character_session_outcome` (`outcome=`, not `kind=`); app
+  title "Game quit, save read back". `memory_pressure_response`: `kind=` -> `response=` (it was a TypeError,
+  caught, since 14.0.11: the event was never written). `recordLifecycle` coalesces `held_input_released`.
+- Measurement only: `note_save_wait` -> `save_wait` (pending condition per poll after a logout);
+  `_graphs_ahead_cost` -> `graphs_ahead_cost` (elapsed + process CPU); spare `loaded_seconds_before_request`
+  measured when the request reaches it, plus `loaded_seconds_at_assignment`, `assignment_graph_seconds`.
+- CI: `armport-build.yml` checks out `android/recovery/src`, `android/zoning/src`; steps for
+  `test_report_bound.py`, `test_atlas_beacon_package.py`, `test_hero_switch.py`, `test_character_guest.py`.
+  New tests: `tools/android/test_report_bound.py`, `tools/android/interactive/test_hero_switch_java.py`
+  (the Thor's events 0-6 through real `ClientZoning`/`ClientAcceptance`), `setAside*` cases in
+  `test_client_report_recovery_java.py`, `Thor14015` in `armport/tests/test_new_hero_in_session.py`
+  (includes an AST guard: no `.event(..., kind=...)`).
+
+**CI at `4c9beaa54`, all first try:** build 50321395618 (50318770681 before it failed in the unit-test step: the
+sparse checkout lacked `android/recovery`), switches 50339819527 (the real guest emitted `hero_switch_verified`
+before `hero_switched`; both heroes on map 1, so no arrival followed a switch; it switches back before saving),
+mission/controller 50348242832, runtime 50354995684, APK 50361029409 (94,163,544 bytes, sha256 `c7208faa…27a0`;
+54 guest files equal, signer unchanged, packaged Kings Row installer tests 17 pass, packaged `report_document`
+12 MB -> 0.9 MB with 700 child rows). **Never run on a device or real data:** the set-aside on the Thor's actual
+file, a save after a switch that is not switched back, an arrival after a switch, Atlas on the shared tree.
+Local: armport 800, tools/android 210, javac 245 classes.
+
+**Not done.** Client/server markers for the Talos scene stall (C; this build changes neither binary); separate
+save/cleanup/export outcome rows; exporting the set-aside file; faster poll after a logout (measured first);
+a shorter checks-ahead list (measured first); neutral spare at login; KR->Atlas proof reuse; base prices.
+Next Thor export: `oversized-guest-output.json`, `atlas_tree`, `atlas_beacons`, `hero_switch_verified`, the app's
+zone events after a switch, `character_saved`, `save_wait`, `report_bound`, `graphs_ahead_cost`.
+
 ## 14.0.15 (130): Atlas Park on the shared zone tree, a record for the next Android kill, two review gaps
 
 **Thor, 14.0.14 (owner, 2026-12-17/18; exports in `/home/claude/scratch/exp1414/a..d`: a setup, b session 1
