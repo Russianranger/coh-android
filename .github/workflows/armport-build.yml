@@ -320,6 +320,8 @@ jobs:
             /android/runtime-lock.json
             /android/guest/
             /android/interactive/src/
+            /android/recovery/src/
+            /android/zoning/src/
             /android/native/proot/
             /tools/android/
             /tools/*.py
