@@ -1,7 +1,7 @@
 name: ArmPort Thor APK (M5 candidate)
 
 # User-authorized M5 development: build and sign COH Atlas
-# Gameplay 14.0.15, the 0.13.36 app plus the ARM64 client option, for the M5
+# Gameplay 14.0.16, the 0.13.36 app plus the ARM64 client option, for the M5
 # Thor play test. Uploads a workflow artifact; publish_release=true (only for a
 # user-approved candidate) also publishes it as a GitHub pre-release.
 on:
@@ -238,7 +238,7 @@ jobs:
               'target', 'status', 'source_commit', 'ndk_version', 'compiler', 'files', 'patches',
               'ioctl_command_filter_patch', 'corresponding_sources')}))
           EOF
-      - name: Build and sign COH Atlas Gameplay 14.0.15
+      - name: Build and sign COH Atlas Gameplay 14.0.16
         env: {COH_INTERACTIVE_KEYSTORE_PASSWORD: android}
         run: |
           mkdir -p out/thor
@@ -265,7 +265,7 @@ jobs:
             --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
             --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --keystore "$RUNNER_TEMP/coh-retained-signing/coh-client-interactive.jks" \
-            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-14.0.15.apk "${server_args[@]}"
+            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-14.0.16.apk "${server_args[@]}"
       - name: Remove retained signing material
         if: always()
         run: rm -rf "$RUNNER_TEMP/coh-retained-signing"
@@ -293,7 +293,7 @@ jobs:
           EOF
       - uses: actions/upload-artifact@v4
         with:
-          name: coh-atlas-gameplay-14.0.15-apk
+          name: coh-atlas-gameplay-14.0.16-apk
           path: out/thor/
           retention-days: 30
           if-no-files-found: error
@@ -308,25 +308,55 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: coh-atlas-gameplay-14.0.15-apk
+          name: coh-atlas-gameplay-14.0.16-apk
           path: apk
-      - name: Publish the 14.0.15 release
+      - name: Publish the 14.0.16 release
         env: {GH_TOKEN: '${{ github.token }}'}
         run: |
           set -euo pipefail
           cd apk
-          test -f COH-Atlas-Gameplay-14.0.15.apk
-          sha256sum COH-Atlas-Gameplay-14.0.15.apk > COH-Atlas-Gameplay-14.0.15.apk.sha256
+          test -f COH-Atlas-Gameplay-14.0.16.apk
+          sha256sum COH-Atlas-Gameplay-14.0.16.apk > COH-Atlas-Gameplay-14.0.16.apk.sha256
           # The pack this APK pins (its build report's record names the pack's release).
           pack=$(python3 -c "import json, sys; r = json.load(open('thor-apk-build-report.json')).get('navigation_map_pack'); print('https://github.com/' + sys.argv[1] + '/releases/tag/' + r['release_tag'] if r else 'its release (see the test sheet)')" "$GITHUB_REPOSITORY")
           cat > notes.md <<EOF
-          COH Atlas Gameplay 14.0.15 for the AYN Thor: single-player City of Heroes, client and servers on the device.
+          COH Atlas Gameplay 14.0.16 for the AYN Thor: single-player City of Heroes, client and servers on the device.
 
           Source ${GITHUB_SHA} on ${GITHUB_REF_NAME}; APK run ${GITHUB_RUN_ID}; qualified app runtime ${M4_RUN_ID}.
           In-place update over the installed app; it keeps app data, the saved hero and imported assets.
           The next release after 14.0.3 (Android version code 119 after 118), published as a full release like it.
 
-          New in 14.0.15 (owner on the Thor, 2026-12-17, on 14.0.14: the base saved and the map
+          New in 14.0.16 (owner on the Thor, 2026-12-18, on 14.0.15: after a 52-minute session
+          with three heroes, Save character / log out "failed to show the finish button", the
+          full log could not be made, and afterwards Play "failed every time"; and a review):
+          - Play starts again. The last session left a report over its 2 MB limit; the app
+            preserves the previous report before every Play, refused that file, and nothing ever
+            removed it. An oversized report is now set aside (kept on the device, named in a small
+            record that is exported) and Play goes on. Installing this over 14.0.15 is the fix
+            for a device in that state; no data is cleared.
+          - The report can no longer grow past its limit. Every writer uses one bounded writer:
+            repeated successful database reads are summarized, and only if it is still too large
+            are process output and optional samples reduced, in a fixed order that keeps the
+            failure, the save checks and the cleanup rows.
+          - Save character / log out after switching heroes. Both sides kept the first hero: the
+            guest compared the save against it, and the app refused every zone change after the
+            switch. A switch is now announced once, verified, before the arrival it causes, and
+            the hero, its baseline, the zone tracker and the views change together.
+          - Atlas Park for a hero saved there. 14.0.15 asked whether Atlas Park may use the
+            shared zone set before the session's layout was decided, kept that "no", and so never
+            used it on the Thor. The question is now left open until the layout is known.
+          - Quit from the game's own menu, with the hero's rows read back, is named as that
+            (never as a pass) instead of only "failed".
+          - The record: a run of "input released" rows is one row with a count; a memory warning's
+            response event is written at all (a naming mistake had silenced it since 14.0.11).
+          - Measured only: which condition the save check waits on after a logout (76 s on the
+            Thor), the CPU cost of navigation checks made ahead, a spare's true age at a request.
+          - Not done: markers for the 35 s Talos Island spent between asking for the scene and
+            loading it (needs changes in the game client and server; this build changes neither).
+          - Not shown in CI: any of this on a device; a save after a switch to a hero that stays
+            the session's last one; Atlas Park on the shared set (CI has no shared set).
+
+          From 14.0.15 (owner on the Thor, 2026-12-17, on 14.0.14: the base saved and the map
           zoom works; "Zoning to Atlas Park took a long time"; the second session "crashed
           shortly after logging in" with the gear open; and two reviews of 14.0.14):
           - Atlas Park is served from the shared zone set, like Kings Row since 14.0.12, when its
@@ -900,7 +930,7 @@ jobs:
           Unchanged: any character name the game accepts, one hero per saved game; every zone can
           start; at most two zone servers (three with the optional one); supergroup bases are not served; the full-window view, gear button
           and controller.
-          Test sheet: THOR-TEST-14.0.15.md.
+          Test sheet: THOR-TEST-14.0.16.md.
           EOF
           if [ "$SERVER_OPTION" = true ]; then
             echo "Servers: the CI-built MapServer with trusted prepared data by default (device-run in 0.13.69); unticking Fast server runs the 0.13.36 MapServer." >> notes.md
@@ -909,7 +939,7 @@ jobs:
           else
             echo "Servers: shipping MapServer, so the prepared server caches still load. The Fast server option has no effect in this build." >> notes.md
           fi
-          gh release create "coh-atlas-gameplay-v14.0.15" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --latest --title "COH Atlas Gameplay 14.0.15" --notes-file notes.md \
-            COH-Atlas-Gameplay-14.0.15.apk COH-Atlas-Gameplay-14.0.15.apk.sha256
-          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v14.0.15"
+          gh release create "coh-atlas-gameplay-v14.0.16" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --latest --title "COH Atlas Gameplay 14.0.16" --notes-file notes.md \
+            COH-Atlas-Gameplay-14.0.16.apk COH-Atlas-Gameplay-14.0.16.apk.sha256
+          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v14.0.16"

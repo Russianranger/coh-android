@@ -64,6 +64,27 @@ def read_back_after_quit(diagnostic, context, failure):
                                                        'error_type': type(failure).__name__})
 
 
+def note_quit_outcome(context, session_id):
+    """14.0.16: "the game was quit and its save was read back" is named apart from a crash and from a pass.
+
+    Thor 14.0.15: Quit from the game's menu ended with exit code 0 and the hero's rows read back at
+    the expected login count, and the launcher still said only "failed". Two things must agree: the
+    client's own clean exit and the rows read back. It is never a pass (no Save / Finish, no views).
+    """
+    try:
+        record = context.report.get('client_quit_save')
+        if (type(record) is dict and record.get('rows_verified') is True and record.get('client_exit_code') == 0
+                and type(record.get('character_id')) is int and 'session_outcome' not in context.report):
+            context.report['session_outcome'] = {'format': 1, 'kind': 'game_quit_saved_rows_verified', 'is_a_pass': False,
+                'character_id': record['character_id'], 'map_id': record.get('map_id'),
+                'corroboration': ['client_exit_code_0', 'hero_rows_read_back_at_the_expected_login_count']}
+            # Not "kind=": that is the name of the event method's own first parameter.
+            context.event('character_session_outcome', format=1, session_id=session_id,
+                          outcome='game_quit_saved_rows_verified', is_a_pass=False, character_id=record['character_id'])
+    except Exception:
+        pass
+
+
 def validate_args(args):
     # The accepted menu/login entry points keep their short fixed budgets.
     # This separate mode bounds Atlas startup plus a twenty-minute creator.
@@ -533,6 +554,19 @@ class CharacterCreationDiagnostic(login.ClientLoginDiagnostic):
             self.ctx.event('character_connected', session_id=self.args.session_id, client_pid=launch['pid'],
                 character_id=current['character_id'], name=character.CHARACTER, account=login.server.ACCOUNT,
                 map_id=current['map_id'], **self.connected_event_data(current))
+        # 14.0.16 (Thor 14.0.15): the hero that plays now is the one a verified switch named
+        # (character_zoning.switch_hero), not for ever the first connection. Same account only.
+        adopted = getattr(self.local_server, 'verified_hero_id', None)
+        if self.connected_announced and adopted is not None and adopted != self.connected_identity[0]:
+            require(type(adopted) is int and adopted > 0 and current.get('character_id') == adopted
+                    and current.get('auth_id') == self.connected_identity[1]
+                    and self.identity_verified(current, self.args.session_id),
+                    'The hero that was switched to is not the verified hero of this local login')
+            self.ctx.report.setdefault('connected_identity_history', []).append(
+                {'from_character_id': self.connected_identity[0], 'to_character_id': adopted,
+                 'auth_id_same': True, 'policy': 'adopted_from_a_verified_hero_switch_v1'})
+            del self.ctx.report['connected_identity_history'][:-32]
+            self.connected_identity = (adopted, self.connected_identity[1])
         if proof is not None:
             require(self.connected_announced and self.proof_verified(proof, self.args.session_id),
                     'Graphical character protocol save is incomplete')
@@ -699,6 +733,7 @@ def run(argv, diagnostic_type, scope, mode):
         context.event('character_session_failed', session_id=args.session_id,
             status='failed', passed=False, failures=context.report['failures'])
         read_back_after_quit(diagnostic, context, str(exc))
+        note_quit_outcome(context, args.session_id)
     finally:
         context.server_health = None
         if diagnostic is not None:
@@ -732,7 +767,7 @@ def run(argv, diagnostic_type, scope, mode):
             except Exception as exc:
                 context.report.update(status='failed', passed=False)
                 context.report['failures'].append('Cannot persist character report: ' + str(exc))
-                try: base.private_write(args.state / 'latest-report.json', json.dumps(base.redacted_value(context.report, context.secrets), indent=2) + '\n')
+                try: base.private_write(args.state / 'latest-report.json', base.report_document(context.report, context.secrets))
                 except Exception: pass
         context.event('result', session_id=args.session_id, status=context.report['status'], passed=context.report['passed'],
                       report='/state/latest-report.json', failures=context.report['failures'])

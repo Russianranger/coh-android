@@ -64,7 +64,7 @@ class GuestSwitch(unittest.TestCase):
         server.character_rows = lambda identifier: {'asked': identifier}
         server._poll_reentry = lambda logs, now_ms: None
         server._settle_resumes = lambda logs, now_ms, settle=False: None
-        server._stock_arrival = lambda target, sample: (self.arrivals.append((target, sample)), setattr(server, 'active_map_id', target))
+        server._stock_arrival = lambda target, sample: (self.arrivals.append((target, sample)), self.events.append(('arrival', {'map_id': target})), setattr(server, 'active_map_id', target))
         self.validated, self.read_count = {'login_count': 6}, 3
 
         def capture(this, *, switch_to=None, entered_map_id=None):
@@ -139,6 +139,16 @@ class GuestSwitch(unittest.TestCase):
         kind, event = self.events[-1]
         self.assertEqual((kind, event['character_id'], event['name'], event['from_character_id'], event['from_rows_verified'],
                           event['switches'], event['map_id'], event['session_id']), ('hero_switched', 2, 'HEROTWO', 1, True, 1, 1, SESSION))
+        # 14.0.16: the one verified record both sides adopt the hero from; a same-zone switch has no arrival.
+        self.assertEqual([kind for kind, _ in self.events], ['hero_switch_verified', 'hero_switched'])
+        first = self.events[0][1]
+        self.assertEqual({key: first[key] for key in ('format', 'session_id', 'character_id', 'name', 'account', 'map_id',
+                          'from_character_id', 'from_map_id', 'same_map', 'created_in_session', 'from_rows_verified',
+                          'switches', 'entry_utc_ms', 'next_epoch')},
+                         {'format': 1, 'session_id': SESSION, 'character_id': 2, 'name': 'HEROTWO', 'account': 'COHLOCAL',
+                          'map_id': 1, 'from_character_id': 1, 'from_map_id': 1, 'same_map': True, 'created_in_session': False,
+                          'from_rows_verified': True, 'switches': 1, 'entry_utc_ms': T0 + 4000, 'next_epoch': 0})
+        self.assertEqual(server.verified_hero_id, 2)
         # Its own entry is no second switch.
         self.assertFalse(self.poll(T0 + 20000))
 
@@ -148,6 +158,11 @@ class GuestSwitch(unittest.TestCase):
         self.assertEqual([(target, sample['resume_utc_ms'], sample['source']) for target, sample in self.arrivals],
                          [(29, T0 + 4000, 'zone_console')])
         self.assertEqual(self.events[-1][1]['map_id'], 29)
+        # 14.0.16 (Thor 14.0.15): the switch is announced BEFORE the arrival it causes. The other way
+        # round, the app refused the arrival (another hero's ID) and every later one (a gap).
+        self.assertEqual([kind for kind, _ in self.events], ['hero_switch_verified', 'arrival', 'hero_switched'])
+        self.assertEqual((self.events[0][1]['map_id'], self.events[0][1]['from_map_id'], self.events[0][1]['same_map'],
+                          self.events[0][1]['next_epoch']), (29, 1, False, 1))
         self.server.maps[29]['ready'] = False
 
     def test_the_saved_zone_of_the_hero_that_entered_is_compared_with_the_zone_it_entered(self):

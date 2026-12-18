@@ -176,6 +176,18 @@ public class LifecycleHost {
   String oldest = null;
   for (Map<String,Object> row : host.lifecycle) if (String.valueOf(row.get("event")).startsWith("ui_")) { oldest = String.valueOf(row.get("event")); break; }
   if (!"ui_tab 299".equals(newest) || !"ui_tab 204".equals(oldest)) throw new AssertionError(oldest + " .. " + newest);
+  // 14.0.16 (Thor 14.0.15: 75 of 133 rows): a run of input releases is one row with a count.
+  int rows = host.lifecycle.size(), wrote = host.checkpoints;
+  for (int i = 0; i < 75; i++) host.recordLifecycle("held_input_released");
+  Map<String,Object> run = host.lifecycle.get(host.lifecycle.size() - 1);
+  if (host.lifecycle.size() != rows + 1 || !Integer.valueOf(75).equals(run.get("count")) || !run.containsKey("last_uptime_ms")
+      || host.checkpoints != wrote) throw new AssertionError("coalesce " + (host.lifecycle.size() - rows) + " " + run);
+  host.recordLifecycle("text_entry_dispatch"); host.recordLifecycle("held_input_released");
+  if (host.lifecycle.size() != rows + 3 || host.lifecycle.get(host.lifecycle.size() - 1).containsKey("count")) throw new AssertionError("a new run is a new row");
+  wrote = host.checkpoints;
+  host.recordLifecycle("hero_switch_verified character_id=4 from=2 map_id=36 same_map=false left_saved=true");
+  host.recordLifecycle("hero_switch_rejected character_id=4"); host.recordLifecycle("hero_switched character_id=4 from=2 map_id=36 left_saved=true");
+  if (host.checkpoints != wrote + 3) throw new AssertionError("a hero switch wrote no checkpoint");
   for (int i = 0; i < 600; i++) host.recordLifecycle("zoning_idle epoch=" + i);
   System.out.println(host.lifecycle.size());
   host.recordLifecycle("ui_gear_open");                    // full of other events: a menu event still replaces a menu event

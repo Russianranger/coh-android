@@ -1443,8 +1443,8 @@ class ClientStartupDiagnostic(presentation.PresentationDiagnostic):
 def persist_report(args, context, capture_dir, *, evidence_limit=None):
     if evidence_limit is None:
         evidence_limit = CLIENT_EVIDENCE_LIMIT
-    document = json.dumps(base.redacted_value(context.report, context.secrets), indent=2) + '\n'
-    require(len(document.encode()) <= 2*1024*1024, 'Client report exceeded bound')
+    # 14.0.16: reduced in a fixed order when it is over the app's bound, never refused (base.report_document).
+    document = base.report_document(context.report, context.secrets)
     base.private_write(args.state / 'latest-report.json', document)
     target = args.state / 'report.zip'
     require(not target.is_symlink(), 'Linked support archive refused')
@@ -1531,7 +1531,7 @@ def main(argv=None):
             except Exception as exc:
                 context.report.update(status='failed', passed=False)
                 context.report['failures'].append('Cannot persist client report: ' + str(exc))
-                try: base.private_write(args.state / 'latest-report.json', json.dumps(context.report, indent=2) + '\n')
+                try: base.private_write(args.state / 'latest-report.json', base.report_document(context.report, context.secrets))
                 except Exception: pass
         context.event('result', status=context.report['status'], passed=context.report['passed'],
                       report='/state/latest-report.json', failures=context.report['failures'])

@@ -108,6 +108,9 @@ public final class ClientRuntime {
     // 14.0.4: the saved hero the player entered with from the game's character list after the first one played
     // (the guest's hero_switched); -1 while the session's hero is the one that connected first.
     private volatile long switchedCharacterId = -1;
+    private volatile boolean quitSaveReadBack;
+    /** 14.0.16: the connections before a hero switch, oldest first (history only; never accepted as the current one). */
+    private final List<JSONObject> connectionHistory = new ArrayList<>();
     /** The hero the session follows: the kept connection names it (hero_switched rewrites its hero). */
     private long sessionCharacterId() {
         return characterConnectedEvent.optLong("character_id", -1);
@@ -1720,9 +1723,10 @@ public final class ClientRuntime {
                 : isCleanupBlocked() ? BLOCK_MESSAGE : cancelled ? label + " check stopped. Export the latest report."
                 : saveRecorded ? "Committed character save recorded; Android report checks incomplete. Export the latest report."
                 : guestPassed ? label + " check incomplete. Export the latest report."
+                : quitSaveReadBack ? "You quit from the game's own menu. The hero's saved rows were read back from the database afterwards. This is not a full Save / Finish check; export the latest report if anything looked wrong."
                 : label + " check failed. " + (error == null ? "" : error + " ") + "Export the latest report.";
         stage(passed ? label + " check complete" : isCleanupBlocked() ? "Cleanup needs attention" : cancelled ? label + " check stopped"
-                : guestPassed ? label + " check incomplete" : label + " check failed", summary);
+                : guestPassed ? label + " check incomplete" : quitSaveReadBack ? "Game quit, save read back" : label + " check failed", summary);
         return new Result(passed, latestReport, summary);
     }
 
@@ -2810,6 +2814,17 @@ public final class ClientRuntime {
     public synchronized void recordLifecycle(String event) {
         // 14.0.15: the menu's own events are a ring of the newest 96, so a long session of gear taps
         // cannot fill the 512 places the launch and zone events need.
+        // 14.0.16 (Thor 14.0.15): "held input released" was 75 of 133 rows of a 52-minute session.
+        // A run of them is one row with its count and the time of the last one.
+        if (event.equals("held_input_released") && !lifecycle.isEmpty()) {
+            Map<String, Object> last = lifecycle.get(lifecycle.size() - 1);
+            if ("held_input_released".equals(last.get("event"))) {
+                Object count = last.get("count");
+                last.put("count", count instanceof Integer ? (Integer) count + 1 : 2);
+                last.put("last_uptime_ms", SystemClock.uptimeMillis());
+                return;
+            }
+        }
         if (event.startsWith("ui_") && uiEvents >= 96) {
             for (int i = 0; i < lifecycle.size(); i++)
                 if (String.valueOf(lifecycle.get(i).get("event")).startsWith("ui_")) { lifecycle.remove(i); uiEvents--; break; }
@@ -2825,7 +2840,7 @@ public final class ClientRuntime {
         if(event.startsWith("operation_") || event.startsWith("character_") || event.startsWith("zoning_")
                 || event.startsWith("ordinary_character_") || event.startsWith("interaction_finish")
                 || event.startsWith("activity_visible=") || event.startsWith("local_login_observed")
-                || event.startsWith("session_hero ") || event.startsWith("hero_switched ") || event.startsWith("initial_zone_")
+                || event.startsWith("session_hero ") || event.startsWith("hero_switch") || event.startsWith("initial_zone_")
                 || event.startsWith("trim_memory ") || event.startsWith("ui_"))checkpoint();
     }
     private static final ClientReports.IdentityReader REPORT_IDENTITIES=file->{
@@ -2855,7 +2870,7 @@ public final class ClientRuntime {
                 .put("zoning_timings",new JSONArray(zoningTimings)).put("zoning_samples",new JSONArray(zoningSamples))
                 .put("zoning_preparation_observations",new JSONArray(zoningPreparationObservations))
                 .put("zoning_preparation_observation_limit_reached",zoningPreparationObservationLimitReached)
-                .put("connected_samples",new JSONArray(connectedSamples)).put("character_samples",new JSONArray(characterSamples))
+                .put("connected_samples",new JSONArray(connectedSamples)).put("connection_history",new JSONArray(connectionHistory)).put("character_samples",new JSONArray(characterSamples))
                 .put("selected_png_paths",new JSONArray(checkpointPngs)).put("lifecycle",new JSONArray(lifecycle));
             pendingCheckpoint.set(evidence.toString().getBytes(StandardCharsets.UTF_8));
             scheduleCheckpoint();
@@ -3025,28 +3040,52 @@ public final class ClientRuntime {
                             recordLifecycle("session_hero character_id=" + event.optLong("character_id", -1)
                                 + " created=" + event.optBoolean("created_in_session", false));
                         }
-                        if (reopen && "hero_switched".equals(event.optString("type")) && session.equals(event.optString("session_id"))
-                                && ClientAcceptance.characterName(event.optString("name", null)) && event.optLong("character_id", -1) > 0
-                                && "COHLOCAL".equals(event.optString("account"))
+                        if ("character_session_outcome".equals(event.optString("type")) && session.equals(event.optString("session_id"))
+                                && "game_quit_saved_rows_verified".equals(event.optString("outcome")) && !event.optBoolean("is_a_pass", true)) {
+                            // 14.0.16: Quit from the game's own menu with the hero's rows read back: named, never a pass.
+                            quitSaveReadBack = true; recordLifecycle("character_session_outcome game_quit_saved_rows_verified");
+                        }
+                        if (reopen && "hero_switch_verified".equals(event.optString("type")) && session.equals(event.optString("session_id"))
                                 && characterConnectedEvent != null && !cancelled && !finished && !producerCompleted) {
-                            // 14.0.4: the hero went to the game's character list and the player entered with another saved
-                            // hero. The guest follows that hero from here (its save check, its zone); so do the app's
-                            // name and the hero its Save character / log out is sent for.
-                            // The app's acceptance binds the save to the hero of the connection it kept: that record
-                            // names the hero that plays now (the guest proved its entry; its other fields stay).
-                            JSONObject followed = new JSONObject(characterConnectedEvent.toString());
-                            followed.put("character_id", event.optLong("character_id", -1));
-                            followed.put("name", event.optString("name"));
-                            if (event.optInt("map_id", -1) > 0) followed.put("map_id", event.optInt("map_id", -1));
-                            characterConnectedEvent = followed;
-                            characterName = heroName = event.optString("name");
-                            switchedCharacterId = event.optLong("character_id", -1);
-                            recordLifecycle("hero_switched character_id=" + switchedCharacterId
+                            // 14.0.16 (Thor 14.0.15): the hero went to the game's character list and the player entered
+                            // with another hero. The guest announces that once, verified, BEFORE the arrival it causes;
+                            // the hero, its baseline, the zone tracker, the session budget and the connection views
+                            // change together here. Until now only the name and ID of the kept connection changed
+                            // (14.0.4): the tracker refused every later arrival, the baseline still named the first
+                            // hero, and a save after a switch could not be accepted.
+                            Map<String,Object> followed = ClientAcceptance.switchedConnection(jsonValue(characterConnectedEvent),
+                                    jsonValue(event), session, observedClientPid);
+                            if (followed == null) recordLifecycle("hero_switch_rejected character_id=" + event.optLong("character_id", -1));
+                            else {
+                                synchronized (this) {
+                                    if (connectionHistory.size() < 16) connectionHistory.add(characterConnectedEvent);
+                                    characterConnectedEvent = new JSONObject(followed);
+                                    heroCreatedInSession = Boolean.TRUE.equals(followed.get("created_in_session"));
+                                    switchedCharacterId = event.optLong("character_id", -1);
+                                    sessionBudget.character(switchedCharacterId);
+                                    zoning.character(switchedCharacterId);
+                                    characterName = heroName = event.optString("name");
+                                    // Fresh views for the hero that plays now; the first hero's stay in the history.
+                                    connectedObservedUptime = SystemClock.uptimeMillis();
+                                    connectedFrameWatermark = decodedFrames;
+                                    connectedSamples.clear(); connectedPngs.clear(); connectedCapturedReady = false;
+                                }
+                                InteractiveRfbClient activeDecoder = decoder;
+                                if (activeDecoder != null) {
+                                    try { activeDecoder.requestFullUpdate(); } catch (IOException ignored) {}
+                                }
+                                recordLifecycle("hero_switch_verified character_id=" + switchedCharacterId
+                                    + " from=" + event.optLong("from_character_id", -1)
+                                    + " map_id=" + event.optInt("map_id", -1) + " same_map=" + event.optBoolean("same_map", false)
+                                    + " left_saved=" + event.optBoolean("from_rows_verified", false));
+                                notifyInputState();
+                            }
+                        }
+                        if (reopen && "hero_switched".equals(event.optString("type")) && session.equals(event.optString("session_id")))
+                            recordLifecycle("hero_switched character_id=" + event.optLong("character_id", -1)
                                 + " from=" + event.optLong("from_character_id", -1)
                                 + " map_id=" + event.optInt("map_id", -1)
                                 + " left_saved=" + event.optBoolean("from_rows_verified", false));
-                            notifyInputState();
-                        }
                         if ("character_initial_zone".equals(event.optString("type")) && session.equals(event.optString("session_id"))
                                 && characterConnectedEvent == null && !cancelled && !finished && !producerCompleted) {
                             String status = event.optString("status");
@@ -3288,7 +3327,7 @@ public final class ClientRuntime {
         if (parent == null || parent.kind != StorageAudit.Kind.DIRECTORY)
             throw new IOException("Private guest output directory is unavailable");
         Map<String,StorageAudit.Stat> previous = new LinkedHashMap<>();
-        for (String name : new String[]{"stop-request", "interaction-finish.json", "character-logout.json", "memory-pressure.json", "character-relocation.json", "latest-report.json", "report.zip", "character-task-contact.json", "character-task-completion.json", "character-zoning-request.json", "character-zoning-delivery.json"}) {
+        for (String name : new String[]{"stop-request", "interaction-finish.json", "character-logout.json", "memory-pressure.json", "character-relocation.json", "latest-report.json", "report.zip", ClientReports.SET_ASIDE_RECORD, "character-task-contact.json", "character-task-completion.json", "character-zoning-request.json", "character-zoning-delivery.json"}) {
             String path = "client/state/" + name;
             StorageAudit.Stat entry = files.stat(path);
             if (entry == null) continue;

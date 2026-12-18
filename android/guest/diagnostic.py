@@ -81,6 +81,113 @@ def redacted_value(value, secrets):
     return value
 
 
+REPORT_LIMIT_BYTES = 2 * 1024 * 1024     # what the app accepts for latest-report.json (ClientReports.MAX_JSON_BYTES)
+REPORT_TARGET_BYTES = REPORT_LIMIT_BYTES - 64 * 1024
+REPORT_SQL_OUTPUT_TAIL = 256
+REPORT_PROCESS_OUTPUT_TAIL = 2048
+REPORT_OPTIONAL_SECTIONS = (('character_zoning', 'thread_waits'), ('character_zoning', 'memory_trace'),
+                            ('character_zoning', 'wine_priorities'), ('character_zoning', 'launch_history'),
+                            ('character_zoning', 'console_scan_work'), ('zone_tree_preparation',))
+REPORT_MINIMAL_KEYS = ('format', 'session_id', 'status', 'passed', 'failures', 'cleanup', 'cleanup_complete',
+                       'cleanup_execution', 'postgres_started', 'mapserver_started', 'client_quit_save',
+                       'observation_failures')
+
+
+def _report_bytes(value):
+    return len((json.dumps(value, indent=2) + '\n').encode())
+
+
+def _summarized_output(record, tail):
+    """The record without most of its output: a child's exit and closure evidence is never touched."""
+    output = record.get('output')
+    if type(output) is not str or len(output) <= tail:
+        return record
+    shorter = dict(record)
+    shorter['output'] = output[-tail:] if tail else ''
+    shorter['output_chars'] = len(output)
+    shorter['output_sha256'] = hashlib.sha256(output.encode('utf-8', 'replace')).hexdigest()
+    return shorter
+
+
+def report_document(report, secrets, *, limit=REPORT_TARGET_BYTES):
+    """14.0.16 (Thor 14.0.15): the one writer of latest-report.json's text; it always fits the app's bound.
+
+    A 52-minute session with three heroes produced a report over 2 MiB. The normal writer refused
+    it, the exception handler wrote the whole document anyway, and the app then refused that file
+    at the start of every later Play. Every writer now takes its text from here.
+
+    Always: a successful SQL probe ("sql-fixture", 102 in 23 minutes and 432 KB of a 1.5 MB report)
+    keeps its last 256 characters, its length and its digest; the operation log already carries
+    the text. Then, only while the document is still over the limit, in this order: every child's
+    output to its last 2,048 characters; optional sampling sections replaced by their size; every
+    child's output emptied; and at the very end a minimal valid record. One entry per child with
+    its exit code and input/output closure is kept at every step, as are the status, the failures
+    and the cleanup rows: the app's cleanup check reads exactly those. The steps taken are named
+    in report_bound. JSON is never cut in the middle.
+    """
+    value = redacted_value(report, secrets)
+    if type(value) is not dict:
+        value = {'status': 'failed', 'passed': False, 'failures': ['Guest report is not an object']}
+    original = None
+    steps = []
+    processes = value.get('processes')
+    if type(processes) is list:
+        value['processes'] = [
+            _summarized_output(item, REPORT_SQL_OUTPUT_TAIL)
+            if type(item) is dict and item.get('label') == 'sql-fixture' and item.get('exit_code') == 0 else item
+            for item in processes]
+
+    def fits():
+        return _report_bytes(value) <= limit
+
+    def note(step):
+        nonlocal original
+        steps.append(step)
+        value['report_bound'] = {'format': 1, 'limit_bytes': limit, 'original_bytes': original, 'steps': list(steps),
+                                 'policy': 'child_exit_and_cleanup_rows_kept_optional_evidence_dropped_in_order_v1'}
+
+    if not fits():
+        original = _report_bytes(value)
+        if type(value.get('processes')) is list:
+            value['processes'] = [_summarized_output(item, REPORT_PROCESS_OUTPUT_TAIL) if type(item) is dict else item
+                                  for item in value['processes']]
+            note('process_output_tails')
+        for path in REPORT_OPTIONAL_SECTIONS:
+            if fits():
+                break
+            holder = value
+            for key in path[:-1]:
+                holder = holder.get(key) if type(holder) is dict else None
+            if type(holder) is dict and path[-1] in holder:
+                size = _report_bytes(holder[path[-1]])
+                holder[path[-1]] = {'omitted_for_report_bound': True, 'bytes': size}
+                note('omitted:' + '.'.join(path))
+        if not fits() and type(value.get('processes')) is list:
+            value['processes'] = [_summarized_output(item, 0) if type(item) is dict else item
+                                  for item in value['processes']]
+            note('process_output_emptied')
+        if not fits():
+            kept = {key: value[key] for key in REPORT_MINIMAL_KEYS if key in value}
+            if type(value.get('processes')) is list:
+                kept['processes'] = [
+                    {key: item.get(key) for key in ('label', 'exit_code', 'forced_stop', 'output_capture_closed',
+                                                    'input_closed', 'elapsed_seconds') if key in item}
+                    if type(item) is dict else item for item in value['processes']]
+            dropped = sorted(key for key in value if key not in kept and key != 'report_bound')[:256]
+            value = kept
+            note('minimal_record')
+            value['report_bound']['dropped_keys'] = dropped
+        if not fits():
+            # Nothing above can be this large in practice (several thousand children); still valid JSON.
+            value = {'format': value.get('format'), 'session_id': value.get('session_id'), 'status': 'failed',
+                     'passed': False, 'failures': ['Guest report could not be reduced to its bound'],
+                     'report_bound': {'format': 1, 'limit_bytes': limit, 'original_bytes': original,
+                                      'steps': steps + ['unreducible']}}
+    document = json.dumps(value, indent=2) + '\n'
+    require(len(document.encode()) <= REPORT_LIMIT_BYTES, 'Client report exceeded bound')
+    return document
+
+
 def private_write(path, text):
     require(not path.is_symlink(), "Refusing a symlink output")
     temporary = path.with_name(path.name + ".tmp-" + secrets.token_hex(6))

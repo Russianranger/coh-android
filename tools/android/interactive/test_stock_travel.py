@@ -438,7 +438,13 @@ class StockTravelTests(unittest.TestCase):
         clock = [3000.0]
         with patch.object(zoning.time, 'monotonic', side_effect=lambda: clock[0]):
             self.tick(value)
-            self.assertEqual(value.spare_report['graphs_checked_ahead'], [{'map_id': 73, 'status': 'not_installed', 'seconds': 0.0}])
+            rows = value.spare_report['graphs_checked_ahead']
+            self.assertEqual([{k: v for k, v in row.items() if k != 'cpu_seconds'} for row in rows],
+                             [{'map_id': 73, 'status': 'not_installed', 'seconds': 0.0}])
+            # 14.0.16, measurement only: this process's CPU seconds beside the elapsed ones, and a session total.
+            self.assertGreaterEqual(rows[0]['cpu_seconds'], 0.0)
+            cost = value.spare_report['graphs_ahead_cost']
+            self.assertEqual((cost['checks'], cost['installs'], cost['stopped']), (1, 0, 0))
             self.assertNotIn('73', value.zone_tree_prepared['preparation']['beacon_graph'])   # the trip decides itself
             clock[0] += 5.0; self.tick(value); clock[0] += 5.0; self.tick(value)
             self.assertEqual([call[0] for call in calls], [73, 74])                          # 73 is not tried again ahead

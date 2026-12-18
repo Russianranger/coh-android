@@ -71,7 +71,9 @@ public final class ClientReports {
     private static final int MAX_PNG_BYTES = 4 * 1024 * 1024;
     private static final long MAX_CAPTURE_BYTES = 64L * 1024 * 1024;
     private static final int MAX_CAPTURES = 128, MAX_DIRECTORY_ENTRIES = 2048, MAX_OMISSIONS = 128;
-    private static final String[] GUEST_FILES = {"latest-report.json", "report.zip", "character-logout.json",
+    /** 14.0.16: the record of a guest output that was over its limit and was set aside (see setAsideOversized). */
+    public static final String SET_ASIDE_RECORD = "oversized-guest-output.json", SET_ASIDE_PREFIX = "oversized-";
+    private static final String[] GUEST_FILES = {"latest-report.json", "report.zip", SET_ASIDE_RECORD, "character-logout.json",
             "interaction-finish.json", "character-relocation.json", "character-task-contact.json",
             "character-task-completion.json", "character-zoning-request.json", "character-zoning-delivery.json"};
     private static final String[] CAPTURE_DIRS = {"android-surface", "android-login", "android-connected",
@@ -118,6 +120,7 @@ public final class ClientReports {
         Path state = client.resolve("state");
         if (!Files.exists(state, LinkOption.NOFOLLOW_LINKS)) return null;
         directory(state);
+        setAsideOversized(state);
         List<Path> sources = guestSources(state);
         if (sources.isEmpty()) return null;
         Path root = reportRoot(filesRoot, true);
@@ -175,6 +178,7 @@ public final class ClientReports {
      * The large guest ZIP already occupies guest-report.zip and is not duplicated. */
     public static synchronized void writeGuestOutputs(File filesRoot, ZipOutputStream zip) throws IOException {
         Path state=directory(directory(filesRoot.toPath()).resolve("client/state"));
+        setAsideOversized(state); // 14.0.16: an oversized report costs that one file, not the whole export.
         List<Path> sources=guestSources(state);
         String before=guestFingerprint(sources);
         for (Path source:sources) {
@@ -228,6 +232,56 @@ public final class ClientReports {
         try(FileChannel committed=FileChannel.open(target,StandardOpenOption.READ,LinkOption.NOFOLLOW_LINKS)){committed.force(true);}
         String receipt="1\n"+session+"\n"+fingerprint+"\n"+root.relativize(target).toString().replace(File.separatorChar,'/')+"\n"+digest+"\n";
         atomicBytes(root.resolve("completed-guest-preservation.txt"),receipt.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** 14.0.16 (Thor 14.0.15): a previous guest output over its size limit no longer refuses every later Play.
+     *
+     * A 52-minute session left a latest-report.json over 2 MiB; preservation refused it, and Play
+     * preserves before it retires, so the app could not start again and nothing ever removed the
+     * file. Only this one case is handled: an ordinary, single-link file with a fixed guest output
+     * name, in the verified private state directory, whose only fault is its size. It is renamed
+     * in place to oversized-NAME (one slot per name, never read, never followed) and a small
+     * record names it, its size and the limit; the record is preserved and exported with the other
+     * outputs. A link, a directory, a file with more than one link or a replaced file is still
+     * refused by the ordinary checks. Repeatable: the record is written before the move. */
+    static void setAsideOversized(Path state) throws IOException {
+        directory(state);
+        List<Path> oversized = new ArrayList<>(); List<FileIdentity> identities = new ArrayList<>(); List<Long> sizes = new ArrayList<>();
+        StringBuilder files = new StringBuilder();
+        for (String name : GUEST_FILES) {
+            if (name.equals(SET_ASIDE_RECORD)) continue;
+            Path file = state.resolve(name), aside = state.resolve(SET_ASIDE_PREFIX + name);
+            long max = name.equals("report.zip") ? MAX_GUEST_BYTES : MAX_JSON_BYTES;
+            if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) continue;
+            BasicFileAttributes info = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!info.isRegularFile() || info.isSymbolicLink() || info.size() <= max) continue; // anything else: the ordinary checks
+            FileIdentity before = identity(file);                                               // one link, or refused
+            if (Files.exists(aside, LinkOption.NOFOLLOW_LINKS)) {
+                BasicFileAttributes old = Files.readAttributes(aside, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (!old.isRegularFile() || old.isSymbolicLink()) throw new IOException("Unsafe set-aside diagnostic file");
+                identity(aside);
+            }
+            oversized.add(file); identities.add(before); sizes.add(info.size());
+            if (files.length() > 0) files.append(',');
+            files.append("{\"name\":\"").append(name).append("\",\"set_aside_as\":\"").append(SET_ASIDE_PREFIX).append(name)
+                 .append("\",\"size_bytes\":").append(info.size()).append(",\"limit_bytes\":").append(max)
+                 .append(",\"modified_utc_ms\":").append(info.lastModifiedTime().toMillis()).append('}');
+        }
+        if (oversized.isEmpty()) return;
+        // The record first, then the moves: an interruption between them leaves the file where it
+        // was, still oversized, and the next call does both again. After the moves nothing here
+        // writes anything, so a set-aside file from an earlier session never makes a new record.
+        String text = "{\"format\":1,\"reason\":\"guest_output_over_its_size_limit_set_aside_unread\","
+                + "\"session_attribution_verified\":false,\"files\":[" + files + "]}\n";
+        atomicBytes(state.resolve(SET_ASIDE_RECORD), text.getBytes(StandardCharsets.UTF_8));
+        for (int n = 0; n < oversized.size(); n++) {
+            Path file = oversized.get(n), aside = state.resolve(SET_ASIDE_PREFIX + file.getFileName());
+            BasicFileAttributes again = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!again.isRegularFile() || again.isSymbolicLink() || again.size() != sizes.get(n)
+                    || !identities.get(n).key.equals(identity(file).key)) throw new IOException("Oversized diagnostic file changed before it was set aside");
+            Files.move(file, aside, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            if (!identities.get(n).key.equals(identity(aside).key)) throw new IOException("Set-aside diagnostic file identity differs");
+        }
     }
 
     private static List<Path> guestSources(Path state) throws IOException {

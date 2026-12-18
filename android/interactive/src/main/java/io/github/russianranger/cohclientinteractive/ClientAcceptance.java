@@ -365,6 +365,49 @@ final class ClientAcceptance {
                 && sameHero(event.get("baseline_character_id"), event.get("character_id"))
                 && yes(event.get("reopen_verified")) && yes(event.get("existing_character_verified"));
     }
+    /** 14.0.16: the connection record after a verified hero switch, or null when the switch is not acceptable.
+     *
+     * The guest announces one switch (hero_switch_verified) after it has read the hero left behind and
+     * the hero that entered: this session, this client, this account, the hero of the kept connection
+     * as the one left, another hero as the one entered, the next switch number. A saved hero's baseline
+     * is the guest's own (it must name that hero; the old baseline is never copied over); a hero of a
+     * session that began in the creator keeps the creation form. The result must itself be an
+     * acceptable connection. */
+    static Map<String, Object> switchedConnection(Object connectedValue, Object switchValue, String session, long clientPid) {
+        Map<?, ?> connected = object(connectedValue), event = object(switchValue);
+        if (session == null || !session.matches("[0-9a-f]{32}") || clientPid <= 0
+                || !"character_connected".equals(connected.get("type")) || !session.equals(connected.get("session_id"))
+                || !number(connected.get("client_pid"), clientPid) || !positiveInteger(connected.get("character_id"))
+                || !"hero_switch_verified".equals(event.get("type")) || !number(event.get("format"), 1)
+                || !session.equals(event.get("session_id")) || !number(event.get("client_pid"), clientPid)
+                || !"COHLOCAL".equals(event.get("account")) || !characterName(event.get("name"))
+                || !positiveInteger(event.get("character_id")) || !positiveInteger(event.get("from_character_id"))
+                || !positiveInteger(event.get("map_id")) || !positiveInteger(event.get("switches"))
+                || !(event.get("created_in_session") instanceof Boolean)) return null;
+        long id = ((Number) event.get("character_id")).longValue(), left = ((Number) event.get("from_character_id")).longValue();
+        long previous = connected.get("hero_switches") == null ? 0 : positiveInteger(connected.get("hero_switches"))
+                ? ((Number) connected.get("hero_switches")).longValue() : -1;
+        if (id == left || left != ((Number) connected.get("character_id")).longValue()
+                || previous < 0 || ((Number) event.get("switches")).longValue() != previous + 1) return null;
+        boolean created = yes(event.get("created_in_session"));
+        if (!created && !sameHero(event.get("baseline_character_id"), event.get("character_id"))) return null;
+        Map<String, Object> result = new java.util.LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : connected.entrySet()) result.put(String.valueOf(entry.getKey()), entry.getValue());
+        result.put("character_id", event.get("character_id")); result.put("name", event.get("name"));
+        result.put("map_id", event.get("map_id"));
+        if (event.get("map_name") instanceof String) result.put("map_name", event.get("map_name"));
+        result.put("hero_switches", event.get("switches")); result.put("switched_from_character_id", event.get("from_character_id"));
+        if (event.get("entry_utc_ms") instanceof Number) result.put("switch_entry_utc_ms", event.get("entry_utc_ms"));
+        for (String name : new String[]{"baseline_character_id", "reopen_verified", "existing_character_verified",
+                "preserved_existing_identity", "created_in_session"}) result.remove(name);
+        if (created) result.put("created_in_session", true);
+        else {
+            result.put("baseline_character_id", event.get("baseline_character_id")); result.put("reopen_verified", true);
+            result.put("existing_character_verified", true); result.put("preserved_existing_identity", true);
+        }
+        return (created ? heroCreatedConnectedEvent(result, session, clientPid)
+                : characterReopenConnectedEvent(result, session, clientPid, true)) ? result : null;
+    }
     /** Two fields that must name the same hero (a positive container ID). */
     private static boolean sameHero(Object first, Object second) {
         return positiveInteger(first) && positiveInteger(second)

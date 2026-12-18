@@ -2532,6 +2532,7 @@ class LocalCharacterServer(login.LocalLoginServer):
             # None: no zone before Enter Game (the game's own travel); Atlas
             # Park is prepared only if the game asks for it.
             self.atlas_preparation_deferred = True
+            self.atlas_layout_decided = True        # 14.0.16: see character_zoning.shared_route_possible
             self.creation_report['atlas_preparation_deferred'] = {
                 'reason': ('character_zone_started_at_enter_game' if initial_map is None else
                            'saved_character_starts_in_kings_row' if initial_map == 5 else
@@ -2540,6 +2541,7 @@ class LocalCharacterServer(login.LocalLoginServer):
                 'atlas_native_started': False, 'atlas_data_mirror_started': False,
                 'atlas_graph_prepared': False, 'sql_game_mutations_performed': False}
             return
+        self.atlas_layout_decided = True            # Atlas Park's own tree is this session's layout
         self.prepare_atlas_data(self.runtime, identity, receipt, prepared_at, phases, checkpoint)
 
     def accept_added_temporary_powers(self, before, after):
@@ -2744,8 +2746,7 @@ class LocalCharacterServer(login.LocalLoginServer):
             base.private_write(Path(state) / 'map-startup-observation.json', raw)
             # Recovery already carries this normal state file. Never upgrade
             # running/failed character acceptance because observations exist.
-            document = json.dumps(base.redacted_value(self.ctx.report, self.ctx.secrets), indent=2) + '\n'
-            base.private_write(Path(state) / 'latest-report.json', document)
+            base.private_write(Path(state) / 'latest-report.json', base.report_document(self.ctx.report, self.ctx.secrets))
         except (OSError, base.DiagnosticError) as failure:
             self.creation_report['map_startup_observation_write_failure'] = str(failure)[:200]
 
@@ -4630,6 +4631,34 @@ class LocalCharacterServer(login.LocalLoginServer):
             int(time.time() * 1000), max_age_ms=max_age_ms,
             positions=None if values is None else character_events.positions_after_ready(values))
 
+    def note_save_wait(self, pending, delivery=None):
+        """14.0.16, measurement only: which condition the save check is waiting on after a logout was sent.
+
+        Thor 14.0.15: 75.8 s passed between the logout's delivery and the answer, over five polls,
+        and the exports could not say which condition each poll waited for. Per condition: the
+        first and last time it was the one pending, and how often; the time the check was
+        satisfied. Nothing here changes what is accepted or when. Always returns None.
+        """
+        try:
+            if pending is None:
+                return None
+            now_ms = int(time.time() * 1000)
+            sent = delivery.get('sent_utc_ms') if type(delivery) is dict else None
+            if 'save_wait' not in self.creation_report and sent is None:
+                if not (self.owner.args.state / 'character-logout.json').is_file():
+                    return None                      # ordinary play: no logout was asked for
+            wait = self.creation_report.setdefault('save_wait', {'format': 1, 'is_success_proof': False, 'conditions': {}})
+            if type(sent) is int:
+                wait.setdefault('delivery_sent_utc_ms', sent)
+            row = wait['conditions'].setdefault(pending, {'first_utc_ms': now_ms, 'polls': 0})
+            row['polls'] += 1
+            row['last_utc_ms'] = now_ms
+            if pending == 'satisfied' and type(wait.get('delivery_sent_utc_ms')) is int:
+                wait['seconds_from_delivery'] = round((now_ms - wait['delivery_sent_utc_ms']) / 1000, 3)
+        except Exception:
+            pass
+        return None
+
     def character_evidence(self):
         self.tick_external_maps()
         if self.creation_report['verified']: return self.creation_report
@@ -4726,22 +4755,24 @@ class LocalCharacterServer(login.LocalLoginServer):
                 self.observe_connected_character()
             return None
         if not self.creation_report['connected_on_atlas'] or sample.get('connected') or sample.get('in_map_transfer'):
-            return None
+            return self.note_save_wait('player_still_connected_or_in_transfer' if self.creation_report['connected_on_atlas'] else None)
         client_pid = self.creation_report.get('client_pid')
         if type(client_pid) is not int or client_pid <= 0: return None
         delivery = read_logout_delivery(self.owner.args.state / 'character-logout.json',
             self.owner.args.session_id, client_pid, identifier,
             self.creation_report.get('client_ready_observed_utc_ms'), int(time.time() * 1000))
-        if delivery is None: return None
+        if delivery is None: return self.note_save_wait('no_logout_delivery_for_this_hero')
         logout = self.native_logout_record()
-        if logout is None or not logout_follows_delivery(logout, delivery): return None
+        if logout is None or not logout_follows_delivery(logout, delivery):
+            return self.note_save_wait('no_native_logout_record_after_the_delivery', delivery)
         self.creation_report.update(disconnected_before_sql=True, requested_logout_observed=True,
             logout_timer_observed=True, logout_delivery=delivery, logout_timer_evidence=logout)
         rows = self.character_rows(identifier)
         snapshot = self.validate_saved_rows(rows, inventory)
-        if snapshot is None: return None
+        if snapshot is None: return self.note_save_wait('saved_rows_not_valid_yet', delivery)
         final_progress = self.sample_progress(force=True)
-        if not self.live_progress(final_progress): return None
+        if not self.live_progress(final_progress): return self.note_save_wait('map_progress_not_live', delivery)
+        self.note_save_wait('satisfied', delivery)
         # SQL reads can take time; recheck the bounded receipt at the save point.
         final_delivery = read_logout_delivery(self.owner.args.state / 'character-logout.json',
             self.owner.args.session_id, client_pid, identifier,

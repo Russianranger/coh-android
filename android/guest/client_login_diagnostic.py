@@ -306,7 +306,7 @@ def main(argv=None):
             except Exception as exc:
                 context.report.update(status='failed', passed=False)
                 context.report['failures'].append('Cannot persist client report: ' + str(exc))
-                try: base.private_write(args.state / 'latest-report.json', json.dumps(base.redacted_value(context.report, context.secrets), indent=2) + '\n')
+                try: base.private_write(args.state / 'latest-report.json', base.report_document(context.report, context.secrets))
                 except Exception: pass
         context.event('result', status=context.report['status'], passed=context.report['passed'],
                       report='/state/latest-report.json', failures=context.report['failures'])

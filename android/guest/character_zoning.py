@@ -3435,6 +3435,14 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                     # game's own travel is installed; "not active yet" was taken as "off" and kept
                     # for the session, so that login used King's Row's own tree (72-103 s).
                     reason = 'needs_the_games_own_zone_travel'
+                elif map_id == 1 and getattr(self, 'atlas_layout_decided', False) is not True:
+                    # 14.0.16 (Thor 14.0.15, review): asked before the session's layout is known. A hero
+                    # saved in Atlas Park has its zone looked up while the saved destination is read
+                    # (initial_map_preparation -> zone_tree_for), which is BEFORE the runtime decides
+                    # whether Atlas Park's own tree is made at all. That early "no" was kept for the
+                    # session, so on the Thor Atlas Park never used the shared tree for Prima, in
+                    # either session. Undecided is not an answer: nothing is kept, nothing reported.
+                    return False
                 elif map_id == 1 and getattr(self, 'atlas_preparation_deferred', False) is not True:
                     reason = 'atlas_is_this_sessions_own_tree'
                 elif map_id == 1 and getattr(self, 'atlas_map_runtime', None) is not None:
@@ -4043,7 +4051,9 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                 self._drop_spare('memory_pressure')
             try:
                 self.ctx.event('memory_pressure_response', format=1, session_id=self.owner.args.session_id,
-                               kind=state['kind'], level=state['level'] if fresh else None, available_mib=state.get('available_mib'),
+                               # 14.0.16: was "kind=", the event method's own parameter name: a TypeError, caught
+                               # below, so this event was never written since 14.0.11 (the report rows were).
+                               response=state['kind'], level=state['level'] if fresh else None, available_mib=state.get('available_mib'),
                                spare_released=released, quiet_seconds=PRESSURE_QUIET_SECONDS, events=state['events'])
             except (AttributeError, TypeError):
                 pass
@@ -4147,7 +4157,9 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                    launched_utc_ms=int(time.time() * 1000))
         if spare is not None:
             row['spare'] = {'ordinal': spare['ordinal'], 'warm': spare['warm'],
-                            'loaded_seconds_before_request': spare['loaded_seconds']}
+                            'loaded_seconds_before_request': spare['loaded_seconds'],
+                            'loaded_seconds_at_assignment': spare.get('loaded_seconds_at_assignment'),
+                            'assignment_graph_seconds': spare.get('assignment_graph_seconds')}
 
     # ---- the spare zone server (0.13.69) ---------------------------------------------------
 
@@ -4303,6 +4315,10 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                 and self.loaded_zone_count() < 2 + (1 if getattr(self, 'keep_previous_zone', False) else 0)
                 and type(cookie) is int and 0 < cookie < 2 ** 31, 'Invalid spare zone assignment')
         runtime = spare['runtime']
+        # 14.0.16 (review of the Thor's 14.0.15): "loaded before the request" was measured after the
+        # graph work below (20.6 s for Talos Island), so a spare 1.1 s old read as 21.7 s. Now the
+        # age when the request reached it, the age at the assignment, and the graph work between.
+        asked = time.monotonic()
         if MAPS[map_id].get('shared_zone_tree'):
             # Before its MapServer loads the map (pets and NPCs path), as _spawn_map does.
             self.install_zone_beacon_graph(map_id, runtime)
@@ -4319,7 +4335,9 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         temporary.write_text('ARMPORT_SPARE_ASSIGN_V1 map_id=%d cookie=%d\n' % (map_id, cookie), newline='\n')
         os.replace(temporary, spare['assign_path'])
         self.spare = None
-        spare['loaded_seconds'] = round(now - spare['launch_monotonic'], 3)
+        spare['loaded_seconds'] = round(asked - spare['launch_monotonic'], 3)
+        spare['loaded_seconds_at_assignment'] = round(now - spare['launch_monotonic'], 3)
+        spare['assignment_graph_seconds'] = round(now - asked, 3)
         self.maps[map_id] = {'process': spare['process'], 'progress_path': spare['progress_path'], 'previous': None,
                              # The character's route into this zone begins at the assignment.
                              'launch_utc_ms': now_ms, 'ready': False, 'scheduler': None, 'idle_token': None,
@@ -4329,7 +4347,9 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                              'spare_ordinal': spare['ordinal']}
         self.map_launch_history.observe(map_id, self.maps[map_id], self.epoch)
         self._spare_row(spare, outcome='assigned', map_id=map_id, assigned_utc_ms=now_ms,
-                        loaded_seconds_before_request=spare['loaded_seconds'], warm=spare['warm'])
+                        loaded_seconds_before_request=spare['loaded_seconds'],
+                        loaded_seconds_at_assignment=spare['loaded_seconds_at_assignment'],
+                        assignment_graph_seconds=spare['assignment_graph_seconds'], warm=spare['warm'])
         self._spare_event('assigned', spare, map_id=map_id, warm=spare['warm'])
         return spare
 
@@ -4453,9 +4473,11 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                     state['order'].pop(0)
                     continue
                 context = GraphsAheadContext(self.ctx, self._graphs_ahead_must_yield)
+                cpu = time.process_time()
                 try:
                     result = self.install_zone_beacon_graph(map_id, spare['runtime'], context=context, rows=state['rows'])
                 except GraphsAheadStopped:
+                    self._graphs_ahead_cost(time.monotonic() - now, time.process_time() - cpu, stopped=True)
                     state['stopped'] += 1
                     state['next'] = time.monotonic() + SPARE_GRAPHS_AHEAD_RETRY_SECONDS
                     self.spare_report['graphs_ahead_stopped'] = state['stopped']
@@ -4469,8 +4491,11 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                 if status != 'reused_verified_graph' or (result or {}).get('input_validation') != 'unchanged_directory_receipt':
                     state['rows'] = None                        # an install wrote into the tree
                     state['next'] = time.monotonic() + 2 * seconds
+                cpu_seconds = time.process_time() - cpu
+                self._graphs_ahead_cost(seconds, cpu_seconds, installed=status == 'installed_verified_graph')
                 if len(report) < SPARE_GRAPHS_AHEAD_REPORT:
-                    report.append({'map_id': map_id, 'status': status, 'seconds': round(seconds, 3)})
+                    report.append({'map_id': map_id, 'status': status, 'seconds': round(seconds, 3),
+                                   'cpu_seconds': round(cpu_seconds, 3)})
                 self.spare_report['graphs_ahead_done'] = len(state['tried'])
                 return
         except base.Cancelled:
@@ -4482,6 +4507,26 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                 report.append({'map_id': None, 'status': 'error', 'error_type': type(failure).__name__,
                                'error': str(failure)[:160]})
             state['order'] = []                                 # stop trying in this session
+
+    def _graphs_ahead_cost(self, seconds, cpu_seconds, *, installed=False, stopped=False):
+        """14.0.16, measurement only: what the checks ahead cost in this session.
+
+        Thor 14.0.15: 18 checks, 191 s of elapsed work, 11 installs, 2 of the zones visited. Elapsed
+        time is not CPU time; this adds this process's own CPU seconds (the hashing runs here) so a
+        shorter priority list can be compared on the same route. No policy change.
+        """
+        try:
+            cost = self.spare_report.setdefault('graphs_ahead_cost', {'format': 1, 'checks': 0, 'installs': 0, 'stopped': 0,
+                                                                      'elapsed_seconds': 0.0, 'cpu_seconds': 0.0})
+            cost['checks'] += 0 if stopped else 1
+            cost['installs'] += 1 if installed else 0
+            cost['stopped'] += 1 if stopped else 0
+            cost['elapsed_seconds'] = round(cost['elapsed_seconds'] + seconds, 3)
+            cost['cpu_seconds'] = round(cost['cpu_seconds'] + cpu_seconds, 3)
+            visited = sorted({row.get('map_id') for row in self.stock.get('starts', []) if type(row.get('map_id')) is int})
+            cost['zones_started_so_far'] = visited[:64]
+        except Exception:
+            pass
 
     def _spare_wait_reason(self, now):
         """None when a spare may start now; else why not (recorded, never an error)."""
@@ -4905,6 +4950,26 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         if map_id != self.active_map_id:
             require(map_id in self.maps and self.maps[map_id].get('ready') is True,
                     'The hero entered a zone this session did not start; preserve data and export')
+        # 14.0.16 (Thor 14.0.15): the switch is announced before the arrival it causes, and it is the
+        # one record both sides adopt the new hero from. Until now the arrival (already under the new
+        # hero's ID) went out first: the app's zone tracker still held the first hero, refused it and
+        # every later arrival (a gap in the sequence), and kept "Prima in Atlas Park" for a session
+        # that ended as Ralakar in Mercy Island. The guest's own final comparison used the first
+        # connection too, so Save character / log out after a switch failed and Finish never came.
+        # Everything above is checked by now: the account's saved hero, its rows read again, its
+        # entry read from its zone server, and that zone a ready server of this session.
+        self.verified_hero_id = target_id
+        self.ctx.event('hero_switch_verified', format=1, session_id=self.owner.args.session_id,
+                       client_pid=self.creation_report.get('client_pid'),
+                       character_id=target_id, name=character.CHARACTER, account=character.ACCOUNT,
+                       map_id=map_id, map_name=zone_name(map_id), from_character_id=left_id,
+                       from_map_id=self.active_map_id, same_map=map_id == self.active_map_id,
+                       baseline_character_id=self.creation_report.get('baseline_character_id'),
+                       created_in_session=self.creation_report.get('created_in_session') is True,
+                       made_in_session=bool(made), from_rows_verified=saved is not None,
+                       switches=len(switches) + 1, entry_utc_ms=resume_ms, next_epoch=getattr(self, 'epoch', 0) + (map_id != self.active_map_id),
+                       generated_utc_ms=int(time.time() * 1000))
+        if map_id != self.active_map_id:
             self._stock_arrival(map_id, {'source': 'zone_console', 'map_id': map_id, 'resume_utc_ms': resume_ms,
                                          'log_route': CONSOLE_READY_ROUTE, 'hero_switch': True})
         self.stock_last_arrival_ms = max(self.stock_last_arrival_ms or 0, resume_ms)

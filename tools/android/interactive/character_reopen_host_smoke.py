@@ -752,8 +752,25 @@ class ReopenEvents(character.CharacterEvents):
         self.switches = []
 
     def consume(self, event):
+        if event.get('session_id') == self.session and event.get('type') == 'hero_switch_verified':
+            # 14.0.16: the one record the app adopts the hero from; it comes before the arrival it
+            # causes and before hero_switched, and names a baseline for the hero that entered.
+            verified = self.__dict__.setdefault('switches_verified', [])
+            require(self.active and event.get('format') == 1 and event.get('account') == 'COHLOCAL'
+                    and type(event.get('character_id')) is int and event['character_id'] > 0
+                    and type(event.get('from_character_id')) is int and event['from_character_id'] != event['character_id']
+                    and event.get('switches') == len(verified) + 1 == len(self.switches) + 1
+                    and type(event.get('client_pid')) is int and type(event.get('map_id')) is int
+                    and type(event.get('same_map')) is bool and type(event.get('created_in_session')) is bool
+                    and (event['created_in_session'] or event.get('baseline_character_id') == event['character_id']),
+                    'The verified hero switch is foreign, incomplete or out of order')
+            verified.append(event['character_id'])
+            return
         if event.get('session_id') == self.session and event.get('type') == 'hero_switched':
             # 14.0.4: another saved hero entered from the game's character list and the guest follows it.
+            require(len(self.__dict__.get('switches_verified', [])) == len(self.switches) + 1
+                    and self.switches_verified[-1] == event.get('character_id'),
+                    'The hero switch was not announced as verified first')
             require(self.active and self.connected_generation == 1 and self.saved_generation == 0
                     and event.get('account') == 'COHLOCAL' and type(event.get('character_id')) is int
                     and event['character_id'] > 0 and type(event.get('from_character_id')) is int

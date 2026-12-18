@@ -446,3 +446,101 @@ class Thor14014(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class Thor14015(unittest.TestCase):
+    """14.0.16: what the Thor's 14.0.15 sessions of 2026-12-18 and the review of them showed."""
+
+    def server(self, tmp):
+        import types
+        value = object.__new__(character.LocalCharacterServer)
+        value.creation_report = {}
+        value.owner = types.SimpleNamespace(args=types.SimpleNamespace(state=Path(tmp), session_id='a' * 32))
+        return value
+
+    def test_the_save_check_says_which_condition_it_waited_on(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            value = self.server(tmp)
+            # Ordinary play (no logout asked for): nothing is recorded, however often it is polled.
+            for _ in range(5):
+                self.assertIsNone(value.note_save_wait('player_still_connected_or_in_transfer'))
+            self.assertIsNone(value.note_save_wait(None))
+            self.assertNotIn('save_wait', value.creation_report)
+            (Path(tmp) / 'character-logout.json').write_text('{}')
+            delivery = {'sent_utc_ms': 1797600646580}
+            with mock.patch.object(character.time, 'time', side_effect=[1797600650.0, 1797600665.0, 1797600680.0, 1797600722.4]):
+                self.assertIsNone(value.note_save_wait('player_still_connected_or_in_transfer'))
+                self.assertIsNone(value.note_save_wait('no_native_logout_record_after_the_delivery', delivery))
+                self.assertIsNone(value.note_save_wait('no_native_logout_record_after_the_delivery', delivery))
+                self.assertIsNone(value.note_save_wait('satisfied', delivery))
+            wait = value.creation_report['save_wait']
+            self.assertEqual(wait['conditions']['no_native_logout_record_after_the_delivery'],
+                             {'first_utc_ms': 1797600665000, 'polls': 2, 'last_utc_ms': 1797600680000})
+            self.assertEqual((wait['seconds_from_delivery'], wait['is_success_proof'], wait['delivery_sent_utc_ms']),
+                             (75.82, False, 1797600646580))
+            value.creation_report = None                      # measurement never fails the session
+            self.assertIsNone(value.note_save_wait('satisfied', delivery))
+        source = (ROOT / 'android/guest/local_character_server.py').read_text()
+        for needle in ("return self.note_save_wait('no_logout_delivery_for_this_hero')",
+                       "return self.note_save_wait('no_native_logout_record_after_the_delivery', delivery)",
+                       "return self.note_save_wait('saved_rows_not_valid_yet', delivery)",
+                       "self.note_save_wait('satisfied', delivery)"):
+            self.assertIn(needle, source)
+
+    def test_a_quit_with_its_rows_read_back_is_named_and_is_never_a_pass(self):
+        import types
+        import character_creation_diagnostic as creation
+        def run(record):
+            events = []
+            import diagnostic as base
+            context = types.SimpleNamespace(report={} if record is None else {'client_quit_save': record})
+            # The real method's signature (its first parameter is named "kind"): a field of that name would throw.
+            real = base.Context.event if hasattr(base, 'Context') else None
+            def event(kind, **fields): events.append((kind, fields))
+            context.event = event
+            creation.note_quit_outcome(context, 'a' * 32)
+            return context.report.get('session_outcome'), events
+        good = {'format': 1, 'client_exit_code': 0, 'rows_verified': True, 'character_id': 2, 'map_id': 1}
+        outcome, events = run(dict(good))
+        self.assertEqual((outcome['kind'], outcome['is_a_pass'], outcome['character_id']), ('game_quit_saved_rows_verified', False, 2))
+        self.assertEqual(events, [('character_session_outcome', {'format': 1, 'session_id': 'a' * 32,
+                                   'outcome': 'game_quit_saved_rows_verified', 'is_a_pass': False, 'character_id': 2})])
+        # Both must agree: a crash with rows that happen to be saved, or a clean exit with nothing read back, is not a quit.
+        for record in (None, dict(good, client_exit_code=3), dict(good, client_exit_code=None), dict(good, rows_verified=False),
+                       dict(good, rows_verified=None), dict(good, character_id=None)):
+            self.assertEqual(run(record), (None, []))
+        runtime = (ROOT / 'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientRuntime.java').read_text()
+        self.assertIn('"game_quit_saved_rows_verified".equals(event.optString("outcome")) && !event.optBoolean("is_a_pass", true)', runtime)
+        self.assertIn('quitSaveReadBack ? "Game quit, save read back"', runtime)
+        self.assertLess(runtime.index(': guestPassed ? label + " check incomplete. Export the latest report."'),
+                        runtime.index(': quitSaveReadBack ? "You quit from the game\'s own menu.'))
+
+    def test_the_spares_age_is_measured_when_the_request_reaches_it(self):
+        source = (ROOT / 'android/guest/character_zoning.py').read_text()
+        body = source[source.index('    def _assign_spare(self, map_id, cookie):'):source.index('    def _graphs_ahead_must_yield')
+                      if '    def _graphs_ahead_must_yield' in source else None]
+        self.assertLess(body.index('asked = time.monotonic()'), body.index('self.install_zone_beacon_graph(map_id, runtime)'))
+        self.assertIn("spare['loaded_seconds'] = round(asked - spare['launch_monotonic'], 3)", body)
+        self.assertIn("spare['assignment_graph_seconds'] = round(now - asked, 3)", body)
+
+    def test_an_oversized_old_report_cannot_refuse_play_and_the_record_is_retired(self):
+        java = ROOT / 'android'
+        reports = (java / 'recovery/src/main/java/io/github/russianranger/cohclientinteractive/ClientReports.java').read_text()
+        runtime = (java / 'interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientRuntime.java').read_text()
+        preserve = reports[reports.index('public static synchronized File preservePrevious(File filesRoot)'):]
+        self.assertLess(preserve.index('setAsideOversized(state);'), preserve.index('List<Path> sources = guestSources(state);'))
+        self.assertIn('ClientReports.SET_ASIDE_RECORD', runtime[runtime.index('static void retirePreviousGuestOutput'):])
+        # Play preserves, then retires: the order the Thor was stuck in is unchanged, only its first step can no longer refuse.
+        self.assertLess(runtime.index('ClientReports.preservePrevious(home.getParentFile());'), runtime.index('removePreviousGuestOutput();'))
+
+    def test_no_event_carries_a_field_named_like_the_event_methods_own_parameter(self):
+        # diagnostic.Context.event(self, kind, **fields): "kind=..." among the fields is a TypeError at run time.
+        import ast
+        found = []
+        for path in sorted((ROOT / 'android/guest').glob('*.py')) + [ROOT / 'armport/app/armport_interactive.py']:
+            for node in ast.walk(ast.parse(path.read_text())):
+                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ('event', '_spare_event')
+                        and any(keyword.arg == 'kind' for keyword in node.keywords)):
+                    found.append('%s:%d' % (path.name, node.lineno))
+        self.assertEqual(found, [])

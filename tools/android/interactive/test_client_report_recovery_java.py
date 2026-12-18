@@ -105,8 +105,11 @@ public class ReportsHost {
  }
  static void bounds()throws Exception{
   Path run=run();ClientReports.checkpoint(run.toFile(),new byte[]{1});fails(()->ClientReports.checkpoint(run.toFile(),new byte[256*1024+1]));need(Files.size(run.resolve("checkpoint.json"))==1);
-  Path state=state();try(RandomAccessFile f=new RandomAccessFile(state.resolve("report.zip").toFile(),"rw")){f.setLength(260L*1024*1024+1);}fails(()->ClientReports.preservePrevious(root.toFile()));
-  Path report=completed(run);try(RandomAccessFile f=new RandomAccessFile(report.toFile(),"rw")){f.setLength(512L*1024*1024+1);}need(ClientReports.reports(root.toFile(),8).isEmpty());fails(()->ClientReports.export(root.toFile(),report.toFile(),new ByteArrayOutputStream()));
+  Path state=state();try(RandomAccessFile f=new RandomAccessFile(state.resolve("report.zip").toFile(),"rw")){f.setLength(260L*1024*1024+1);}
+  // 14.0.16: an oversized guest ZIP no longer refuses every later Play; it is set aside and recorded, never copied.
+  File kept=ClientReports.preservePrevious(root.toFile());need(Files.size(state.resolve("oversized-report.zip"))==260L*1024*1024+1&&!Files.exists(state.resolve("report.zip"))
+    &&unzip(kept).containsKey("previous-guest/oversized-guest-output.json")&&unzip(kept).size()==2);
+  Path report=completed(run);try(RandomAccessFile f=new RandomAccessFile(report.toFile(),"rw")){f.setLength(512L*1024*1024+1);}need(!ClientReports.reports(root.toFile(),8).contains(report.toFile()));fails(()->ClientReports.export(root.toFile(),report.toFile(),new ByteArrayOutputStream()));
  }
  static void completed()throws Exception{
   Path run=run();ClientReports.checkpoint(run.toFile(),new byte[]{1});Path report=completed(run);ClientReports.recoverAll(root.toFile());List<File> list=ClientReports.reports(root.toFile(),8);need(list.size()==1&&list.get(0).toPath().equals(report));
@@ -334,8 +337,62 @@ public class ReportsHost {
   for(File report:reports)need(!unzip(report).containsKey("android-interruption.json"));
   need(!Files.exists(run.resolve("android-interruption.json")));
  }
+ // 14.0.16 (Thor 14.0.15): an oversized previous guest report is set aside, recorded, and Play can start again.
+ static void huge(Path p,long n)throws Exception{try(RandomAccessFile f=new RandomAccessFile(p.toFile(),"rw")){f.setLength(n);}}
+ static void setAside(String mode)throws Exception{
+  Path state=state();Path latest=state.resolve("latest-report.json"),aside=state.resolve("oversized-latest-report.json"),record=state.resolve("oversized-guest-output.json");
+  byte[] receipt="{\"format\":1,\"action\":\"quittologin\"}".getBytes(StandardCharsets.UTF_8);
+  Files.write(state.resolve("character-logout.json"),receipt);
+  Files.write(state.resolve("secret-profile.json"),"password".getBytes(StandardCharsets.UTF_8));Files.createDirectories(state.resolve("diagnostic/android-local-login"));
+  Files.write(state.resolve("diagnostic/android-local-login/PG_VERSION"),"18".getBytes(StandardCharsets.UTF_8));
+  long limit=2L*1024*1024;
+  if(mode.equals("setAside")){
+   huge(latest,limit+1);
+   File report=ClientReports.preservePrevious(root.toFile());Map<String,byte[]> zip=unzip(report);
+   need(!Files.exists(latest,LinkOption.NOFOLLOW_LINKS)&&Files.size(aside)==limit+1);
+   String text=read(record);need(text.contains("\"name\":\"latest-report.json\"")&&text.contains("\"size_bytes\":"+(limit+1))&&text.contains("\"limit_bytes\":"+limit)&&text.contains("\"session_attribution_verified\":false"));
+   need(zip.containsKey("previous-guest/oversized-guest-output.json")&&Arrays.equals(zip.get("previous-guest/character-logout.json"),receipt)
+     &&!zip.containsKey("previous-guest/latest-report.json")&&!zip.containsKey("previous-guest/oversized-latest-report.json")&&zip.size()==3);
+   // Repeatable: the same carrier, nothing moved again; the profile is untouched.
+   need(report.equals(ClientReports.preservePrevious(root.toFile()))&&Files.size(aside)==limit+1);
+   need(read(state.resolve("secret-profile.json")).equals("password")&&read(state.resolve("diagnostic/android-local-login/PG_VERSION")).equals("18"));
+   // The next session's ordinary report is preserved as before, and a second oversized one takes the one slot.
+   Files.delete(state.resolve("oversized-guest-output.json"));Files.delete(state.resolve("character-logout.json"));
+   huge(latest,limit+7);File next=ClientReports.preservePrevious(root.toFile());
+   need(!next.equals(report)&&Files.size(aside)==limit+7&&read(record).contains("\"size_bytes\":"+(limit+7)));
+  } else if(mode.equals("setAsideExact")){
+   huge(latest,limit);File report=ClientReports.preservePrevious(root.toFile());
+   need(Files.size(latest)==limit&&!Files.exists(aside)&&!Files.exists(record)&&unzip(report).get("previous-guest/latest-report.json").length==limit);
+  } else if(mode.equals("setAsideInterrupted")){
+   // Interrupted after the record and before the move: the file is still there and still oversized; both are done again.
+   huge(latest,limit+3);Files.write(record,"{\"format\":1,\"files\":[]}".getBytes(StandardCharsets.UTF_8));
+   File report=ClientReports.preservePrevious(root.toFile());
+   need(read(record).contains("\"size_bytes\":"+(limit+3))&&unzip(report).containsKey("previous-guest/oversized-guest-output.json")&&Files.size(aside)==limit+3&&!Files.exists(latest));
+   // The second Play: its outputs were retired (the record with them); the set-aside file alone makes no record and no carrier.
+   Files.delete(record);Files.delete(state.resolve("character-logout.json"));
+   need(ClientReports.preservePrevious(root.toFile())==null&&!Files.exists(record)&&Files.size(aside)==limit+3);
+   // ... and the session after that is preserved like any other.
+   Files.write(latest,"{\"passed\":true}".getBytes(StandardCharsets.UTF_8));
+   Map<String,byte[]> later=unzip(ClientReports.preservePrevious(root.toFile()));
+   need(later.containsKey("previous-guest/latest-report.json")&&!later.containsKey("previous-guest/oversized-guest-output.json"));
+  } else if(mode.equals("setAsideLink")){
+   Path target=root.resolve("elsewhere.json");huge(target,limit+1);Files.createSymbolicLink(latest,target);
+   fails(()->ClientReports.preservePrevious(root.toFile()));
+   need(Files.isSymbolicLink(latest)&&Files.size(target)==limit+1&&!Files.exists(aside)&&!Files.exists(record));
+  } else if(mode.equals("setAsideHardlink")){
+   huge(latest,limit+1);Files.createLink(root.resolve("second-name.json"),latest);
+   fails(()->ClientReports.preservePrevious(root.toFile()));
+   need(Files.exists(latest)&&!Files.exists(aside)&&!Files.exists(record));
+  } else if(mode.equals("setAsideDirectory")){
+   Files.createDirectories(latest);fails(()->ClientReports.preservePrevious(root.toFile()));need(Files.isDirectory(latest)&&!Files.exists(aside));
+  } else {
+   // An unsafe thing already in the slot is never replaced.
+   huge(latest,limit+1);Files.createSymbolicLink(aside,root.resolve("nowhere"));
+   fails(()->ClientReports.preservePrevious(root.toFile()));need(Files.size(latest)==limit+1&&Files.isSymbolicLink(aside));
+  }
+ }
  public static void main(String[] a)throws Exception {
-  root=Paths.get(a[1]);if(a[0].equals("interruptionEvidence"))interruptionEvidence();else if(a[0].equals("interruptionEvidenceOptional"))interruptionEvidenceOptional();else if(a[0].startsWith("interrupted_"))interruptedOptional(a[0]);else if(a[0].equals("historicalInventory"))historicalInventory();else if(a[0].equals("omissionBound"))omissionBound();else if(a[0].equals("provenance"))provenance();else if(a[0].equals("corruptedInterrupted"))corruptedInterrupted();else if(a[0].equals("partialHistory"))partialHistory();else if(a[0].startsWith("status_"))status(a[0]);else switch(a[0]){case "foreignTerminal":foreignTerminal();break;case "optional_open":case "optional_read":case "optional_mutation":case "optional_identity":case "optional_enrichment":optionalFault(a[0]);break;case "corruptedTerminal":corruptedTerminal();break;case "terminalRestart":terminalRestart();break;case "corruptedCompleted":corruptedCompleted();break;case "terminalUnsafe":terminalUnsafe();break;case "timeout":case "capture_failure":case "failed_validation":terminal(a[0]);break;case "checkpoint":checkpoint();break;case "preserve":preserve();break;case "empty":empty();break;case "inventory":inventory();break;case "export":export();break;case "stream":stream();break;case "changed":changed();break;case "ancestor":ancestor();break;case "pngs":pngs();break;case "bounds":bounds();break;case "completed":completed();break;case "captureLimit":captureLimit();break;case "checkpointLink":checkpointLink();break;case "injected":injected();break;case "badIdentity":badIdentity();break;case "cancelled":cancelled();break;case "outputFailure":outputFailure();break;case "captureBytes":captureBytes();break;case "excessiveInventory":excessiveInventory();break;default:links(a[0]);}System.out.println("PASS");
+  root=Paths.get(a[1]);if(a[0].startsWith("setAside"))setAside(a[0]);else if(a[0].equals("interruptionEvidence"))interruptionEvidence();else if(a[0].equals("interruptionEvidenceOptional"))interruptionEvidenceOptional();else if(a[0].startsWith("interrupted_"))interruptedOptional(a[0]);else if(a[0].equals("historicalInventory"))historicalInventory();else if(a[0].equals("omissionBound"))omissionBound();else if(a[0].equals("provenance"))provenance();else if(a[0].equals("corruptedInterrupted"))corruptedInterrupted();else if(a[0].equals("partialHistory"))partialHistory();else if(a[0].startsWith("status_"))status(a[0]);else switch(a[0]){case "foreignTerminal":foreignTerminal();break;case "optional_open":case "optional_read":case "optional_mutation":case "optional_identity":case "optional_enrichment":optionalFault(a[0]);break;case "corruptedTerminal":corruptedTerminal();break;case "terminalRestart":terminalRestart();break;case "corruptedCompleted":corruptedCompleted();break;case "terminalUnsafe":terminalUnsafe();break;case "timeout":case "capture_failure":case "failed_validation":terminal(a[0]);break;case "checkpoint":checkpoint();break;case "preserve":preserve();break;case "empty":empty();break;case "inventory":inventory();break;case "export":export();break;case "stream":stream();break;case "changed":changed();break;case "ancestor":ancestor();break;case "pngs":pngs();break;case "bounds":bounds();break;case "completed":completed();break;case "captureLimit":captureLimit();break;case "checkpointLink":checkpointLink();break;case "injected":injected();break;case "badIdentity":badIdentity();break;case "cancelled":cancelled();break;case "outputFailure":outputFailure();break;case "captureBytes":captureBytes();break;case "excessiveInventory":excessiveInventory();break;default:links(a[0]);}System.out.println("PASS");
  }
 }
 '''
@@ -355,7 +412,7 @@ class ClientReportRecoveryJavaTests(unittest.TestCase):
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             self.assertIn('PASS',result.stdout)
 
-for _name in ('interruptionEvidence','interruptionEvidenceOptional','interrupted_link','interrupted_oversize','interrupted_open','partialHistory','corruptedInterrupted','provenance','historicalInventory','omissionBound','status_successful','status_incomplete','status_failed','status_interrupted','status_finalization_failed','status_false_pass','status_nested','foreignTerminal','optional_open','optional_read','optional_mutation','optional_identity','optional_enrichment','corruptedTerminal','timeout','capture_failure','failed_validation','terminalUnsafe','corruptedCompleted','terminalRestart','checkpoint','preserve','empty','inventory','export','stream','changed','symlink','hardlink','directory','fifo','ancestor','pngs','bounds','completed','captureLimit','checkpointLink','injected','badIdentity','cancelled','outputFailure','captureBytes','excessiveInventory'):
+for _name in ('setAside','setAsideExact','setAsideInterrupted','setAsideLink','setAsideHardlink','setAsideDirectory','setAsideSlot','interruptionEvidence','interruptionEvidenceOptional','interrupted_link','interrupted_oversize','interrupted_open','partialHistory','corruptedInterrupted','provenance','historicalInventory','omissionBound','status_successful','status_incomplete','status_failed','status_interrupted','status_finalization_failed','status_false_pass','status_nested','foreignTerminal','optional_open','optional_read','optional_mutation','optional_identity','optional_enrichment','corruptedTerminal','timeout','capture_failure','failed_validation','terminalUnsafe','corruptedCompleted','terminalRestart','checkpoint','preserve','empty','inventory','export','stream','changed','symlink','hardlink','directory','fifo','ancestor','pngs','bounds','completed','captureLimit','checkpointLink','injected','badIdentity','cancelled','outputFailure','captureBytes','excessiveInventory'):
     setattr(ClientReportRecoveryJavaTests,'test_'+_name,lambda self,name=_name:self.scenario(name))
 
 if __name__=='__main__':unittest.main()

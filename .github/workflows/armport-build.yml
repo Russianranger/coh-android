@@ -373,6 +373,11 @@ jobs:
           # input names the source commit from /source-target.json, so the checkout above includes it (build 42704278399).
           armport/scripts/step.sh "ArmPort zone graph guards" python3 -m unittest discover -s tools/android/interactive -p 'test_zone_beacons.py'
           armport/scripts/step.sh "ArmPort Kings Row graph installer, run for real" python3 -m unittest discover -s tools/android/interactive -p 'test_kings_row_graph_install.py'
+          # 14.0.16 (Thor 14.0.15): the report bound, the Atlas Park route's decision order, the hero switch's order and identity.
+          armport/scripts/step.sh "ArmPort report bound guards" python3 -m unittest discover -s tools/android -p 'test_report_bound.py'
+          armport/scripts/step.sh "ArmPort Atlas Park graph installer and route, run for real" python3 -m unittest discover -s tools/android/interactive -p 'test_atlas_beacon_package.py'
+          armport/scripts/step.sh "ArmPort hero switch guards" python3 -m unittest discover -s tools/android/interactive -p 'test_hero_switch.py'
+          armport/scripts/step.sh "ArmPort character save identity guards" python3 -m unittest discover -s tools/android/interactive -p 'test_character_guest.py'
           # 0.13.67: launch receipts (Thor 0.13.66 re-checked 39,358 unchanged leaves at every launch).
           armport/scripts/step.sh "ArmPort launch receipt guards" python3 -m unittest discover -s tools/android/interactive -p 'test_launch_receipts.py'
           armport/scripts/step.sh "ArmPort pinned Lua source guards" python3 tools/test_pinned_lua_source.py

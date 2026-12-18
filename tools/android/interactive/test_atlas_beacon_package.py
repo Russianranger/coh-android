@@ -432,7 +432,7 @@ class AtlasBeaconPackageTests(unittest.TestCase):
             value.owner = SimpleNamespace(args=SimpleNamespace(assets=assets, session_id='s'), root=self.runtime.parent)
             value.ctx = Context(); value.ctx.report = {}; value.ctx.event = lambda *a, **k: None
             value.stock, value.maps, value.stock_starts = {'requested': True}, {}, {}
-            value.atlas_preparation_deferred = True
+            value.atlas_preparation_deferred = value.atlas_layout_decided = True
             value.zone_tree_prepared = {'runtime': self.runtime, 'preparation': {}}
             value.prepare_zone_runtime = lambda: value.zone_tree_prepared
             return value
@@ -444,6 +444,25 @@ class AtlasBeaconPackageTests(unittest.TestCase):
             self.assertEqual((row['route'], row['graph']['status'], zoning.MAPS[1]['shared_zone_tree']),
                              ('zones', 'installed_verified_graph', True))
             self.assertIs(value.ctx.report['atlas_shared_tree_graph']['verified'], True)
+        with mock.patch.dict(zoning.MAPS[1]):
+            # 14.0.16 (Thor 14.0.15, review): the hero saved in Atlas Park. Its zone is looked up while the
+            # saved destination is read, before the runtime has decided its layout; that early "no" was
+            # kept, and Atlas Park never used the shared tree for Prima. Undecided keeps nothing.
+            value = make(); del value.atlas_preparation_deferred, value.atlas_layout_decided
+            self.assertEqual(value.zone_tree_for(1), 'atlas')              # initial_map_preparation: only "can it start?"
+            self.assertNotIn('atlas_tree', value.stock)                    # nothing decided, nothing reported
+            self.assertIsNone(value.atlas_shared['possible'])
+            value.atlas_preparation_deferred = value.atlas_layout_decided = True   # local_character_server, a moment later
+            self.assertEqual(value.zone_tree_for(1), 'zones')
+            self.assertEqual(value._route_shared(1), 'zones')
+            self.assertEqual(value.stock['atlas_tree']['route'], 'zones')
+        # The real order: the saved destination is read before the layout is decided, in one function.
+        source = (ROOT/'android/guest/local_character_server.py').read_text()
+        self.assertLess(source.index('initial_map = self.initial_map_preparation()'), source.index('self.atlas_layout_decided = True'))
+        self.assertEqual(source.count('self.atlas_layout_decided = True'), 2)      # both layouts say when they are decided
+        route = (ROOT/'android/guest/character_zoning.py').read_text()
+        self.assertLess(route.index("getattr(self, 'atlas_layout_decided', False) is not True"),
+                        route.index("reason = 'atlas_is_this_sessions_own_tree'"))
         with mock.patch.dict(zoning.MAPS[1]):
             self.other_leaf('data/object_library/stranger/stranger.geo')
             value = make()
@@ -457,6 +476,11 @@ class AtlasBeaconPackageTests(unittest.TestCase):
                                    ({'stock': {'requested': False}}, 'needs_the_games_own_zone_travel')):
                 value = make(); value.__dict__.update(change)
                 self.assertEqual((value.zone_tree_for(1), value.stock.get('atlas_tree', {}).get('reason')), ('atlas', reason))
+            # The other layout, decided: Atlas Park's own tree is this session's, and that is kept.
+            value = make(); del value.atlas_preparation_deferred, value.atlas_layout_decided
+            self.assertEqual(value.zone_tree_for(1), 'atlas')
+            value.atlas_layout_decided = True
+            self.assertEqual((value.zone_tree_for(1), value.stock['atlas_tree']['reason']), ('atlas', 'atlas_is_this_sessions_own_tree'))
             value = make(); value.atlas_map_runtime = self.runtime   # its own tree already made in this session
             self.assertEqual(value.zone_tree_for(1), 'atlas')
             with mock.patch.dict('os.environ', {zoning.ATLAS_SHARED_ENV: '0'}):

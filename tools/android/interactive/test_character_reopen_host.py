@@ -694,10 +694,25 @@ class CharacterReopenHostTests(unittest.TestCase):
             proof.client_pid, proof.character_id = PID, 1
             event = {'type': 'hero_switched', 'session_id': SESSION, 'character_id': 2, 'name': 'HEROTWO', 'account': 'COHLOCAL',
                      'map_id': 1, 'from_character_id': 1, 'from_rows_verified': True, 'switches': 1}
-            for wrong in (dict(event, switches=2), dict(event, character_id=1), dict(event, account='OTHER'), dict(event, name='x')):
+            # 14.0.16: the verified announcement comes first; hero_switched without it is refused.
+            with self.assertRaisesRegex(ValueError, 'not announced as verified first'):
+                proof.consume(event)
+            verified = dict(event, type='hero_switch_verified', format=1, client_pid=PID, same_map=True,
+                            created_in_session=False, baseline_character_id=2)
+            for wrong in (dict(verified, switches=2), dict(verified, character_id=1), dict(verified, baseline_character_id=1),
+                          dict(verified, format=2), dict(verified, account='OTHER'), dict(verified, same_map=None)):
+                with self.assertRaisesRegex(ValueError, 'verified hero switch is foreign, incomplete or out of order'):
+                    proof.consume(wrong)
+            proof.consume(verified)
+            with self.assertRaisesRegex(ValueError, 'out of order'):
+                proof.consume(verified)                                           # twice before hero_switched
+            for wrong in (dict(event, switches=2), dict(event, account='OTHER'), dict(event, name='x')):
                 with self.assertRaisesRegex(ValueError, 'foreign or out of order'):
                     proof.consume(wrong)
+            with self.assertRaisesRegex(ValueError, 'not announced as verified first'):
+                proof.consume(dict(event, character_id=3))
             proof.consume(event)
+            proof.consume(dict(verified, character_id=1, name='THORHERO', from_character_id=2, switches=2, baseline_character_id=1))
             proof.consume(dict(event, character_id=1, name='THORHERO', from_character_id=2, switches=2))
             self.assertEqual([(row['from_character_id'], row['character_id']) for row in proof.switches], [(1, 2), (2, 1)])
             proof.consume(dict(event, session_id='0' * 32, switches=9))           # another session's: not this one's
