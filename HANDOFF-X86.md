@@ -623,6 +623,56 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 14.0.15 (130): Atlas Park on the shared zone tree, a record for the next Android kill, two review gaps
+
+**Thor, 14.0.14 (owner, 2026-12-17/18; exports in `/home/claude/scratch/exp1414/a..d`: a setup, b session 1
+04:24-04:39 UTC, c the recovered interrupted session 2 04:40-04:42, d its guest snapshot).** Base saved and pinch
+zoom works (owner; three `Base:Save` lines, the last after `Base:Room:Buy`). `client_quit_save` `rows_verified` true.
+- b: Kings Row login on the shared route (graph reused 11.5 s, route 21.2 s; early zone ready 102.3 s, no faster).
+  Client clock: 5->7 24.0 s (I first reported the guest's 13.1 s; use `xfer.wait`->`xfer.scene.done`), 7->base 5.3,
+  **7->1 249.3 s**: Atlas was on its own `atlas` tree: 118.5 s before spawn (68.3 mirror, 42.6 graph: 5,637 inputs,
+  494 MB), 119.6 s spawn to ready; spare #3 dropped `request_for_another_tree`. MemAvailable min 4,217 MiB; one
+  level-15 warning at 5,391 MiB.
+- c: **killed 04:42:54 UTC, 10 s after Prima connected in Atlas**, gear open -> Commands tab. `ApplicationExitInfo`
+  reason 2 SIGNALED status 9 importance 100 (Dec 14/15 were reason 3 LOW_MEMORY); Android 7.4 GB available, no
+  trim, one zone server, client RSS 1.1->2.0 GB in 30 s. No failed start, no warning. **Sender unknown; nothing
+  here is known to prevent it.**
+- `ARMPORT_MAP_LOAD_V1 other_ms` 22-27 s only on a freshly made own tree (Atlas 30.6 s, KR 24.7 s map load); on
+  the shared tree KR 8.3-12.5 s, Skyway 5.5-6.8 s, base 0.2 s. No code change; the route change removes it.
+- Astra's reviews (14.0.14 build; this session): failed-start branch not followed; a critical warning forgotten
+  while memory falls; graph checks ahead should yield to a warning; legacy server when "Fast server" is off; panel
+  keeps the previous map picture; sheet repeated the options paragraph.
+
+**Changes** (`android/guest/character_zoning.py` unless named).
+- `SHARED_ROUTES` (maps 5 and 1), generic `shared_route_possible`/`_route_shared`/`note_shared_beacons`; the Kings
+  Row names are wrappers. Atlas needs `atlas_preparation_deferred is True` (else `atlas_is_this_sessions_own_tree`);
+  `zone_tree_for(1)` -> `zones` when possible; map 101 stays `atlas`. Not verified -> own tree, fixed port.
+  Report `atlas_tree`, event `atlas_beacons`, file `atlas-shared-tree.json`, row key `shared_route_seconds`.
+- `local_character_server.install_atlas_graph_on_zone_tree` -> `atlas_beacon_package.install(..., allowed_extra_any=
+  zone + mission collision files)`; `profile_snapshot` takes `allowed_extra_any`. `_check_graph_ahead` covers every
+  possible shared route.
+- Failed start, failed early start, `discard_prestarted_map`: `_stop_and_follow(..., 'start_failed' |
+  'early_start_failed' | 'prestart_failed')`.
+- `memory_pressure_state`: a level >= 15 warning stays pending for `PRESSURE_QUIET_SECONDS` and turns critical when
+  available falls under the roomy bound; a roomy warning writes `kind: watching` and holds new work;
+  `_graphs_ahead_must_yield` true for an unseen warning. `tick_memory_trace`: 2 s cadence for 45 s after an arrival.
+- `diagnostic.note_signal`: `guest_signal` line before every TERM/KILL the guest sends.
+- Java: `ClientActivity.ui()` -> `ClientService.recordUi` -> `ui_` lifecycle events (ring of 96, checkpoint at
+  each): tabs, gear open/close, window focus, activity start/stop, commands. Checkpoint gains `android_app_pid`,
+  `low_memory_kill_report_supported`, `last_trim_level`, `last_trim_uptime_ms`. `basesServerNote` when Supergroup
+  bases is ticked without Fast server. `CpCompanion.wantMap` clears the picture for a different key.
+
+**CI at `5db338716`, all first try:** build 50233229676, switches 50245771419, mission/controller 50252306873,
+runtime 50257955030, APK 50262965070 (94,159,448 bytes, sha256 `49714cd3…5912`; 54 guest files equal, signer
+unchanged, packaged Kings Row installer tests 17 pass). CI has no shared tree: Atlas ran on its own tree there.
+**Never run on real data:** Atlas on the shared tree (only `test_atlas_beacon_package.py`'s small tree), the `ui_`
+record, `guest_signal` on a device, a real warning. Local: armport 795, tools/android 203, javac 245 classes.
+
+**Not done.** A neutral spare at login (measure first); reusing Kings Row's input proof for Atlas (first Atlas
+check hashes ~490 MB once, ahead); `_wait_for_room` and tree preparation still block the loop; base prices still
+free at access level 9 (owner not answered). Next Thor export: read `atlas_tree`, `atlas_beacons`, `ui_`,
+`guest_signal`, `guest_memory_sample`, `low_memory_kill_report_supported`.
+
 ## 14.0.14 (129): a base saves at every edit, pinch zoom on the panel map, Kings Row login on the shared tree
 
 **Thor, 14.0.13 (owner, 2026-12-17; exports in `/home/claude/scratch/exp1413/a..d`: a setup, b 11:39 UTC a Kings
