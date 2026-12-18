@@ -153,6 +153,10 @@ final class ClientCrash {
             exits.put("status", "unavailable").put("error", unavailable.getClass().getSimpleName());
         }
         result.put("exit_history", exits);
+        // 14.0.15: a kill by Android's low-memory killer is REASON_LOW_MEMORY only where the device reports it;
+        // elsewhere it is SIGNALED, status 9. Which of the two this device is, belongs beside the record.
+        result.put("low_memory_kill_report_supported", ClientRuntime.lowMemoryKillReportSupported())
+              .put("collector_pid", android.os.Process.myPid());
         byte[] bytes = result.toString().getBytes(StandardCharsets.UTF_8);
         if (bytes.length > ClientReports.MAX_INTERRUPTION_BYTES) {
             // The reason codes matter more than a trace that does not fit.

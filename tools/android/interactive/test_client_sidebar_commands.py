@@ -124,7 +124,7 @@ class HostActivity extends BaseActivity {
     final List<Button> movementButtons=new ArrayList<>();
     ControllerManager controller;final ControllerBridge controllerOutput=new ControllerBridge(controllerTarget());
     boolean controllerCapturing,mappingsOpen,menuOpen,controlsDragging;
-    void setMenuOpen(boolean open){menuOpen=open;}void immersive(){}void cancelControlsGesture(){}void showLayer(int index,String name){}
+    void ui(String event){}void setMenuOpen(boolean open){menuOpen=open;}void immersive(){}void cancelControlsGesture(){}void showLayer(int index,String name){}
     Button button(String name,Runnable action){return new Button(name,action);}
     void showTextInput(){++textRequests;}
     void showChatInput(){++chatRequests;}

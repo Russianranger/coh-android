@@ -1857,6 +1857,14 @@ public final class ClientRuntime {
      * (the interface hidden, the app in the background) say nothing about memory in play and are not
      * passed. A small file in the session's state folder, written off the calling thread.
      */
+    /** 14.0.15: the last warning Android sent, kept in every checkpoint (level and uptime), with the app's own
+     *  process id and whether this device reports low-memory kills as such. */
+    private volatile int lastTrimLevel = -1; private volatile long lastTrimUptime;
+    public void noteTrim(int level, long uptime) { lastTrimLevel = level; lastTrimUptime = uptime; }
+    static Object lowMemoryKillReportSupported() {
+        try { return Build.VERSION.SDK_INT >= 30 ? (Object) android.app.ActivityManager.isLowMemoryKillReportSupported() : JSONObject.NULL; }
+        catch (RuntimeException unavailable) { return JSONObject.NULL; }
+    }
     public void noteMemoryPressure(final int level) {
         final String selected = session;
         if (selected == null || (level != 10 && level != 15)) return;
@@ -2798,8 +2806,16 @@ public final class ClientRuntime {
         return ((bytes[start] & 255) << 24) | ((bytes[start+1] & 255) << 16)
                 | ((bytes[start+2] & 255) << 8) | (bytes[start+3] & 255);
     }
+    private int uiEvents;
     public synchronized void recordLifecycle(String event) {
+        // 14.0.15: the menu's own events are a ring of the newest 96, so a long session of gear taps
+        // cannot fill the 512 places the launch and zone events need.
+        if (event.startsWith("ui_") && uiEvents >= 96) {
+            for (int i = 0; i < lifecycle.size(); i++)
+                if (String.valueOf(lifecycle.get(i).get("event")).startsWith("ui_")) { lifecycle.remove(i); uiEvents--; break; }
+        }
         if (lifecycle.size() >= 512) return;
+        if (event.startsWith("ui_")) uiEvents++;
         Map<String, Object> entry = new LinkedHashMap<>();
         entry.put("event", clean(event)); entry.put("uptime_ms", SystemClock.uptimeMillis());
         if (session != null) entry.put("session_id", session);
@@ -2810,7 +2826,7 @@ public final class ClientRuntime {
                 || event.startsWith("ordinary_character_") || event.startsWith("interaction_finish")
                 || event.startsWith("activity_visible=") || event.startsWith("local_login_observed")
                 || event.startsWith("session_hero ") || event.startsWith("hero_switched ") || event.startsWith("initial_zone_")
-                || event.startsWith("trim_memory "))checkpoint();
+                || event.startsWith("trim_memory ") || event.startsWith("ui_"))checkpoint();
     }
     private static final ClientReports.IdentityReader REPORT_IDENTITIES=file->{
         try {
@@ -2830,6 +2846,8 @@ public final class ClientRuntime {
                 .put("started_uptime_ms",startedUptime).put("checkpoint_uptime_ms",SystemClock.uptimeMillis())
                 .put("android_startup_timing",startupTimingReport()).put("android_thermal_samples",thermalSamplesReport())
                 .put("checkpoint_utc_ms",System.currentTimeMillis()).put("passed",false).put("interrupted_unverified",true)
+                .put("android_app_pid",android.os.Process.myPid()).put("low_memory_kill_report_supported",lowMemoryKillReportSupported())
+                .put("last_trim_level",lastTrimLevel<0?JSONObject.NULL:lastTrimLevel).put("last_trim_uptime_ms",lastTrimLevel<0?JSONObject.NULL:lastTrimUptime)
                 .put("manual_test_events",new JSONArray(manualTestEvents)).put("manual_test_active",manualTestActive)
                 .put("finish_requested",finishRequested).put("save_logout_requested",saveLogoutRequested)
                 .put("character_saved_views_observed",characterSavedReady).put("character_connected_event",characterConnectedEvent)

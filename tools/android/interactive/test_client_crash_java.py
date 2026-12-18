@@ -148,6 +148,7 @@ public class LifecycleHost {
  String session = "s"; int checkpoints;
  static String clean(String value) { return value; }
  void checkpoint() { checkpoints++; }
+ int uiEvents;
 ''' + method(runtime, 'public synchronized void recordLifecycle(String event)') + method(
             service, 'static String trimMemoryEvent(int level,java.util.Map<String,Object> memory)') + r'''
  public static void main(String[] a) {
@@ -166,8 +167,19 @@ public class LifecycleHost {
   if (host.checkpoints != kept.length + 1) throw new AssertionError("the memory warning wrote no checkpoint");
   System.out.println(warned);
   System.out.println(trimMemoryEvent(80, new LinkedHashMap<String,Object>()));
+  // 14.0.15: the menu's events are kept at once, as a ring of the newest 96, and leave room for the rest.
+  int before = host.checkpoints, others = host.lifecycle.size();
+  for (int i = 0; i < 300; i++) host.recordLifecycle("ui_tab " + i);
+  if (host.checkpoints != before + 300) throw new AssertionError("a menu event wrote no checkpoint");
+  if (host.lifecycle.size() != others + 96) throw new AssertionError("ring " + (host.lifecycle.size() - others));
+  String newest = String.valueOf(host.lifecycle.get(host.lifecycle.size() - 1).get("event"));
+  String oldest = null;
+  for (Map<String,Object> row : host.lifecycle) if (String.valueOf(row.get("event")).startsWith("ui_")) { oldest = String.valueOf(row.get("event")); break; }
+  if (!"ui_tab 299".equals(newest) || !"ui_tab 204".equals(oldest)) throw new AssertionError(oldest + " .. " + newest);
   for (int i = 0; i < 600; i++) host.recordLifecycle("zoning_idle epoch=" + i);
   System.out.println(host.lifecycle.size());
+  host.recordLifecycle("ui_gear_open");                    // full of other events: a menu event still replaces a menu event
+  if (!"ui_gear_open".equals(String.valueOf(host.lifecycle.get(host.lifecycle.size() - 1).get("event")))) throw new AssertionError("ring when full");
  }
 }
 '''

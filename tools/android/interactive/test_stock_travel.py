@@ -1171,7 +1171,7 @@ class StockTravelTests(unittest.TestCase):
             idle = value.maps[7]['process'].process
             order = []
             idle.terminate.side_effect = lambda: (order.append('stop'), setattr(idle.poll, 'return_value', -15))
-            value._route_kings_row = lambda: (order.append('check'), 'zones')[1]
+            value._route_shared = lambda map_id: (order.append('check'), 'zones')[1]
             value.query_count = 0
             value.query = Mock(return_value='1 Name THORHERO Auth COHLOCAL Ip 127.0.0.1 MapId 1 SmapId 1 InMapXfer\n')
             sup = self.supervisor(value)
@@ -1204,28 +1204,102 @@ class StockTravelTests(unittest.TestCase):
             self.assertFalse(value.kings_row_shared_possible())
 
     # ---- 14.0.14: Thor 14.0.13 ---------------------------------------------------------------
-    def test_a_warning_from_android_with_plenty_of_memory_is_recorded_and_changes_nothing(self):
-        # "Running critical" (15) arrived with 7,983 MiB available.
+    def test_a_warning_with_plenty_of_memory_keeps_the_spare_but_holds_new_work_and_stays_pending(self):
+        # 14.0.13 on the Thor: "running critical" (15) with 7,983 MiB available. 14.0.14 ignored it
+        # outright; the review of 14.0.14 showed what that forgot. 14.0.15:
         value, started = self.spare_instance(memory=7983)
         self.tick(value)
         started[0][3].output += zoning.SPARE_WAITING
         self.tick(value)
         value._check_graph_ahead = Mock()
         state = value.owner.args.state
-        (state / 'memory-pressure.json').write_text(json.dumps({
-            'format': 1, 'session_id': value.owner.args.session_id, 'level': 15, 'utc_ms': 2000}))
+        def warn(utc_ms, level=15):
+            (state / 'memory-pressure.json').write_text(json.dumps({
+                'format': 1, 'session_id': value.owner.args.session_id, 'level': level, 'utc_ms': utc_ms}))
+        warn(2000)
+        self.assertTrue(value._graphs_ahead_must_yield())        # a check ahead in progress stops for it
         self.tick(value)
-        self.assertIsNotNone(value.spare)                       # nothing given up
-        value._check_graph_ahead.assert_called()                # and the work ahead goes on
+        self.assertIsNotNone(value.spare)                       # the spare there is, is kept
+        value._check_graph_ahead.assert_not_called()            # new optional work is held
         row = value.spare_report['memory_pressure'][-1]
-        self.assertEqual((row['kind'], row['level'], row['available_mib']), ('ignored', 15, 7983))
-        self.assertNotIn('memory_pressure_response', [call.args[0] for call in value.ctx.event.call_args_list])
-        # The same warning with less available is acted on; and very little memory needs no warning.
-        (state / 'memory-pressure.json').write_text(json.dumps({
-            'format': 1, 'session_id': value.owner.args.session_id, 'level': 15, 'utc_ms': 3000}))
-        with patch.object(zoning, 'available_memory_mib', return_value=zoning.PRESSURE_CRITICAL_ROOMY_MIB - 1):
+        self.assertEqual((row['kind'], row['level'], row['available_mib']), ('watching', 15, 7983))
+        self.assertFalse(value._graphs_ahead_must_yield())       # seen now
+        # The same warning, no new one: memory falls under the bound on a later tick.
+        with patch.object(zoning, 'available_memory_mib', return_value=7167):
             self.tick(value)
         self.assertIsNone(value.spare)
+        self.assertEqual(value.spare_report['memory_pressure'][-1]['spare_released'], True)
+        started[0][3].process.poll.return_value = 0
+        with patch.object(zoning, 'available_memory_mib', return_value=5193):
+            self.tick(value); self.tick(value)
+        self.assertEqual((len(started), value.spare_report['waiting_reason']), (1, 'memory_pressure'))
+        self.assertEqual(len([r for r in value.spare_report['memory_pressure'] if r['spare_released']]), 1)   # answered once
+
+    def test_a_warning_with_plenty_of_memory_stops_a_spare_from_starting_on_that_tick(self):
+        value, started = self.spare_instance(memory=7983)
+        (value.owner.args.state / 'memory-pressure.json').write_text(json.dumps({
+            'format': 1, 'session_id': value.owner.args.session_id, 'level': 15, 'utc_ms': 2000}))
+        self.tick(value)
+        self.assertEqual((len(started), value.spare_report['waiting_reason']), (0, 'memory_pressure'))
+        value.pressure['until'] = 0; value.pressure['pending_critical_until'] = 0      # the minute is over
+        self.tick(value)
+        self.assertEqual(len(started), 1)
+
+    def test_a_pending_warning_expires_and_unknown_memory_counts_as_low(self):
+        value, started = self.spare_instance(memory=7983)
+        self.tick(value)
+        started[0][3].output += zoning.SPARE_WAITING
+        self.tick(value)
+        (value.owner.args.state / 'memory-pressure.json').write_text(json.dumps({
+            'format': 1, 'session_id': value.owner.args.session_id, 'level': 15, 'utc_ms': 2000}))
+        self.tick(value)
+        value.pressure['pending_critical_until'] = 0             # a minute later, no new warning
+        with patch.object(zoning, 'available_memory_mib', return_value=6000):
+            self.tick(value)
+        self.assertIsNotNone(value.spare)                       # 6,000 MiB alone is no reason
+        (value.owner.args.state / 'memory-pressure.json').write_text(json.dumps({
+            'format': 1, 'session_id': value.owner.args.session_id, 'level': 15, 'utc_ms': 9000}))
+        with patch.object(zoning, 'available_memory_mib', return_value=None):
+            self.tick(value)
+        self.assertIsNone(value.spare)
+
+    def test_a_zone_whose_start_failed_is_followed_to_its_exit(self):
+        # Review of 14.0.14: the failed-start branch used a bare terminate().
+        for refuses in (False, True):
+            with self.subTest(refuses=refuses):
+                value, started = self.spare_instance()
+                value.spare_report['requested'] = False
+                sup = self.supervisor(value)
+                failing = owned(ready=False, lingers=True)
+                process = failing['process'].process
+                if refuses:
+                    process.terminate.side_effect = PermissionError('refused')
+                value.maps[7] = failing
+                entry = {'map_id': 7, 'cookie': 5, 'plan': {'tree': 'zones'}}
+                value.stock_starts[7] = {'entry': entry, 'started': time.monotonic() - 1000, 'deadline': time.monotonic() - 1}
+                sup.start_failed = Mock(); sup.start_ready = Mock()
+                value._map_progress = Mock(return_value=None); value.live_progress = Mock(return_value=False)
+                value._tick_stock_starts(sup)
+                sup.start_failed.assert_called_once()            # the game is told once, also when the stop raises
+                self.assertEqual((sorted(value.maps), value.stock_starts), ([1], {}))
+                self.assertEqual([(item['role'], item['map_id'], item['reason']) for item in value.stopping_alive()],
+                                 [('zone', 7, 'start_failed')])
+                self.assertEqual(value.loaded_zone_count(), 2)   # the hero's zone and the one still dying
+                value.spare_report['requested'] = True
+                self.tick(value); self.tick(value)
+                self.assertEqual((len(started), value.spare_report['waiting_reason']), (0, 'a_zone_is_stopping'))
+                process.poll.return_value = -9
+                self.tick(value)
+                self.assertEqual((value.stopping, value.loaded_zone_count()), ([], 1))
+        value, started = self.spare_instance()                   # a child that had already exited: nothing to follow
+        sup = self.supervisor(value); sup.start_failed = Mock()
+        gone = owned(alive=False, ready=False)
+        value.maps[7] = gone
+        entry = {'map_id': 7, 'cookie': 5, 'plan': {'tree': 'zones'}}
+        value.stock_starts[7] = {'entry': entry, 'started': 0, 'deadline': 0}
+        value._map_progress = Mock(return_value=None); value.live_progress = Mock(return_value=False)
+        value._tick_stock_starts(sup)
+        self.assertEqual((value.stopping_alive(), sup.start_failed.call_count), ([], 1))
 
     def test_a_hero_saved_in_kings_row_gets_the_shared_tree_before_the_travel_layer_is_up(self):
         with patch.dict(zoning.MAPS[5]):

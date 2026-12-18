@@ -1,7 +1,7 @@
 name: ArmPort Thor APK (M5 candidate)
 
 # User-authorized M5 development: build and sign COH Atlas
-# Gameplay 14.0.14, the 0.13.36 app plus the ARM64 client option, for the M5
+# Gameplay 14.0.15, the 0.13.36 app plus the ARM64 client option, for the M5
 # Thor play test. Uploads a workflow artifact; publish_release=true (only for a
 # user-approved candidate) also publishes it as a GitHub pre-release.
 on:
@@ -238,7 +238,7 @@ jobs:
               'target', 'status', 'source_commit', 'ndk_version', 'compiler', 'files', 'patches',
               'ioctl_command_filter_patch', 'corresponding_sources')}))
           EOF
-      - name: Build and sign COH Atlas Gameplay 14.0.14
+      - name: Build and sign COH Atlas Gameplay 14.0.15
         env: {COH_INTERACTIVE_KEYSTORE_PASSWORD: android}
         run: |
           mkdir -p out/thor
@@ -265,7 +265,7 @@ jobs:
             --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
             --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --keystore "$RUNNER_TEMP/coh-retained-signing/coh-client-interactive.jks" \
-            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-14.0.14.apk "${server_args[@]}"
+            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-14.0.15.apk "${server_args[@]}"
       - name: Remove retained signing material
         if: always()
         run: rm -rf "$RUNNER_TEMP/coh-retained-signing"
@@ -293,7 +293,7 @@ jobs:
           EOF
       - uses: actions/upload-artifact@v4
         with:
-          name: coh-atlas-gameplay-14.0.14-apk
+          name: coh-atlas-gameplay-14.0.15-apk
           path: out/thor/
           retention-days: 30
           if-no-files-found: error
@@ -308,25 +308,53 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: coh-atlas-gameplay-14.0.14-apk
+          name: coh-atlas-gameplay-14.0.15-apk
           path: apk
-      - name: Publish the 14.0.14 release
+      - name: Publish the 14.0.15 release
         env: {GH_TOKEN: '${{ github.token }}'}
         run: |
           set -euo pipefail
           cd apk
-          test -f COH-Atlas-Gameplay-14.0.14.apk
-          sha256sum COH-Atlas-Gameplay-14.0.14.apk > COH-Atlas-Gameplay-14.0.14.apk.sha256
+          test -f COH-Atlas-Gameplay-14.0.15.apk
+          sha256sum COH-Atlas-Gameplay-14.0.15.apk > COH-Atlas-Gameplay-14.0.15.apk.sha256
           # The pack this APK pins (its build report's record names the pack's release).
           pack=$(python3 -c "import json, sys; r = json.load(open('thor-apk-build-report.json')).get('navigation_map_pack'); print('https://github.com/' + sys.argv[1] + '/releases/tag/' + r['release_tag'] if r else 'its release (see the test sheet)')" "$GITHUB_REPOSITORY")
           cat > notes.md <<EOF
-          COH Atlas Gameplay 14.0.14 for the AYN Thor: single-player City of Heroes, client and servers on the device.
+          COH Atlas Gameplay 14.0.15 for the AYN Thor: single-player City of Heroes, client and servers on the device.
 
           Source ${GITHUB_SHA} on ${GITHUB_REF_NAME}; APK run ${GITHUB_RUN_ID}; qualified app runtime ${M4_RUN_ID}.
           In-place update over the installed app; it keeps app data, the saved hero and imported assets.
           The next release after 14.0.3 (Android version code 119 after 118), published as a full release like it.
 
-          New in 14.0.14 (owner on the Thor, 2026-12-17, on 14.0.13: "extremely smooth"; Kings Row
+          New in 14.0.15 (owner on the Thor, 2026-12-17, on 14.0.14: the base saved and the map
+          zoom works; "Zoning to Atlas Park took a long time"; the second session "crashed
+          shortly after logging in" with the gear open; and two reviews of 14.0.14):
+          - Atlas Park is served from the shared zone set, like Kings Row since 14.0.12, when its
+            navigation data checks out there; the warm spare can take it. Its own set stays as
+            the fallback. On the Thor its own set cost 249 s from Skyway City (118 s making it,
+            120 s of a cold server). The second Atlas Park instance (map 101) is unchanged.
+          - The close of 2026-12-18 is not explained (Android recorded a plain kill, with 7.4 GB
+            available). From now on the record shows what it lacked: gear, tab, focus and command
+            events kept at once; memory every 2 s for 45 s after each arrival; every signal the
+            game side sends; whether this device reports low-memory kills; the app's process id
+            and Android's last memory warning.
+          - A zone server whose start failed is followed to its real exit like every other stop
+            (it could live on uncounted, and a spare start beside it).
+          - A memory warning from Android now always holds new spares and preloading for a
+            minute, and a critical one stays pending that long: if available memory then falls
+            under 7 GB, an unclaimed spare is released without waiting for another warning.
+          - Second-screen map: the picture of the zone just left is taken down at once.
+          - Options: a warning under Supergroup bases when Fast server is unticked (the older
+            server does not save a base at every edit).
+          - Measured, not changed: the 27 s of map loading no one could account for happens only
+            in a freshly made own set (Atlas Park 30.6 s; Kings Row 24.7 s on 14.0.11). On the
+            shared set Kings Row loads its map in 8 to 12 s and Skyway City in 6.
+          - Not done: a neutral spare at login (needs measuring first); reusing Kings Row's
+            navigation check for Atlas Park (the first check is done ahead of time instead).
+          - Not shown in CI: any of this on a device. CI has no shared zone set, so Atlas Park
+            runs there from its own set as before.
+
+          From 14.0.14 (owner on the Thor, 2026-12-17, on 14.0.13: "extremely smooth"; Kings Row
           from the shared zone set with enemies moving; the base room "did not save"; pinch zoom
           asked for on the second-screen map):
           - Supergroup base: every edit is saved at once. The game writes a base on an edit only
@@ -872,7 +900,7 @@ jobs:
           Unchanged: any character name the game accepts, one hero per saved game; every zone can
           start; at most two zone servers (three with the optional one); supergroup bases are not served; the full-window view, gear button
           and controller.
-          Test sheet: THOR-TEST-14.0.14.md.
+          Test sheet: THOR-TEST-14.0.15.md.
           EOF
           if [ "$SERVER_OPTION" = true ]; then
             echo "Servers: the CI-built MapServer with trusted prepared data by default (device-run in 0.13.69); unticking Fast server runs the 0.13.36 MapServer." >> notes.md
@@ -881,7 +909,7 @@ jobs:
           else
             echo "Servers: shipping MapServer, so the prepared server caches still load. The Fast server option has no effect in this build." >> notes.md
           fi
-          gh release create "coh-atlas-gameplay-v14.0.14" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --latest --title "COH Atlas Gameplay 14.0.14" --notes-file notes.md \
-            COH-Atlas-Gameplay-14.0.14.apk COH-Atlas-Gameplay-14.0.14.apk.sha256
-          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v14.0.14"
+          gh release create "coh-atlas-gameplay-v14.0.15" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --latest --title "COH Atlas Gameplay 14.0.15" --notes-file notes.md \
+            COH-Atlas-Gameplay-14.0.15.apk COH-Atlas-Gameplay-14.0.15.apk.sha256
+          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v14.0.15"

@@ -282,12 +282,13 @@ def collision_input_snapshot(runtime, selected, scopes, context, *, required=(),
     return fingerprints_by_name, targets
 
 
-def profile_snapshot(runtime, manifest, context, *, provider_records=None):
+def profile_snapshot(runtime, manifest, context, *, provider_records=None, allowed_extra_any=()):
     selected = {**manifest['input_files'], **manifest['required_geometry_files']}
     inputs, targets = collision_input_snapshot(runtime, selected,
         (('data/object_library', ('.geo', '.txt')),
          ('data/maps/city_zones/city_01_01', ('.txt',)), ('data/tricks', ('.txt',))),
-        context, required=manifest['required_geometry_files'], provider_records=provider_records)
+        context, required=manifest['required_geometry_files'], provider_records=provider_records,
+        allowed_extra_any=allowed_extra_any)
     return SERVER_GEOMETRY_PROFILE, selected, inputs, targets
 
 
@@ -709,13 +710,16 @@ def atomic_bytes(path, raw):
 
 def install(archive, manifest_path, runtime, *, context, imported_inputs_readonly, mapserver_package=None,
             input_proof_sink=None, source_cache_identity=None, owner_root=None,
-            source_input_proof=None, source_input_manifest_sha256=None):
+            source_input_proof=None, source_input_manifest_sha256=None, allowed_extra_any=()):
+    # allowed_extra_any (14.0.15): the shared zone tree's other pinned collision leaves, for Atlas
+    # Park read there; see collision_input_snapshot. Empty for Atlas's own tree, as before. Every
+    # call of profile_snapshot below passes it by name (14.0.12 shadowed a name here; never again).
     started = time.monotonic(); runtime = Path(runtime)
     require(imported_inputs_readonly is True, 'Beacon installation requires the qualified readonly private world')
     value = read_manifest(manifest_path)
     provider_records = {} if input_proof_sink is not None or source_input_proof is not None else None
     profile, selected, inputs, input_targets = profile_snapshot(runtime, value, context,
-        provider_records=provider_records)
+        provider_records=provider_records, allowed_extra_any=allowed_extra_any)
     accepted_mapserver = STOCK_MAPSERVER_SHA256
     if isinstance(mapserver_package, dict) and 'native_map_startup' in mapserver_package:
         import native_map_startup_contract as startup
@@ -769,7 +773,7 @@ def install(archive, manifest_path, runtime, *, context, imported_inputs_readonl
         require(pin(input_targets[name], context) == expected, 'Actual Atlas collision/group input differs: ' + name)
         total += expected['bytes']
     next_providers = {} if provider_records is not None else None
-    next_profile, _, next_inputs, _ = profile_snapshot(runtime, value, context, provider_records=next_providers)
+    next_profile, _, next_inputs, _ = profile_snapshot(runtime, value, context, provider_records=next_providers, allowed_extra_any=allowed_extra_any)
     require(next_inputs == inputs and next_profile == profile and next_providers == provider_records,
             'Atlas inputs changed while establishing native graph compatibility')
     regular(archive, 2 * MAX_GRAPH, allow_shared_source=True)
@@ -807,7 +811,7 @@ def install(archive, manifest_path, runtime, *, context, imported_inputs_readonl
         # Recheck the providers after archive work before granting a same-process
         # certificate. This also strengthens the final cold graph guard.
         current_providers = {}
-        _, _, current_inputs, _ = profile_snapshot(runtime, value, context, provider_records=current_providers)
+        _, _, current_inputs, _ = profile_snapshot(runtime, value, context, provider_records=current_providers, allowed_extra_any=allowed_extra_any)
         require(current_inputs == inputs and current_providers == provider_records,
                 'Atlas providers changed before shared full-byte certificate')
     atomic_bytes(marker, canonical(record))

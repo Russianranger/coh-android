@@ -377,5 +377,72 @@ class Thor14013(unittest.TestCase):
         creation.read_back_after_quit(None, SimpleNamespace(report={}), creation.QUIT_FAILURES[0])   # never an error
 
 
+class Thor14014(unittest.TestCase):
+    """14.0.15: the kill on 2026-12-18 that nothing explained, and the reviews of 14.0.14."""
+    JAVA = ROOT / 'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive'
+
+    def test_every_signal_this_side_sends_is_on_record_first(self):
+        sys.path.insert(0, str(ROOT / 'android/guest'))
+        import contextlib, io, json as json_module, signal
+        import diagnostic
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            diagnostic.note_signal('process_group_stop', 4242, signal.SIGKILL)
+        row = json_module.loads(out.getvalue())
+        self.assertEqual((row['type'], row['kind'], row['pid'], row['signal'], row['own_pid']),
+                         ('guest_signal', 'process_group_stop', 4242, 9, os.getpid()))
+        source = (ROOT / 'android/guest/diagnostic.py').read_text()
+        for send in ('os.killpg(self.process.pid, signal.SIGTERM)', 'os.killpg(self.process.pid, signal.SIGKILL)',
+                     'signal.pidfd_send_signal(pidfd, sig, None, 0)'):
+            before = source[:source.index(send)]
+            self.assertIn('note_signal(', before[-260:], send)        # the line is written before the signal goes
+        self.assertEqual(source.count('os.kill('), 1)                  # the one identity-checked sender, noted above it
+
+    def test_memory_is_sampled_every_two_seconds_for_45_s_after_an_arrival(self):
+        sys.path.insert(0, str(ROOT / 'android/guest'))
+        import character_zoning as zoning
+        from unittest.mock import patch as mock_patch
+        value = zoning.LocalCharacterZoningServer.__new__(zoning.LocalCharacterZoningServer)
+        value.zoning_report = {'memory_trace': {'samples': [], 'policy': 'x'}}
+        value.maps, value.creation_report = {}, {}
+        with mock_patch.object(zoning.scheduler, 'memory_snapshot', return_value={}):
+            for arrived, expected in ((990.0, zoning.MEMORY_TRACE_BUSY_INTERVAL_SECONDS),
+                                      (1000.0 - zoning.MEMORY_TRACE_ARRIVAL_SECONDS - 1, zoning.MEMORY_TRACE_INTERVAL_SECONDS),
+                                      (None, zoning.MEMORY_TRACE_INTERVAL_SECONDS)):
+                value.active_since_monotonic, value.memory_trace_next = arrived, 0
+                try:
+                    value.tick_memory_trace(1000.0)
+                except Exception:
+                    pass                                              # the sample's own bookkeeping is not under test
+                self.assertEqual(value.memory_trace_next, 1000.0 + expected, arrived)
+        self.assertEqual((zoning.MEMORY_TRACE_ARRIVAL_SECONDS, zoning.MEMORY_TRACE_BUSY_INTERVAL_SECONDS), (45, 2))
+
+    def test_the_menu_and_the_window_leave_words_in_the_record_at_once(self):
+        activity = (self.JAVA / 'ClientActivity.java').read_text()
+        for line in ('if(menuTab!=index)ui("tab "+index+(menuOpen?" menu_open":" menu_closed"));',
+                     'if(changed)ui(open?"gear_open":"gear_close");', 'ui("window_focus="+focus);',
+                     'super.onStart();ui("activity_start");', 'protected void onStop(){ui("activity_stop");',
+                     'ui("command "+command);'):
+            self.assertIn(line, activity)
+        self.assertIn('public void recordUi(String event){lifecycle("ui_"+event);}', (self.JAVA / 'ClientService.java').read_text())
+        runtime = (self.JAVA / 'ClientRuntime.java').read_text()
+        self.assertIn('|| event.startsWith("trim_memory ") || event.startsWith("ui_"))checkpoint();', runtime)
+        self.assertIn('if (event.startsWith("ui_") && uiEvents >= 96) {', runtime)
+        for field in ('.put("android_app_pid",android.os.Process.myPid())',
+                      '.put("low_memory_kill_report_supported",lowMemoryKillReportSupported())', '.put("last_trim_level",'):
+            self.assertIn(field, runtime)
+        crash = (self.JAVA / 'ClientCrash.java').read_text()
+        self.assertIn('result.put("low_memory_kill_report_supported", ClientRuntime.lowMemoryKillReportSupported())', crash)
+
+    def test_the_smaller_points_of_the_review(self):
+        panel = (self.JAVA / 'CpCompanion.java').read_text()
+        self.assertIn('if(mapKey!=null&&!key.equals(mapKey)){mapKey=null;mapBitmap=null;if(panel!=null)panel.update(true);}', panel)
+        activity = (self.JAVA / 'ClientActivity.java').read_text()
+        self.assertIn('basesServerNote.setVisibility(supergroupBases!=null&&supergroupBases.isChecked()', activity)
+        self.assertIn('&&trustedBins!=null&&!trustedBins.isChecked()?View.VISIBLE:View.GONE);', activity)
+        zoning = (ROOT / 'android/guest/character_zoning.py').read_text()
+        self.assertEqual(zoning.count("process.terminate()"), 2)       # _evict_map and _stop_and_follow; no bare stop elsewhere
+
+
 if __name__ == '__main__':
     unittest.main()

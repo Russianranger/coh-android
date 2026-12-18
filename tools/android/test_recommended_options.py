@@ -163,6 +163,7 @@ class OptionCategories(unittest.TestCase):
         for index, (name, boxes) in enumerate(self.CATEGORIES):
             section = self.page[marks[index]:marks[index + 1]]
             found = re.findall(r'controls\.addView\((\w+)\);', section)
+            found = [box for box in found if not box.endswith('Note')]     # 14.0.15: a warning line under a box is no box
             self.assertEqual(found, boxes, name)
             placed += found
         self.assertEqual(sorted(placed), sorted(GETTERS))

@@ -882,10 +882,11 @@ class ZoneTreeGraphTests(unittest.TestCase):
             self.run_install(cancelled)
 
     def test_atlas_is_not_a_shared_tree_zone_and_kings_row_brings_its_own_graph(self):
-        result, _ = self.run_install(lambda *args, **kwargs: self.fail('no install'), map_id=1)
-        self.assertIsNone(result)
-        # 14.0.12: King's Row's graph is its own pack's, checked in the shared tree by its own installer.
+        # 14.0.12 / 14.0.15: King's Row's and Atlas Park's graphs are their own packs', checked in the shared
+        # tree by their own installers (run for real in test_kings_row_graph_install / test_atlas_beacon_package).
         source = (host.ROOT / 'android/guest/local_character_server.py').read_text()
+        self.assertIn("        if map_id == 1 and key not in graphs:\n"
+                      "            graphs[key] = self.install_atlas_graph_on_zone_tree(target, context)\n", source)
         self.assertIn("        if map_id == 5 and key not in graphs:\n"
                       "            graphs[key] = self.install_kings_graph_on_zone_tree(target, context)\n", source)
         self.assertIn("allowed_extra_any=(*zone_index.COLLISION_FILES, *mission_index.COLLISION_FILES))", source)

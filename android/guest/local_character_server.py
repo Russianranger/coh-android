@@ -3449,6 +3449,8 @@ class LocalCharacterServer(login.LocalLoginServer):
         key = str(map_id)
         if map_id == 5 and key not in graphs:
             graphs[key] = self.install_kings_graph_on_zone_tree(target, context)
+        if map_id == 1 and key not in graphs:
+            graphs[key] = self.install_atlas_graph_on_zone_tree(target, context)
         if key in graphs or map_id not in zone_beacon_package.WORLDS:
             return graphs.get(key)
         started = time.monotonic()
@@ -3508,6 +3510,43 @@ class LocalCharacterServer(login.LocalLoginServer):
                       'error_type': type(failure).__name__, 'error': str(failure)[:300]}
         result['elapsed_seconds'] = round(time.monotonic() - started, 6)
         self.ctx.report['kings_row_shared_tree_graph'] = result
+        return result
+
+    def install_atlas_graph_on_zone_tree(self, target, context=None):
+        """Atlas Park's own verified graph, written into the shared zone tree (14.0.15).
+
+        Thor 14.0.14 (2026-12-18): Skyway City to Atlas Park took 249.3 s on the client's clock:
+        118 s making Atlas's own server tree (68 s mirror, 43 s graph proof), then 120 s of a cold
+        server (57 s parsing powers); the spare, on the shared tree, was thrown away. The same
+        arrangement as King's Row before 14.0.12, and the same answer: Atlas's own graph pack,
+        every declared input and required geometry file present in the shared tree and hashed
+        against the manifest by Atlas's own installer; only the other zones' and the missions'
+        pinned collision leaves are tolerated beside them. The installer also checks that the
+        tree's MapServer is the one the graph was qualified for. Not verified means: Atlas
+        starts from its own tree, as before. The MapServer's own "Beacon file not loaded" is
+        watched for by character_zoning.note_shared_beacons.
+        """
+        import atlas_beacon_package
+        import mission_index
+        import zone_index
+        started = time.monotonic()
+        try:
+            require(getattr(self, 'zone_asset_document', None) is not None, 'Zone assets are not qualified')
+            assets = self.owner.args.assets
+            result = atlas_beacon_package.install(assets / atlas_beacon_package.ARCHIVE,
+                assets / atlas_beacon_package.MANIFEST, target, context=self.ctx if context is None else context,
+                imported_inputs_readonly=True, mapserver_package=self.map_package,
+                allowed_extra_any=(*zone_index.COLLISION_FILES, *mission_index.COLLISION_FILES))
+            result = dict(result, tree='zones', map_id=1,
+                          verified=result.get('status') in ('installed_verified_graph', 'reused_verified_graph')
+                          and result.get('map') == atlas_beacon_package.MAP)
+        except base.Cancelled:
+            raise
+        except Exception as failure:                 # any failure is "not verified", never the session's end
+            result = {'format': 1, 'verified': False, 'map_id': 1, 'tree': 'zones', 'status': 'not_installed',
+                      'error_type': type(failure).__name__, 'error': str(failure)[:300]}
+        result['elapsed_seconds'] = round(time.monotonic() - started, 6)
+        self.ctx.report['atlas_shared_tree_graph'] = result
         return result
 
     def zone_graph_with_receipt(self, package, source, target, map_id, context=None, rows=None):

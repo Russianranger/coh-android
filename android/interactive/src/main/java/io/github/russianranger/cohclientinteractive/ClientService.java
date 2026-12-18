@@ -254,6 +254,10 @@ public final class ClientService extends Service {
         publish();notifyStatus();return true;
     }
     private void lifecycle(String event){ClientRuntime r=runtime;if(r!=null&&busy)r.recordLifecycle(event);}
+    /** 14.0.15: what the player did in the app's own menu, and what the window did, kept at once. Thor 14.0.14
+     *  (2026-12-18): the app was ended ten seconds after a hero entered Atlas Park, just after the gear was
+     *  opened and the tab changed, and the last 6.7 s before it were on no record. Words only; no screenshot. */
+    public void recordUi(String event){lifecycle("ui_"+event);}
     /** 0.13.90: Android's memory warnings go into the launch record with the device's free memory, so a
      *  launch that Android ends shows whether Android had asked for memory first. The same level is
      *  recorded at most every ten seconds. */
@@ -264,6 +268,7 @@ public final class ClientService extends Service {
             long now=android.os.SystemClock.uptimeMillis();
             if(level==lastTrimLevel&&now-lastTrimUptime<10000)return;
             lastTrimLevel=level;lastTrimUptime=now;
+            ClientRuntime seen=runtime;if(seen!=null)seen.noteTrim(level,now);
             lifecycle(trimMemoryEvent(level,ClientRuntime.systemMemorySample(this)));
             ClientRuntime active=runtime;if(active!=null)active.noteMemoryPressure(level);   // 14.0.11: the guest answers it
         }catch(RuntimeException ignored){ /* Evidence only. */ }

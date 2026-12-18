@@ -44,7 +44,7 @@ public final class ClientActivity extends Activity {
     private Button setup,importAssets,run,createFresh,resumeCreation,switchHero,stop,export,storage,finish,typeText,returnGround,saveLogout,captureContact,openTaskContact,captureAcceptedTask,completeTask,captureCompletedTask;
     private Button enterKey,showFps,fps10,fps30,fps60;
     private TextView recommendedStatus,optionsNotice;
-    private CheckBox quickLogin,supergroupBases;private TextView loginStatus;private EditText loginNameField,loginPasswordField;
+    private CheckBox quickLogin,supergroupBases;private TextView basesServerNote;private TextView loginStatus;private EditText loginNameField,loginPasswordField;
     private CheckBox performanceGraphics,prootFastMode,prestartNextZone,trustedBins,gameplay60,idleResidentMaps,sharedServerData,clientSkipServerFolders,clientFolderIndex,clientAudio,sharedHeap,stockTravel,earlyZone,spareZone,glDirect,prootIoctlFilter,prootSocketFilter,prootCasefold,serverQuickStart,wineserverPathCache,physxCache,serverX87,deferZoneLoads,clientGroupBins,keepPreviousZone,missionMaps,unlockAll,primalist;
     private Spinner gpuProfile,clientArchitecture,clientScreen;
     private String screenShown; // 14.0.2: the saved game screen size the spinner shows; a session may change it (adoptGameScreen)
@@ -410,6 +410,10 @@ public final class ClientActivity extends Activity {
         supergroupBases.setChecked(ClientRuntime.supergroupBasesEnabled(this));
         supergroupBases.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setSupergroupBasesEnabled(this,checked);recommendedChanged();});
         controls.addView(supergroupBases);
+        // 14.0.15 (review of 14.0.14): the base is saved at every edit only by the fast server (the 0.13.36
+        // server keeps the game's ten-minute rule, and an added room can be lost when its server stops).
+        basesServerNote=text("Supergroup bases with Fast server unticked: a room or item added to the base may not be saved. Tick Fast server.",12,false);
+        basesServerNote.setTextColor(Color.rgb(255,200,90));controls.addView(basesServerNote);
         category(controls,"Experimental","Tried and showed no clear benefit on the Thor. Kept for comparison; leave unticked.");
         prestartNextZone=new CheckBox(this);prestartNextZone.setText("Start King's Row in the background (zoning)");
         prestartNextZone.setTextColor(Color.rgb(221,234,245));prestartNextZone.setTextSize(13);
@@ -576,8 +580,11 @@ public final class ClientActivity extends Activity {
         Toast.makeText(this,"The game's login is COHLOCAL / offline again.",Toast.LENGTH_LONG).show();
     }
     private void category(LinearLayout parent,String name,String note){parent.addView(text(name,15,true));parent.addView(text(note,12,false));}
+    /** 14.0.15: one short line in the session's record for a thing done in the menu or to the window. */
+    private void ui(String event){try{if(service!=null)service.recordUi(event);}catch(RuntimeException ignored){ /* Evidence only. */ }}
     private void selectTab(int index){
         if(menuPages==null)return;if(index<0||index>=menuPages.length)index=0;
+        if(menuTab!=index)ui("tab "+index+(menuOpen?" menu_open":" menu_closed"));
         for(int i=0;i<menuPages.length;i++){menuPages[i].setVisibility(i==index?View.VISIBLE:View.GONE);menuTabs[i].setAlpha(i==index?1f:0.8f);menuTabs[i].setBackground(cohPill(i==index,dp(22),dp(2)));}
         if(menuTab!=index&&menuScroll!=null)menuScroll.scrollTo(0,0);menuTab=index;
         controlsPreferences.edit().putInt(CONTROLS_PREFIX+"tab",index).apply();
@@ -590,6 +597,8 @@ public final class ClientActivity extends Activity {
     private CheckBox[] optionalOptions(){return new CheckBox[]{keepPreviousZone};}
     private boolean optionalOption(CheckBox box){for(CheckBox optional:optionalOptions())if(optional==box)return true;return false;}
     private void recommendedChanged(){
+        if(basesServerNote!=null)basesServerNote.setVisibility(supergroupBases!=null&&supergroupBases.isChecked()
+                &&trustedBins!=null&&!trustedBins.isChecked()?View.VISIBLE:View.GONE);
         if(recommendedStatus==null)return;
         StringBuilder names=new StringBuilder(),chosen=new StringBuilder();int count=0;
         for(CheckBox box:recommendedTicked())if(box!=null&&!box.isChecked()){names.append(count++==0?"":"; ").append("unticked: ").append(optionName(box));}
@@ -698,6 +707,7 @@ public final class ClientActivity extends Activity {
     private void sendGameCommand(ClientCommands.Command command,String name){
         if(command==null||!canSendPerformanceCommand()||!service.canSendGameCommand(command))return;
         releaseControls(true);
+        ui("command "+command);
         if(!service.requestGameCommand(command,name))
             Toast.makeText(this,"The command was not sent. Wait until your hero is in the game, then retry.",Toast.LENGTH_SHORT).show();
         refreshMovementControls();refreshDeadlineControls();
@@ -825,8 +835,8 @@ public final class ClientActivity extends Activity {
         if(service==null||!service.requestSaveLogout()){movementSuppressed=before;refreshMovementControls();}
     }
     private int dp(int value){return Math.round(value*getResources().getDisplayMetrics().density);}
-    @Override protected void onStart(){super.onStart();if(companion!=null)companion.start();inputHandler.post(inputTick);bound=bindService(new Intent(this,ClientService.class),connection,BIND_AUTO_CREATE);}
-    @Override protected void onStop(){if(companion!=null)companion.stop();inputHandler.removeCallbacks(inputTick);cancelControlsGesture();releaseControls(true);stopControllerCapture();display.setInputEnabled(false);inputActive=false;display.setCaptureListener(null);captureEnabled=false;if(service!=null){service.setUiVisible(false);service.removeListener(listener);}service=null;if(bound){unbindService(connection);bound=false;}super.onStop();}
+    @Override protected void onStart(){super.onStart();ui("activity_start");if(companion!=null)companion.start();inputHandler.post(inputTick);bound=bindService(new Intent(this,ClientService.class),connection,BIND_AUTO_CREATE);}
+    @Override protected void onStop(){ui("activity_stop");if(companion!=null)companion.stop();inputHandler.removeCallbacks(inputTick);cancelControlsGesture();releaseControls(true);stopControllerCapture();display.setInputEnabled(false);inputActive=false;display.setCaptureListener(null);captureEnabled=false;if(service!=null){service.setUiVisible(false);service.removeListener(listener);}service=null;if(bound){unbindService(connection);bound=false;}super.onStop();}
     private boolean profileIdle(ClientService.State next){
         return next!=null&&service!=null&&!next.busy&&!next.storageBusy&&!next.reportExporting
                 &&!next.blocked&&!exporting&&!ClientRuntime.operationInProgress();
@@ -1043,7 +1053,7 @@ public final class ClientActivity extends Activity {
         try{if(display!=null)display.releaseInput();}finally{orderedInputRelease=previous;}
         releaseRemoteInputs(shownSession,discardPending);
     }
-    @Override public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);if(!focus){cancelControlsGesture();releaseControls();}else if(!textDialogVisible)immersive();refreshMovementControls();refreshPerformanceControls();}
+    @Override public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);ui("window_focus="+focus);if(!focus){cancelControlsGesture();releaseControls();}else if(!textDialogVisible)immersive();refreshMovementControls();refreshPerformanceControls();}
     @Override public boolean dispatchKeyEvent(KeyEvent event){
         // The first controller follows the saved profile (default: the earlier fixed mapping).
         if(controllerKey(event))return true;
@@ -1167,6 +1177,7 @@ public final class ClientActivity extends Activity {
     private void setMenuOpen(boolean open){
         if(!open&&!gameSessionRunning())open=true;
         boolean changed=open!=menuOpen;menuOpen=open;
+        if(changed)ui(open?"gear_open":"gear_close");
         if(menuLayer!=null)menuLayer.setVisibility(open?View.VISIBLE:View.GONE);
         if(gear!=null){gear.setContentDescription((open?"Close options":"Open options")+". Drag to move.");gear.setAlpha(open?1f:.78f);}
         if(resumeGame!=null)resumeGame.setEnabled(gameSessionRunning());

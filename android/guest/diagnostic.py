@@ -247,6 +247,21 @@ def validate_odbc_driver(output):
             "registry_view": 32, "driver_dll_loaded": True}
 
 
+def note_signal(kind, pid, sig):
+    """One line in the session's log for every signal this side sends (14.0.15).
+
+    Thor 14.0.14 (2026-12-18): Android recorded the app as SIGNALED, status 9, ten seconds after
+    a hero entered Atlas Park, with 7.4 GB available and nothing in the log about who sent it.
+    This side sends signals only to processes it started, by process group or by a checked
+    identity; with every one of them on record, a kill that is not here was not ours. Never an error.
+    """
+    try:
+        print(json.dumps({"type": "guest_signal", "time_utc": utc(), "kind": kind, "pid": pid,
+                          "signal": int(sig), "own_pid": os.getpid(), "own_group": os.getpgrp()}), flush=True)
+    except (OSError, ValueError, TypeError):
+        pass
+
+
 class OwnedProcess:
     """One new session/process group; never signal a process found by name."""
     def __init__(self, label, argv, env, input_text=None):
@@ -293,6 +308,7 @@ class OwnedProcess:
     def stop(self):
         # The original session leader may exit while descendants still hold pipes.
         self.forced_stop = self.forced_stop or self.process.poll() is None or self.reader.is_alive()
+        note_signal("process_group_stop", self.process.pid, signal.SIGTERM)
         try:
             os.killpg(self.process.pid, signal.SIGTERM)
         except ProcessLookupError:
@@ -304,6 +320,7 @@ class OwnedProcess:
         self.reader.join(timeout=0.2)
         # Descendants can ignore TERM and close inherited stdout after the leader
         # exits. The original owned group still needs the final bounded signal.
+        note_signal("process_group_stop", self.process.pid, signal.SIGKILL)
         try:
             os.killpg(self.process.pid, signal.SIGKILL)
         except ProcessLookupError:
@@ -582,6 +599,7 @@ class WineProcessOwner:
                         return
                 raise DiagnosticError("Owned Wine process identity changed before signal")
             require(current == identity, "Owned Wine process identity changed before signal")
+            note_signal("owned_wine_process", identity["pid"], sig)
             if pidfd is not None:
                 signal.pidfd_send_signal(pidfd, sig, None, 0)
                 self.receipt["pidfd_signals"] += 1

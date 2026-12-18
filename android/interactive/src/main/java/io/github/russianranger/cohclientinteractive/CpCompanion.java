@@ -221,6 +221,10 @@ final class CpCompanion implements DisplayManager.DisplayListener {
         final String key=state.mapPicture;
         if(key==null){mapKey=null;mapBitmap=null;return;}
         if(key.equals(mapKey)||loading.contains("map:"+key))return;
+        // 14.0.15 (review of 14.0.14): another zone's picture is asked for; the one shown belongs to the
+        // zone just left. It is taken down now, not when (or if) the new one has been read, so the
+        // hero's marker is never drawn on the wrong map.
+        if(mapKey!=null&&!key.equals(mapKey)){mapKey=null;mapBitmap=null;if(panel!=null)panel.update(true);}
         loading.add("map:"+key);
         try{
             reader.execute(()->{
