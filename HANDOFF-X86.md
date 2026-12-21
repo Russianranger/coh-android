@@ -623,6 +623,75 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 14.0.17 (132): the zone left for a base gives way under critical memory pressure; kept zone data not rebuilt at 2 GiB; sampling at the moments that matter
+
+**Thor, 14.0.16.** (The container was replaced on 2026-12-20: scratch exports before that date are gone; the
+owner's uploads remain under `/mnt/user-data/uploads`. See "Environment" below.)
+- 2026-12-19 02:31-02:37 UTC (uploads `...023826/36/42/47`): Play started (`oversized-guest-output.json`:
+  2,289,931 bytes set aside). Ralakar connected in Mercy Island (71) 02:36:16; trim level 15 at 02:36:36 (5,718
+  MiB by Android; 145,049 pages of direct reclaim scan and 505 allocation stalls in that 5 s window); Enter base
+  02:37:06; arrived 915 02:37:43.87; **Android killed the app 02:37:48.94, `LOW_MEMORY`, importance 100.** Client
+  RSS peak 3,280 MiB at 02:36:52 (2.2-2.3 GB on 14.0.15), Mercy 1,842, base 203->1,145 in 30 s; no spare;
+  `memory_pressure_response` critical x2 with `spare_released: null`. Review by Astra
+  (`0bca12c9-...md`): my "delay after login" would not have applied (50 s connected); `tick_zone_cleanup` never
+  retires a zone during a base/mission visit; the 60 s hold expired 6.9 s before the arrival.
+- 2026-12-20 20:31-20:46 (upload `1dbe701e-...204632.zip`; owner: CPU 67-72 C, worst in Mercy Island; RAM 9.7 GB
+  by Wayfinder): Ralakar 71 -> base (7.1 s, warm spare) -> 71 -> switch to Prima in Atlas (41.5 s) -> Quit. Not
+  killed. **`atlas_tree.route = zones`, graph `installed_verified_graph` (5,637 inputs, 494 MB, 34.8 s, ahead),
+  beacons loaded: first real-data run of Atlas on the shared tree.** `hero_switch_verified` accepted by the app
+  (no `zoning_event_rejected`), `connected_identity_history` 1->2, `session_outcome`
+  `game_quit_saved_rows_verified`, report 741 KB (no `report_bound`). One level-15 trim at base entry (5,102 MiB;
+  88,483 direct-scan pages, 331 stalls in one window). No Save/Finish on the Thor yet since 14.0.16.
+- **CPU** (client's own `ARMPORT_WORKER_V1`, user+kernel per 5 s): median 169% of one core; Mercy Island 180-213%;
+  Atlas 165-172%. 14.0.15 session of 12-18: median 156%, zones 140-177%, same client binary. Idle beside it:
+  dbserver ~20%, wineserver 21-27%, occupied mapserver 6-9%. Battery 25.0->29.0 C, `thermal_status` 0; the app
+  recorded no CPU temperature. `server_metrics` samples the client rarely (budget).
+- **Kept zone data** (`zone_tree_preparation.server_data_cache`, read from 30 uploads 11-24..12-20):
+  `private_bytes` 0.8 GB after a rebuild, up to 1.9 GB; `reuse_refused: Private Atlas cache byte bound exceeded`
+  and `cold_server_data_mirror` 61-68 s on 12-07, 12-15, 12-19, 12-20 (reused, 7-12 s, otherwise). The closes of
+  12-15 and 12-19 were rebuild sessions. Play->world 286 / 290 s in the two 14.0.16 sessions.
+
+**Changes** (guest only; Java and both game binaries are 14.0.16's).
+- `character_zoning.tick_pressure_handoff` (+ `arm_pressure_handoff`, `_pressure_handoff_row`,
+  `PRESSURE_HANDOFF_*`): armed by `memory_pressure_state` whenever it answers "critical"; 180 s; bound to
+  `CHARACTER_ID`. In a base (`base_map`), settled (ready, connected, no `pending`, no `stock_starts`, no logout
+  file), exactly one other ready static zone, `keep_previous_zone` off, and one `-getstatus` answer with
+  connected, not `InMapXfer`, `map_id` == base, `static_map_id` == that zone: `_evict_map(source,
+  'memory_pressure_handoff')`. Up to 4 questions per arrival, 5 s apart. Called from `tick_spare` (after
+  `memory_pressure_state`) and at the end of `_stock_arrival`. Rows in `stock_travel.pressure_handoff`, event
+  `pressure_handoff`. `COH_PRESSURE_HANDOFF=0` turns it off. Missions excluded.
+- `character_server_data_cache`: `PRIVATE_BYTES_LIMIT` 2 -> 12 GiB, `PRIVATE_ENTRY_LIMIT` 16384 -> 65536;
+  a refusal records `private_bytes_at_refusal`. `local_character_server`: event `zone_tree_prepared`.
+- `memory_mark(reason)` (warning, `zone_request_N`, `zone_ready_N`, `arrival_N`, `zone_stop_N`): a sample now and a
+  20 s window at ~1 s through `ready_line_peek`'s half-second hook (2 s when a sample took > 200 ms); window
+  lines are short (`MEMORY_WINDOW_LINE_KEYS`). `scheduler.process_detail` -> `largest_detail` [pid, anon, file,
+  shmem, swap MiB, CPU ticks, threads]; `scheduler.cpu_temperatures` -> `temperatures` on full samples (None when
+  hidden); `sample_ms`. `tick_client_markers`: new lines of `armport_stdio.txt` starting with
+  `CLIENT_MARKER_PREFIXES` as event `client_markers`.
+- Tests: `tools/android/interactive/test_pressure_handoff.py` (in `armport-build.yml`), `test_several_heroes.py`.
+
+**CI at `98d2fac67`, all first try:** build 50747815825, switches 50761429971, mission/controller 50769073324,
+runtime 50775122360, APK 50781221979 (94,171,736 bytes, sha256 `3068a2af…e555`; 54 guest files equal, signer
+unchanged, the new tests pass on the packaged scripts). CI job logs do not carry guest events, and artifacts
+cannot be downloaded from this environment, so the new lines were not seen in CI. **Never run on a device or real
+data:** the handoff, the return from a base after it, the 12 GiB bound, any sensor reading.
+
+**Not done.** Heat (client frame pacing / worker spin, patch 0116; idle dbserver + wineserver); the client's
+extra 1 GB after a fresh login (now measurable: `largest_detail`); missions in the handoff; Talos scene-stall
+markers; a device trace; separate save/cleanup/export outcome rows; base prices.
+
+**Environment (rebuilt 2026-12-21).** Repo clone `/home/claude/coh-android` (remote `origin`); server baseline =
+`git worktree` of `c86a57962` at `/home/claude/scratch/server-baseline`; `scratch/tools/javacheck.sh` (javac
+against `android-33/android.jar` from github.com/Sable/android-platforms; 241 classes);
+`scratch/tools/allsuites.sh` (armport/tests, tools/android, tools/android/interactive compared with
+`interactive-baseline.txt`: 101 failures and 71 errors there are old packaging/contract tests);
+`scratch/chain17.sh` + `waitrun.sh` (inputs recovered from 14.0.16's job logs: EXT 41883310382, NAV 46808367434;
+sw = stock_travel, early_zone, single_player_probe=switch, proot_ioctl_filter; mps = + spare_zone,
+mission_probe=NAV, single_player_probe=controller; rt = common only; APK = server_metrics, server_option,
+external_maps, navigation_maps, proot_ioctl, publish_release); `scratch/tools/verify_release.py`. Lost and not
+rebuilt: the client patch tree `pw99` (re-create with `patchwork.py` before any client patch), `shadowcheck.py`,
+`regen_host_checks.py`.
+
 ## 14.0.16 (131): Play starts again after an oversized report, save after a hero switch, Atlas Park's route decided after the layout
 
 **Thor, 14.0.15 (owner, 2026-12-18; exports in `/home/claude/scratch/exp1415/a..g`: a setup, b session 1
