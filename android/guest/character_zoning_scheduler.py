@@ -403,6 +403,7 @@ def memory_detail(proc_root=Path('/proc')):
     # the memory, and how hard the kernel is reclaiming. Both read-only; absent when hidden.
     result['reclaim'] = reclaim_counters(proc_root)
     result['largest'] = largest_processes(proc_root)
+    result['largest_detail'] = process_detail(result['largest'], proc_root)   # 14.0.17
     return result
 
 
@@ -461,6 +462,84 @@ def largest_processes(proc_root=Path('/proc'), limit=6):
             continue
     rows.sort(key=lambda row: -row[2])
     return rows[:limit]
+
+
+def resident_mib(pid, proc_root=Path('/proc')):
+    """One process's resident memory in MiB (statm), or None."""
+    try:
+        with open(Path(proc_root) / str(int(pid)) / 'statm') as handle:
+            return int(handle.read(128).split()[1]) * PAGE_KIB // 1024
+    except (OSError, ValueError, IndexError, TypeError):
+        return None
+
+
+PROCESS_DETAIL_FIELDS = ('RssAnon', 'RssFile', 'RssShmem', 'VmSwap')
+
+
+def process_detail(rows, proc_root=Path('/proc'), limit=4):
+    """14.0.17: for the largest processes, what their memory is made of and how much CPU they have used.
+
+    Thor 14.0.16: the client peaked at 3.3 GB half a minute after a login (2.2-2.3 GB before) and
+    one resident figure could not say whether that was the game's own memory or files it had
+    mapped; and the client's CPU (1.7 to 2 cores) was sampled twice in fifteen minutes. Per process:
+    [pid, anonymous MiB, file-backed MiB, shared MiB, swapped MiB, CPU ticks so far, threads].
+    Two short reads each (status, stat); a value the kernel hides is None. Read-only.
+    """
+    result = []
+    for row in (rows or [])[:limit]:
+        try:
+            pid = int(row[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        values = dict.fromkeys(PROCESS_DETAIL_FIELDS)
+        threads = None
+        try:
+            with open(Path(proc_root) / str(pid) / 'status') as handle:
+                for line in handle.read(4096).splitlines():
+                    name, _, value = line.partition(':')
+                    if name in values:
+                        values[name] = int(value.split()[0]) // 1024
+                    elif name == 'Threads':
+                        threads = int(value.split()[0])
+        except (OSError, ValueError, IndexError):
+            pass
+        ticks = None
+        try:
+            with open(Path(proc_root) / str(pid) / 'stat') as handle:
+                fields = handle.read(1024).rsplit(')', 1)[1].split()
+            ticks = int(fields[11]) + int(fields[12])          # utime + stime, in clock ticks
+        except (OSError, ValueError, IndexError):
+            pass
+        result.append([pid, *(values[name] for name in PROCESS_DETAIL_FIELDS), ticks, threads])
+    return result
+
+
+def cpu_temperatures(root=Path('/sys/class/thermal'), limit=6):
+    """14.0.17: the device's own temperature sensors in tenths of a degree, when an app may read them.
+
+    The owner reads 67 to 72 C on the Thor's own overlay in Mercy Island; the app only knew the
+    battery's temperature (25 to 29 C in that session). Android usually hides these files from an
+    app: then this is None, and that is recorded too. [[type, deci-degrees], ...], hottest first.
+    """
+    rows = []
+    try:
+        names = sorted(name for name in os.listdir(root) if name.startswith('thermal_zone'))[:64]
+    except OSError:
+        return None
+    for name in names:
+        try:
+            with open(Path(root) / name / 'temp') as handle:
+                value = int(handle.read(32).strip())
+            with open(Path(root) / name / 'type') as handle:
+                kind = handle.read(48).strip()
+        except (OSError, ValueError):
+            continue
+        if value > 1000:
+            value //= 100                                    # millidegrees -> tenths of a degree
+        if 0 < value < 1500:
+            rows.append([kind[:32], value])
+    rows.sort(key=lambda row: -row[1])
+    return rows[:limit] or None
 
 
 def cpu_max_khz(root=Path('/sys/devices/system/cpu')):

@@ -3402,6 +3402,19 @@ class LocalCharacterServer(login.LocalLoginServer):
             'phase_seconds': dict(phases), 'elapsed_seconds': round(time.monotonic() - started, 6)}
         self.creation_report['zone_tree_preparation'] = report
         self.ctx.report['zone_tree_preparation'] = report
+        # 14.0.17 (Thor 14.0.16, review): into the live log, with what it took and why it was made.
+        # The export of a session Android closed showed 34,629 files being prepared and no reason;
+        # the reason is the design: this tree belongs to one session (its name carries the session)
+        # and is made again by every session that needs it. Nothing was refused or found stale.
+        try:
+            cache = report.get('server_data_cache') if isinstance(report.get('server_data_cache'), dict) else {}
+            self.ctx.event('zone_tree_prepared', format=1, session_id=self.owner.args.session_id, is_success_proof=False,
+                           why='made_once_per_session_by_design', elapsed_seconds=report['elapsed_seconds'],
+                           phase_seconds={key: round(value, 3) for key, value in list(phases.items())[:24]},
+                           collision_files=len(leaves), server_data_cache_reused=cache.get('reused'),
+                           server_data_cache_reason=str(cache.get('reason'))[:120] if cache.get('reason') is not None else None)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            pass
         self.zone_tree_prepared = {'runtime': target, 'preparation': report}
         return self.zone_tree_prepared
 

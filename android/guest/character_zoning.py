@@ -70,6 +70,18 @@ MEMORY_TRACE_INTERVAL_SECONDS = 10
 # into such a stretch, where no figure was taken at all.
 MEMORY_TRACE_BUSY_INTERVAL_SECONDS = 2
 MEMORY_TRACE_ARRIVAL_SECONDS = 45   # 14.0.15: the busy cadence after every arrival
+# 14.0.17 (Thor 14.0.16): a sample at once on a warning, a zone request, a zone ready, an arrival and
+# a stop, then about one a second for a short window. The two-second cadence above is only a minimum
+# between samples; the sampler was called every ten seconds, and the last full figures were 6.4 s old
+# when Android closed the app 5 s after an arrival.
+MEMORY_WINDOW_SECONDS = 20
+MEMORY_WINDOW_INTERVAL_SECONDS = 1.0
+MEMORY_WINDOW_SLOW_MS = 200          # a sample slower than this doubles the window's interval
+MEMORY_WINDOW_LINE_KEYS = ('utc_ms', 'MemAvailable', 'MemFree', 'SwapFree', 'Cached', 'zone_servers', 'zone_processes',
+                           'memory_pressure', 'largest', 'largest_detail', 'reclaim')
+CLIENT_MARKER_PREFIXES = ('ArmPort zone:', 'ARMPORT_MAP_LOAD', 'ARMPORT_GROUP_LOAD', 'ArmPort dialog:', 'xfer.')
+CLIENT_MARKER_READ_BYTES = 32768
+CLIENT_MARKER_LINES = 12
 # The game's own travel: a third zone asks the DbServer where the hero is (one
 # -getstatus process); keep the rest of the 160-query budget for the save proof.
 STOCK_PROBE_QUERY_LIMIT = 140
@@ -122,6 +134,13 @@ PRESSURE_QUIET_SECONDS = 60        # no preloading for this long after a warning
 # app on 2026-12-14 and 2026-12-15 with 4.9-5.7 GB "available" here, so the bound is well above that;
 # the warning that was ignored-worthy on 2026-12-17 came with 7,983 MiB.
 PRESSURE_CRITICAL_ROOMY_MIB = 7168
+# 14.0.17 (Thor 14.0.16, 2026-12-19): a critical warning stays attached to the hero for this long and is
+# answered at the next safe moment inside a supergroup base (tick_pressure_handoff).
+PRESSURE_HANDOFF_SECONDS = 180
+PRESSURE_HANDOFF_ENV = 'COH_PRESSURE_HANDOFF'        # "0" turns the handoff off
+PRESSURE_HANDOFF_PROBE_SECONDS = 5                   # between two questions to the DbServer for one arrival
+PRESSURE_HANDOFF_PROBES = 4                          # questions per arrival, at most
+PRESSURE_HANDOFF_POLICY = 'previous_zone_retired_once_the_hero_is_verified_inside_a_base_under_critical_pressure_v1'
 PRESSURE_LOW_ROOMY_MIB = 7168
 # Navigation graphs ahead of a trip, while a warm spare waits and no zone is starting.
 # 0.13.79: Thor 0.13.78 (20261121-053448), first trip to Port Oakes: the hand-over waited 2.27 s
@@ -1147,7 +1166,18 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         # seconds the last figures were 2.2 s old and the client's growth (1.1 to 2.0 GB) was three points.
         arrived = getattr(self, 'active_since_monotonic', None)
         recent = type(arrived) in (int, float) and 0 <= now - arrived < MEMORY_TRACE_ARRIVAL_SECONDS
-        self.memory_trace_next = now + (MEMORY_TRACE_BUSY_INTERVAL_SECONDS if busy or recent else MEMORY_TRACE_INTERVAL_SECONDS)
+        # 14.0.17: inside a window opened by memory_mark, one short line about every second.
+        window = now < getattr(self, 'memory_window_until', 0.0)
+        full_due = now >= getattr(self, 'memory_full_next', 0.0)
+        if window and not full_due and busy is None:
+            busy = 'window'
+        if window:
+            self.memory_trace_next = now + getattr(self, 'memory_window_interval', MEMORY_WINDOW_INTERVAL_SECONDS)
+        else:
+            self.memory_trace_next = now + (MEMORY_TRACE_BUSY_INTERVAL_SECONDS if busy or recent else MEMORY_TRACE_INTERVAL_SECONDS)
+        if not busy:
+            self.memory_full_next = now + MEMORY_TRACE_INTERVAL_SECONDS
+        began = time.monotonic()
         sample = scheduler.memory_snapshot()
         sample.update(utc_ms=int(time.time() * 1000), zone_servers=sorted(self.maps),
                       client_connected=bool(self.creation_report.get('connected_on_atlas')))
@@ -1179,9 +1209,79 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
             line = dict(sample, **scheduler.memory_detail())
             if busy:
                 line['busy'] = str(busy)[:48]
+            if window and busy:
+                # A window's lines are short: the operation log is a rolling megabyte.
+                line = {key: line[key] for key in (*MEMORY_WINDOW_LINE_KEYS, 'busy') if key in line}
+            else:
+                line['temperatures'] = scheduler.cpu_temperatures()      # None when Android hides them
+            line['sample_ms'] = round((time.monotonic() - began) * 1000, 1)
+            if window:
+                self.memory_window_interval = (MEMORY_WINDOW_INTERVAL_SECONDS * 2 if line['sample_ms'] > MEMORY_WINDOW_SLOW_MS
+                                               else MEMORY_WINDOW_INTERVAL_SECONDS)
             self.ctx.event('guest_memory_sample', format=1, session_id=self.owner.args.session_id,
                            is_success_proof=False, **line)
         except (AttributeError, OSError, ValueError):
+            pass
+        try:
+            self.tick_client_markers()
+        except AttributeError:
+            pass
+
+    def memory_mark(self, reason):
+        """14.0.17: a memory sample now, and about one a second for MEMORY_WINDOW_SECONDS after it.
+
+        Called at a memory warning, a zone request, a zone becoming ready, an arrival and a stop.
+        Read-only; a failure here is nobody's failure.
+        """
+        try:
+            now = time.monotonic()
+            self.memory_window_until = now + MEMORY_WINDOW_SECONDS
+            self.memory_trace_next = 0
+            marks = (getattr(self, 'zoning_report', None) or {}).get('memory_trace')
+            if isinstance(marks, dict):
+                rows = marks.setdefault('marks', [])
+                rows.append({'utc_ms': int(time.time() * 1000), 'reason': str(reason)[:48]})
+                del rows[:-64]
+            self.tick_memory_trace(now, busy='mark:' + str(reason)[:40])
+        except base.Cancelled:
+            raise
+        except Exception:
+            pass
+
+    def tick_client_markers(self):
+        """14.0.17: the client's own loading lines, as they are written, into the live log.
+
+        The client writes them to a file that reaches an export only when a session ends in the
+        ordinary way; the session Android closed on 2026-12-19 left none. Each tick reads what is
+        new (at most CLIENT_MARKER_READ_BYTES) and passes on the lines that mark a zone load or a
+        dialog, at most CLIENT_MARKER_LINES of them. Read-only; absent file, nothing happens.
+        """
+        try:
+            work = getattr(self.owner, 'armport_work', None)
+            if work is None:
+                return
+            path = Path(work) / 'armport_stdio.txt'
+            size = path.stat().st_size
+            offset = getattr(self, 'client_marker_offset', 0)
+            if size < offset:
+                offset = 0                                   # a new client attempt began the file again
+            if size == offset:
+                return
+            with open(path, 'rb') as handle:
+                handle.seek(max(offset, size - CLIENT_MARKER_READ_BYTES))
+                data = handle.read(CLIENT_MARKER_READ_BYTES)
+            end = data.rfind(b'\n')
+            if end < 0:
+                return
+            self.client_marker_offset = max(offset, size - CLIENT_MARKER_READ_BYTES) + end + 1
+            lines = [text[:160] for text in data[:end].decode('utf-8', 'replace').splitlines()
+                     if text.startswith(CLIENT_MARKER_PREFIXES)]
+            if not lines:
+                return
+            skipped = max(0, len(lines) - CLIENT_MARKER_LINES)
+            self.ctx.event('client_markers', format=1, session_id=self.owner.args.session_id, is_success_proof=False,
+                           lines=lines[-CLIENT_MARKER_LINES:], earlier_lines_not_shown=skipped)
+        except (OSError, AttributeError, TypeError, ValueError):
             pass
 
     def tick_priorities(self, now):
@@ -2866,6 +2966,14 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         if now < getattr(self, 'ready_peek_next', 0):
             return False
         self.ready_peek_next = now + READY_PEEK_SECONDS
+        if now < getattr(self, 'memory_window_until', 0.0):
+            # 14.0.17: this half-second hook is the only caller often enough for a one-second window.
+            try:
+                self.tick_memory_trace(now)
+            except base.Cancelled:
+                raise
+            except Exception:
+                pass
         seen = self.__dict__.setdefault('ready_peek_offsets', {})
         owned_keys, fresh = set(), False
         for map_id, owned in list(getattr(self, 'maps', {}).items()):
@@ -3814,6 +3922,7 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
             'role': 'zone', 'map_id': map_id, 'owned': owned, 'reason': reason, 'requested': time.monotonic(),
             'requested_utc_ms': now_ms, 'retried': 0})
         self._stopping_event('zone_stop_requested', map_id, owned, reason)
+        self.memory_mark('zone_stop_%d' % map_id)
         path = owned['progress_path']
         if path.exists() or path.is_symlink():
             # A later start of this zone needs a fresh progress file.
@@ -3971,6 +4080,134 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         except (base.DiagnosticError, OSError, AttributeError, KeyError, TypeError):
             return None
 
+    # ---- memory pressure: the zone left behind during a base visit (14.0.17) -------------------
+    def arm_pressure_handoff(self, warning_utc_ms, available_mib):
+        """A critical warning that was acted on is remembered for the hero that plays now."""
+        try:
+            if os.environ.get(PRESSURE_HANDOFF_ENV) == '0':
+                return
+            self.pressure_handoff = {'warning_utc_ms': warning_utc_ms, 'available_mib': available_mib,
+                                     'armed_monotonic': time.monotonic(), 'character_id': self.CHARACTER_ID,
+                                     'arrival': None, 'probes': 0, 'next_probe': 0.0}
+        except (AttributeError, TypeError):
+            pass
+
+    def _pressure_handoff_row(self, result, **fields):
+        row = {'utc_ms': int(time.time() * 1000), 'result': result, **fields}
+        try:
+            rows = self.stock.setdefault('pressure_handoff', {'format': 1, 'policy': PRESSURE_HANDOFF_POLICY,
+                                                              'is_success_proof': False, 'rows': []})['rows']
+            if not rows or rows[-1].get('result') != result or rows[-1].get('active_map_id') != fields.get('active_map_id'):
+                rows.append(row)
+                del rows[:-16]
+                self.ctx.event('pressure_handoff', format=1, session_id=self.owner.args.session_id, **row)
+        except (AttributeError, KeyError, TypeError):
+            pass
+        return result
+
+    def tick_pressure_handoff(self, now=None):
+        """Under critical memory pressure, the zone left for a supergroup base gives way at once.
+
+        Thor 14.0.16 (2026-12-19 02:36-02:37 UTC) and its review. Android said "memory critical"
+        20 s after Ralakar connected in Mercy Island. 67 s later he arrived in his base; Mercy
+        Island's server (1.8 GB) stayed, as it always does during a base or mission visit (its way
+        out is that zone), the base's server had grown to 1.1 GB, and 5 s after the arrival Android
+        closed the app. The answer to a warning then was "release the spare": there was none. The
+        60 s hold had run out 7 s before the arrival and nothing looked at the warning again.
+
+        Now a critical warning that was acted on stays armed for PRESSURE_HANDOFF_SECONDS, bound to
+        the hero. At an arrival, and at every tick after it, the zone left is asked to stop when ALL
+        of this holds: the hero is in a supergroup base (ordinary missions are not included yet);
+        the base's server is ready; no transfer, zone start, save or logout is under way; exactly
+        one other zone is loaded, it is a ready static zone and "keep the previous zone" is off; and
+        the DbServer itself says, now, that this hero is connected on the base, not in a transfer,
+        with that very zone as the place to return to. The stop is the tracked one (_evict_map):
+        the process is counted until it has gone and nothing starts in its place meanwhile. Leaving
+        the base then starts the zone again like any zone that is not loaded (a spare, once the
+        pressure hold is over, makes that quick).
+
+        Expired, another hero, or done: disarmed. Any doubt: nothing is stopped. Returns the
+        result's name, or None when not armed. Never raises except for a cancelled session.
+        """
+        armed = getattr(self, 'pressure_handoff', None)
+        if armed is None:
+            return None
+        try:
+            now = time.monotonic() if now is None else now
+            if now - armed['armed_monotonic'] > PRESSURE_HANDOFF_SECONDS:
+                self.pressure_handoff = None
+                return self._pressure_handoff_row('expired_without_a_base_visit')
+            if armed['character_id'] != self.CHARACTER_ID:
+                self.pressure_handoff = None
+                return self._pressure_handoff_row('disarmed_another_hero_plays')
+            if not self.stock_travel_active() or self.stock.get('enabled') is not True:
+                return None
+            active_id = self.active_map_id
+            if not base_map(active_id):
+                return None                                         # still armed: the base may come
+            active = self.maps.get(active_id)
+            others = [map_id for map_id in self.maps if map_id != active_id]
+            if (active is None or active.get('ready') is not True or not self.creation_report.get('connected_on_atlas')
+                    or self.initial_zone_pending() or self.pending is not None or self.stock_starts
+                    or (self.owner.args.state / 'character-logout.json').exists()):
+                return 'waiting_for_a_settled_base'
+            if not others:
+                self.pressure_handoff = None
+                return self._pressure_handoff_row('nothing_left_behind', active_map_id=active_id)
+            if getattr(self, 'keep_previous_zone', False):
+                self.pressure_handoff = None
+                return self._pressure_handoff_row('keep_previous_zone_is_on', active_map_id=active_id)
+            if (len(others) != 1 or mission_map(others[0]) or self.maps[others[0]].get('ready') is not True):
+                return self._pressure_handoff_row('not_exactly_one_ready_static_zone_behind', active_map_id=active_id,
+                                                  others=sorted(others)[:4])
+            source = others[0]
+            arrival = getattr(self, 'active_since_monotonic', None)
+            if armed['arrival'] != arrival:
+                armed.update(arrival=arrival, probes=0, next_probe=0.0)
+            if now < armed['next_probe']:
+                return 'waiting_for_the_next_question'
+            if armed['probes'] >= PRESSURE_HANDOFF_PROBES or self.query_count >= STOCK_PROBE_QUERY_LIMIT:
+                self.pressure_handoff = None
+                return self._pressure_handoff_row('hero_not_verified_inside_the_base', active_map_id=active_id,
+                                                  source_map_id=source, probes=armed['probes'])
+            armed['probes'] += 1
+            armed['next_probe'] = now + PRESSURE_HANDOFF_PROBE_SECONDS
+            try:
+                sample = character.evidence.parse_character_status(
+                    self.query(['-getstatus', '3', str(self.CHARACTER_ID)], 'pressure-handoff'), self.CHARACTER_ID,
+                    character.CHARACTER, character.ACCOUNT, allow_missing=True)
+            except base.Cancelled:
+                raise
+            except (base.DiagnosticError, OSError, ValueError):
+                return 'dbserver_gave_no_answer'
+            if not (sample.get('loaded') is True and sample.get('connected') is True
+                    and sample.get('in_map_transfer') is False and sample.get('map_id') == active_id
+                    and sample.get('static_map_id') == source):
+                return 'dbserver_does_not_show_the_hero_settled_in_the_base'
+            # Looked at again after the question (it took time): nothing may have begun meanwhile.
+            if (self.active_map_id != active_id or self.pending is not None or self.stock_starts
+                    or source not in self.maps or (self.owner.args.state / 'character-logout.json').exists()):
+                return 'state_changed_during_the_question'
+            owned = self.maps[source]
+            resident = None
+            try:
+                resident = scheduler.resident_mib(owned['process'].process.pid)
+            except (AttributeError, KeyError, TypeError, OSError, ValueError):
+                pass
+            stopped = self._evict_map(source, 'memory_pressure_handoff')
+            self.pressure_handoff = None
+            return self._pressure_handoff_row(
+                'previous_zone_asked_to_stop' if stopped else 'previous_zone_refused_the_stop', active_map_id=active_id,
+                source_map_id=source, source_resident_mib=resident, probes=armed['probes'],
+                seconds_after_arrival=round(now - arrival, 3) if type(arrival) in (int, float) else None,
+                seconds_after_warning=round(now - armed['armed_monotonic'], 3),
+                warning_available_mib=armed.get('available_mib'))
+        except base.Cancelled:
+            raise
+        except Exception as failure:      # measurement and relief only: never the session's failure
+            self.pressure_handoff = None
+            return self._pressure_handoff_row('failed_' + type(failure).__name__)
+
     # ---- memory pressure (14.0.11; review of 14.0.10, finding 4) ------------------------------
     def read_memory_pressure(self):
         """The app's last memory warning for this session, or None: {'level', 'utc_ms'}.
@@ -4049,6 +4286,11 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
             if critical and self.spare is not None and self.spare.get('assigned') is None and self.pending is None:
                 released = True
                 self._drop_spare('memory_pressure')
+            if critical:
+                # 14.0.17: remembered through a transfer the player asks for (tick_pressure_handoff).
+                self.arm_pressure_handoff(state.get('seen_utc_ms'), available)
+            if fresh:
+                self.memory_mark('warning_level_%s' % state.get('level'))
             try:
                 self.ctx.event('memory_pressure_response', format=1, session_id=self.owner.args.session_id,
                                # 14.0.16: was "kind=", the event method's own parameter name: a TypeError, caught
@@ -4074,6 +4316,7 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         row = self._stock_row(entry)
         self.stock_start_began = None
         received = time.monotonic()
+        self.memory_mark('zone_request_%d' % map_id)
         # 14.0.13 (review of 14.0.12): the idle zone is asked to stop first, so it goes while King's
         # Row's graph is checked; and what happens before the launch is timed, not hidden: the
         # start's `ready_seconds` began after the check and the wait (5.0 reported for 58.3 elapsed).
@@ -4374,6 +4617,7 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         self.tick_stopping()
         self.note_kings_beacons()
         pressure = self.memory_pressure_state()
+        self.tick_pressure_handoff(now)
         cleanup = self.tick_zone_cleanup()
         if report['requested'] is not True:
             return
@@ -4610,6 +4854,7 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                 if self.live_progress(current):
                     self.maps[map_id]['ready'] = True
                     del self.stock_starts[map_id]
+                    self.memory_mark('zone_ready_%d' % map_id)
                     self.mark_startup_timing(self.maps[map_id].get('startup_timing'), 'map_ready_observed', now=now)
                     supervisor.start_ready(entry, elapsed_seconds=now - state['started'])
                     row.update(ready=True, ready_seconds=round(now - state['started'], 3))
@@ -5210,6 +5455,10 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                    arrival_native_verified=False, character_identity_preserved=True,
                    from_map_id=origin, **({'mission_map': True} if mission_map(target) else {}),
                    **({'from_mission_map': True} if mission_map(origin) else {}))
+        # 14.0.17: figures at the arrival itself, and a pending critical warning answered now, not at
+        # the next five-second tick (Android closed the app 5 s after an arrival on 2026-12-19).
+        self.memory_mark('arrival_%d' % target)
+        self.tick_pressure_handoff()
 
     def character_evidence(self):
         self.tick_memory_trace(time.monotonic())

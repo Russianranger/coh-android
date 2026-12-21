@@ -379,6 +379,8 @@ jobs:
           armport/scripts/step.sh "ArmPort report bound guards" python3 -m unittest discover -s tools/android -p 'test_report_bound.py'
           armport/scripts/step.sh "ArmPort Atlas Park graph installer and route, run for real" python3 -m unittest discover -s tools/android/interactive -p 'test_atlas_beacon_package.py'
           armport/scripts/step.sh "ArmPort hero switch guards" python3 -m unittest discover -s tools/android/interactive -p 'test_hero_switch.py'
+          # 14.0.17 (Thor 14.0.16): the zone left for a base under critical memory pressure, the sampling windows, the cache bound.
+          armport/scripts/step.sh "ArmPort pressure handoff guards" python3 -m unittest discover -s tools/android/interactive -p 'test_pressure_handoff.py'
           armport/scripts/step.sh "ArmPort character save identity guards" python3 -m unittest discover -s tools/android/interactive -p 'test_character_guest.py'
           # 0.13.67: launch receipts (Thor 0.13.66 re-checked 39,358 unchanged leaves at every launch).
           armport/scripts/step.sh "ArmPort launch receipt guards" python3 -m unittest discover -s tools/android/interactive -p 'test_launch_receipts.py'

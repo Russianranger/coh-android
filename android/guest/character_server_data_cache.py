@@ -14,8 +14,16 @@ require = base.require
 POLICY = 'closed_owned_atlas_data_directory_v1'
 MARKER_LIMIT = 8 * 1024**2
 DIRECTORY_LIMIT = 20000
-PRIVATE_ENTRY_LIMIT = 16384
-PRIVATE_BYTES_LIMIT = 2 * 1024**3
+# 14.0.17 (Thor, 2026-11-24 to 2026-12-20, read from 30 exports): the kept zone data grows with
+# every zone visited (each writes its geobin and its navigation data): 0.8 GB after a rebuild,
+# 1.9 GB about ten sessions later. At 2 GiB the next session refused it ("Private Atlas cache
+# byte bound exceeded") and made all of it again: 61 to 68 s of copying and the same amount of
+# file cache thrown away, on 2026-12-07, -15, -19 and -20. Android closed the app for low memory
+# in the sessions of the 15th and the 19th. The bound is a sanity bound against a runaway tree,
+# not a budget; it is now far above what every zone together writes, and a refusal says how
+# large the tree was.
+PRIVATE_ENTRY_LIMIT = 65536
+PRIVATE_BYTES_LIMIT = 12 * 1024**3
 CHANGED_DIRECTORY_LIMIT = 64
 CHANGED_ENTRY_LIMIT = 20000
 PRIVATE_ROOTS = ('bin', 'geobin', 'server')
@@ -575,6 +583,8 @@ class ServerDataCache:
                 with os.scandir(pending.pop()) as entries:
                     for entry in entries:
                         examined += 1
+                        if examined > PRIVATE_ENTRY_LIMIT:
+                            self.summary.update(private_entries_at_refusal=examined, private_bytes_at_refusal=total)
                         require(examined <= PRIVATE_ENTRY_LIMIT, 'Private Atlas cache entry bound exceeded')
                         info = entry.stat(follow_symlinks=False)
                         if stat.S_ISDIR(info.st_mode):
@@ -587,6 +597,8 @@ class ServerDataCache:
                             require(info.st_uid == self.root.stat().st_uid,
                                     'Private Atlas cache file owner changed')
                             total += info.st_size
+                            if total > PRIVATE_BYTES_LIMIT:
+                                self.summary.update(private_entries_at_refusal=examined, private_bytes_at_refusal=total)
                             require(total <= PRIVATE_BYTES_LIMIT, 'Private Atlas cache byte bound exceeded')
         # Update only parent timestamps whose entire exact child layout passed,
         # after all anchors and private entries passed as well. Checkout
