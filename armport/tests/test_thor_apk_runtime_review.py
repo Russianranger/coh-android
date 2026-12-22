@@ -69,8 +69,24 @@ class ThorApkJavaSources(unittest.TestCase):
 
     MAIN = ROOT / 'android/interactive/src/main'
 
+    def outside(self):
+        """The builder's sources that are not in the app's own folder (absent from CI's partial checkouts)."""
+        diagnostic = ROOT / 'android/app/src/main/java/io/github/russianranger/cohdiagnostic'
+        return ([ROOT / 'android/atlas/src/main/java/io/github/russianranger/cohatlas/AtlasAssetImporter.java']
+                + [diagnostic / (name + '.java') for name in build_thor_apk.HELPERS]
+                + [ROOT / name for name in build_thor_apk.EXTRA_SOURCES])
+
+    def test_the_apps_own_folder_holds_exactly_the_admitted_number_of_files(self):
+        """The builder's count, for the one folder every checkout has: a new file there must be listed."""
+        present = sorted((self.MAIN / 'java').rglob('*.java'))
+        self.assertEqual(len(present), 25 + len(build_thor_apk.ADDED_JAVA_SOURCES) - len(self.outside()),
+                         'a Java file was added to or removed from the app without build_thor_apk.ADDED_JAVA_SOURCES')
+        self.assertTrue(any(path.name == 'ClientAudio.java' for path in present))
+
     def test_every_java_file_of_the_app_is_admitted_by_the_builder(self):
         import tempfile
+        if not all(path.is_file() for path in self.outside()):
+            self.skipTest('partial checkout: the helper sources outside the app folder are not here')
         with tempfile.TemporaryDirectory() as generated:
             sources = build_thor_apk.java_sources(self.MAIN, Path(generated))
         present = {path.relative_to(ROOT).as_posix() for path in (self.MAIN / 'java').rglob('*.java')}
