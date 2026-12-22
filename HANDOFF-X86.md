@@ -777,33 +777,45 @@ update tracker; the app sends no compress level). Start-up 147-158 s on normal d
 - Not exercised anywhere but in desktop tests: 40 FPS, the background hold, `Surface.setFrameRate`, the
   remembered GPU check, the seeding and keeping of compiled bins. No power or temperature figure exists.
 
-**Found on release day: the signing keystore is an expiring artifact too** (commit `77cd519cf`). Every APK is
-signed with `coh-client-interactive.jks` of the artifact `coh-client-interactive-signing`, taken unconditionally
-by `armport-thor-apk.yml` (`SIGNER_RUN_ID`); the builder refuses any other certificate (`SIGNER`
-`92955353…c282`, "the installed app lineage"). Its one copy (bootstrap run 36731428735 of 2026-09-30,
-`android-client-signing.yml`, artifact 11105441661) was to be deleted on 2026-12-29T14:44:45Z. After that no
-build could have installed over the app on the Thor, and an uninstall deletes the saved heroes. The review of
-2026-12-21 listed ten expiring inputs and missed this one.
+**Found on release day: the signing keystore was an expiring artifact too; now a release file** (commits
+`77cd519cf`, `a9eed42b0`, `67940b82f` and the one after it). Every APK is signed with
+`coh-client-interactive.jks` of the artifact `coh-client-interactive-signing`; the builder refuses any other
+certificate (`SIGNER` `92955353…c282`, "the installed app lineage"). Its one copy (bootstrap run 36731428735 of
+2026-09-30, `android-client-signing.yml`, artifact 11105441661) was to be deleted on 2026-12-29T14:44:45Z. After
+that no build could have installed over the app on the Thor, and an uninstall deletes the saved heroes. The
+review of 2026-12-21 listed ten expiring inputs and missed this one.
 - It is a development identity (`production_signer: false`) whose keystore password stands in the public
-  workflow (`COH_INTERACTIVE_KEYSTORE_PASSWORD`), in an artifact any signed-in GitHub user can download. It is
-  **not** copied into the release all the same: a release file is public for good, and that is the owner's
-  decision (asked 2026-12-22; no answer yet).
-- `armport-pinned-inputs.yml`, jobs `signing` and `signing-verify`: the run named by `SIGNER_RUN_ID`
-  (`pinned_inputs.py signing-source`) is downloaded; `signing-check` requires exactly `certificate.der` (1,074
-  bytes), `coh-client-interactive.jks` (3,560) and `signing-identity.json` (631) with the tree digest
-  `02e0f9b2…eec0`, which is computed from the sizes and SHA-256 the bootstrap run printed (its job log; the
-  receipt file is that print), and the certificate the builder requires; the three files are uploaded as an
-  artifact of the run (90 days); a fresh job takes them back, by name and by run id, and checks them again.
-  Nothing of the files is printed but sizes and digests. `armport/ci-inputs/request.json` `signing`.
-- **Run 51098275216**: `signing-check` passed on the bootstrap copy (so the digest worked out from the log was
-  exact) and on both downloads of the new copy; artifact 17562418977, 5,318 bytes, **expires
-  2027-03-22T15:38:19Z**. `SIGNER_RUN_ID` is now `51098275216`.
-- `armport-thor-apk.yml` has a step that says at every run how many days the named copy lasts (a warning under
-  30 days; `continue-on-error`). **It has not run yet**, and no APK run has used the new copy yet: the next
-  chain's dry APK stage is the first.
-- **Before 2027-03-22**: dispatch `armport-pinned-inputs.yml` (`gh api -X POST
-  repos/$R/actions/workflows/armport-pinned-inputs.yml/dispatches -f ref=x86/perf-round3`), read the
-  "Signing keystore" notice, set `SIGNER_RUN_ID` to that run and the date in `request.json`, commit.
+  workflow (`COH_INTERACTIVE_KEYSTORE_PASSWORD`), in an artifact any signed-in GitHub user could download. A
+  release file is public for good all the same, so the copy waited for the owner.
+- The identity in `armport/ci-inputs/request.json` `signing` and `pinned_inputs.py signing-check DIR`: exactly
+  `certificate.der` (1,074 bytes), `coh-client-interactive.jks` (3,560) and `signing-identity.json` (631), tree
+  digest `02e0f9b2…eec0`, computed from the sizes and SHA-256 the bootstrap run printed (its job log; the receipt
+  file is that print), and the certificate the builder requires. Nothing of the files is printed but sizes and
+  digests.
+- First, without the owner's word (`77cd519cf`, run 51098275216): the same three files uploaded again as an
+  artifact (17562418977, until 2027-03-22T15:38:19Z); `signing-check` passed on the bootstrap copy, so the
+  digest worked out from the log was exact.
+- **Owner, 2026-12-22 10:10 CST: "Yes please copy the apps signing keystore into the pipeline inputs release
+  so it can no longer expire".**
+- `67940b82f`, **run 51110079450**: the keystore is a requested input like the others
+  (`coh-client-interactive-signing`, 36731428735). The copy job ran `signing-check` on the downloaded artifact
+  before packing or uploading anything; release file 922669488 `coh-client-interactive-signing-36731428735.tar.000`,
+  20,480 bytes, sha256 `34357538…4b82`; `pins.json` 12 inputs, the 11 earlier entries unchanged; the verify job
+  fetched it back on a fresh machine (`tree_verified`) and `signing-check` passed there as well;
+  `releases/latest` is still 14.0.18. The renewal jobs (`signing`, `signing-verify`) and `signing-source` are
+  removed.
+- Checked here on the release file: the part's sha256 is the pin's; the three files pass `signing_check`;
+  `keytool -list` opens the keystore with the workflow's password (PKCS12, one `PrivateKeyEntry`
+  `coh-client-interactive`) and its certificate SHA-256 is `SIGNER`; by `openssl` the private key belongs to
+  `certificate.der` (subject `O = Russianranger, CN = COH Client Interaction Development`, valid until
+  2036-09-27).
+- `armport-thor-apk.yml` now takes it with `pinned_inputs.py fetch coh-client-interactive-signing 36731428735
+  "$RUNNER_TEMP/coh-retained-signing"` and `signing-check` on that folder; `SIGNER_RUN_ID`, the artifact
+  download and the days-left step of `77cd519cf` are gone. That step's two commands were run here as written
+  (exit 0, the three files, nothing left beside the folder), and the verify job ran the same two on GitHub.
+  **Inside that workflow they have not run yet**: the next chain's dry APK stage is the first.
+- **No renewal is needed any more.** Artifact 17562418977 of run 51098275216 lapses on 2027-03-22 and nothing
+  depends on it.
 - The 47 legacy `android-*.yml` workflows that sign an APK still name run 36731428735 and stop working on
   2026-12-29. None is part of the pipeline.
 
@@ -816,8 +828,9 @@ each release file by id and size, and `verify` fetches back what the run copied 
 1,749,077 bytes) as `…-50944397153.tar.000`, release file 922422023, sha256 `05c37b54…550e`; "PASS: 1 of 11
 pinned inputs fetched back from the release as their artifacts"; the ten kept entries of the new `pins.json`
 equal the old ones; `releases/latest` is still 14.0.18. Checked here as well: the part's `DbServer.exe` is
-the released APK's `startup-dbserver.exe` (sha256 `f08d6a03…f370`). `armport/tests/test_pinned_inputs.py` 27.
-- A new input: one line in `request.json`, the dispatch above, the `pins.json` of the release committed.
+the released APK's `startup-dbserver.exe` (sha256 `f08d6a03…f370`). `armport/tests/test_pinned_inputs.py` 28.
+- A new input: one line in `request.json`; `gh api -X POST repos/$R/actions/workflows/armport-pinned-inputs.yml/dispatches
+  -f ref=x86/perf-round3`; the `pins.json` of the release committed. Runs 51098275216 and 51110079450 did that.
 - `test_no_live_workflow_still_downloads_a_pinned_artifact_by_its_run` now lets a requested input wait for its
   copy run and requires every literal `pinned_inputs.py fetch` of the five live workflows to be pinned.
 

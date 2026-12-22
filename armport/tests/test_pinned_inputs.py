@@ -374,7 +374,7 @@ class Committed(unittest.TestCase):
             for artifact, run in re.findall(r'pinned_inputs\.py fetch ([A-Za-z0-9._-]+) (\d+) ', text):
                 self.assertIn((artifact, int(run)), held, f'{name} fetches {artifact} of run {run}, which is not pinned')
                 fetched += 1
-        self.assertGreaterEqual(fetched, 13)
+        self.assertGreaterEqual(fetched, 14)
 
     def test_the_signing_identity_is_the_bootstrap_runs(self):
         """Sizes and digests as run 36731428735 printed them on 2026-09-30; the receipt file is that print."""
@@ -407,6 +407,25 @@ class Committed(unittest.TestCase):
         self.assertIn((pinned_inputs.SIGNING_ARTIFACT, entry['bootstrap_run_id']), wanted)
         self.assertEqual([key for key in wanted if key[0] == pinned_inputs.SIGNING_ARTIFACT],
                          [(pinned_inputs.SIGNING_ARTIFACT, entry['bootstrap_run_id'])])
+
+    def test_the_apk_takes_the_keystore_from_the_release_and_checks_it(self):
+        entry = pinned_inputs.signing_identity()
+        apk = (WORKFLOWS / 'armport-thor-apk.yml').read_text()
+        take = ('python3 tools/pinned_inputs.py fetch coh-client-interactive-signing %d '
+                '"$RUNNER_TEMP/coh-retained-signing"\n' % entry['bootstrap_run_id'])
+        check = 'python3 tools/pinned_inputs.py signing-check "$RUNNER_TEMP/coh-retained-signing"\n'
+        self.assertEqual((apk.count(take), apk.count(check)), (1, 1))
+        self.assertLess(apk.index(take), apk.index(check))
+        self.assertLess(apk.index(check), apk.index('--keystore "$RUNNER_TEMP/coh-retained-signing/coh-client-interactive.jks"'))
+        self.assertIn('        if: always()\n        run: rm -rf "$RUNNER_TEMP/coh-retained-signing"\n', apk)
+        # No artifact of a run is asked for it any more: nothing here can lapse after 90 days.
+        self.assertNotIn('SIGNER_RUN_ID', apk)
+        self.assertNotIn('name: coh-client-interactive-signing', apk)
+        # What the release holds under that name is the bootstrap identity, by its recorded files.
+        pin = pinned_inputs.find_pin(pinned_inputs.load_pins(), pinned_inputs.SIGNING_ARTIFACT, entry['bootstrap_run_id'])
+        self.assertIsNotNone(pin)
+        self.assertEqual((pin['files'], pin['bytes'], pin['tree_sha256']),
+                         (entry['files'], entry['bytes'], entry['tree_sha256']))
 
     def test_the_copy_run_publishes_the_keystore_only_after_its_check(self):
         text = (WORKFLOWS / 'armport-pinned-inputs.yml').read_text()

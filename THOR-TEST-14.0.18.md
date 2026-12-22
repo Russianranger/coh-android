@@ -219,22 +219,22 @@ reports**, and send everything.
   critical warning) has not been seen on the Thor yet. It is still in this
   build.
 - The left stick still types W, A, S and D into an open chat line.
-- **The key that signs the app.** Android installs a new version over the
-  old one only when both are signed with the same key. That key was kept as
-  a GitHub build file of September 30, and GitHub deletes those after 90
-  days: on December 29. My review of December 21 listed ten such files and
-  missed this one; I found it on release day. Had it gone, no later version
-  would have installed over the one on your Thor, and an uninstall deletes
-  the saved heroes. It is renewed now (the copy is the same three files,
-  byte for byte; good until 2027-03-22), and every release run says how
-  many days its copy has left. Two things would make it permanent, and both
-  are yours to decide: download it once and keep it (the file
-  "coh-client-interactive-signing" at the bottom of
-  https://github.com/Russianranger/coh-android/actions/runs/51098275216),
-  or let me copy it into the pipeline-inputs release, where nothing
-  expires but anyone can download it. It is a development key whose
-  password already stands in the public repository, so that copy would
-  reveal nothing new.
+
+## The key that signs the app
+
+Android installs a new version over the old one only when both are signed
+with the same key. That key was kept as a GitHub build file of September
+30, and GitHub deletes those after 90 days: on December 29. My review of
+December 21 listed ten such files and missed this one; I found it on
+release day. Had it gone, no later version would have installed over the
+one on your Thor, and an uninstall deletes the saved heroes.
+
+On your word of December 22 it is now kept with the other pipeline files in
+the pipeline-inputs release, where nothing expires. The copy is the same
+three files, byte for byte; it opens, and its key belongs to the
+certificate your installed app carries. It is a development key whose
+password already stands in the public repository, so the copy reveals
+nothing new. The next release will be the first one signed from it.
 
 ## Report
 
@@ -250,4 +250,4 @@ CI at `f81df35ef`: build 51035031363; switches 51052664146; runtime
 the typed logout); Primalist 51082929911; APK 51089744141 (94,192,216
 bytes, sha256
 `39af49afa9a532c2429387dba9fd2b66d324af5c7193c31cf14a578ed9601103`, signer
-unchanged). Signing key renewed by run 51098275216.
+unchanged). Signing key: a release file since run 51110079450.

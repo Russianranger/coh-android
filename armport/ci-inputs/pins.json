@@ -110,6 +110,23 @@
    "tree_sha256": "b923cb92084c076174fbecc93a9bae461f7f9eb46e90d4a99f445930024d54af"
   },
   {
+   "artifact": "coh-client-interactive-signing",
+   "bytes": 5265,
+   "files": 3,
+   "parts": [
+    {
+     "asset_id": 922669488,
+     "bytes": 20480,
+     "name": "coh-client-interactive-signing-36731428735.tar.000",
+     "sha256": "34357538d727aad97e4180f3f540a950d23d7aeb51515b7017e507e766da4b82"
+    }
+   ],
+   "run_id": 36731428735,
+   "tar_bytes": 20480,
+   "tar_sha256": "34357538d727aad97e4180f3f540a950d23d7aeb51515b7017e507e766da4b82",
+   "tree_sha256": "02e0f9b243b927c9711913db3b083367ac15dc3f5acc7c19bd3914a81c07eec0"
+  },
+  {
    "artifact": "coh-diagnostic-runtime-inputs",
    "bytes": 14681383,
    "files": 13,
