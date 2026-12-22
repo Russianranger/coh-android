@@ -1,0 +1,16 @@
+{
+ "format": 1,
+ "release_tag": "pipeline-inputs-v1",
+ "inputs": [
+  {"artifact": "coh-diagnostic-runtime-inputs", "run_id": 36364550345, "expires": "2026-12-27", "used_by": "runtime guest-boot and APK, PRoot's talloc source when its cache is gone"},
+  {"artifact": "coh-proot-android-source-and-build", "run_id": 36364550345, "expires": "2026-12-27", "used_by": "runtime guest-boot and APK, PRoot's talloc source when its cache is gone"},
+  {"artifact": "wine-dbserver-package", "run_id": 36460867428, "expires": "2026-12-27", "used_by": "on-demand zone DbServer build, the base DbServer package"},
+  {"artifact": "coh-client-interaction-apk", "run_id": 36920583713, "expires": "2026-12-30", "used_by": "every runtime stage (the retained app with the client data); build, Atlas supplement and retained server app when their caches are gone"},
+  {"artifact": "coh-navigation-maps-mission-parts", "run_id": 46808367434, "expires": "2027-01-01", "used_by": "runtime mission probe"},
+  {"artifact": "coh-client-asset-closure-assets", "run_id": 37249488856, "expires": "2027-01-03", "used_by": "build, the reviewed visual archive (jobs assets and server-run)"},
+  {"artifact": "coh-assets-resource-inputs", "run_id": 38112251836, "expires": "2027-01-09", "used_by": "build, the reviewed zone archive (jobs assets and server-run); zone beacon graph"},
+  {"artifact": "armport-server-donors", "run_id": 39782080360, "expires": "2027-01-20", "used_by": "build server-run when the donor cache is gone"},
+  {"artifact": "armport-external-maps-dbserver", "run_id": 41883310382, "expires": "2027-02-02", "used_by": "runtime zone travel stage and APK, the DbServer every release ships"},
+  {"artifact": "coh-navigation-maps", "run_id": 46808367434, "expires": "2027-03-02", "used_by": "runtime mission probe and APK"}
+ ]
+}

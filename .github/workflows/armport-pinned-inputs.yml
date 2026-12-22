@@ -1,0 +1,209 @@
+name: ArmPort pinned inputs
+# The build, runtime and APK workflows take fixed inputs from earlier workflow
+# runs, and GitHub deletes a run's artifacts 90 days after upload (the first of
+# them on 2026-12-27, the runtime stage's retained app on 2026-12-30). This
+# workflow copies each one named in armport/ci-inputs/request.json, exactly as
+# actions/download-artifact extracts it, into a release (release files do not
+# expire), writes pins.json (release file ids, sizes, SHA-256) and then fetches
+# every input back with tools/pinned_inputs.py and compares it with the artifact.
+# No compilation, no APK, no device change. Dispatch only, one CI chain at a time.
+on:
+  workflow_dispatch:
+  # A workflow that exists only off the default branch is dispatchable after
+  # its first run; this narrow push trigger (this file, this branch) is that run.
+  push:
+    branches: ['x86/perf-round3']
+    paths: ['.github/workflows/armport-pinned-inputs.yml']
+permissions:
+  contents: read
+concurrency:
+  group: armport-pinned-inputs
+  cancel-in-progress: false
+env:
+  RELEASE_TAG: pipeline-inputs-v1
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          lfs: false
+          sparse-checkout: |
+            /tools/pinned_inputs.py
+            /armport/ci-inputs/
+            /armport/tests/test_pinned_inputs.py
+            /.github/workflows/
+          sparse-checkout-cone-mode: false
+      - name: Round trip without a network (pack, pins, fetch, refusals)
+        run: python3 -m unittest discover -s armport/tests -p 'test_pinned_inputs.py' -v
+      - name: Create the release that holds the copies
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "Release $RELEASE_TAG exists; its files are replaced by this run's copies"
+          else
+            {
+              echo 'Copies of the workflow artifacts the build, runtime and APK workflows take as fixed inputs.'
+              echo 'GitHub deletes a workflow artifact 90 days after upload; release files do not expire.'
+              echo 'Each input is the tar of the files actions/download-artifact extracted, in parts under 2 GiB.'
+              echo 'armport/ci-inputs/pins.json names the files with their sizes and SHA-256; tools/pinned_inputs.py fetches them.'
+              echo 'Not an app release: nothing here is installed on a device.'
+            } > "$RUNNER_TEMP/notes.md"
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --prerelease --latest=false --title 'Pipeline inputs (copies of retained workflow artifacts)' \
+              --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+
+  copy:
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        input:
+          - {artifact: coh-diagnostic-runtime-inputs, run: '36364550345'}
+          - {artifact: coh-proot-android-source-and-build, run: '36364550345'}
+          - {artifact: wine-dbserver-package, run: '36460867428'}
+          - {artifact: coh-client-interaction-apk, run: '36920583713'}
+          - {artifact: coh-navigation-maps-mission-parts, run: '46808367434'}
+          - {artifact: coh-client-asset-closure-assets, run: '37249488856'}
+          - {artifact: coh-assets-resource-inputs, run: '38112251836'}
+          - {artifact: armport-server-donors, run: '39782080360'}
+          - {artifact: armport-external-maps-dbserver, run: '41883310382'}
+          - {artifact: coh-navigation-maps, run: '46808367434'}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          lfs: false
+          sparse-checkout: |
+            /tools/pinned_inputs.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.input.artifact }}
+          path: ${{ runner.temp }}/artifact
+          run-id: ${{ matrix.input.run }}
+          github-token: ${{ github.token }}
+      - name: Pack the extracted files into parts under 2 GiB
+        env:
+          ARTIFACT: ${{ matrix.input.artifact }}
+          RUN: ${{ matrix.input.run }}
+        run: |
+          df -h "$RUNNER_TEMP" | tail -1
+          python3 tools/pinned_inputs.py pack --artifact "$ARTIFACT" --run-id "$RUN" \
+            --dir "$RUNNER_TEMP/artifact" --out "$RUNNER_TEMP/parts"
+          rm -rf "$RUNNER_TEMP/artifact"
+          ls -l "$RUNNER_TEMP/parts"
+      - name: Upload the parts to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/parts"
+          for attempt in 1 2 3; do
+            if gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber ./*.tar.[0-9][0-9][0-9]; then exit 0; fi
+            sleep $((attempt * 20))
+          done
+          exit 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pinned-input-record-${{ matrix.input.artifact }}-${{ matrix.input.run }}
+          path: ${{ runner.temp }}/parts/*.json
+          if-no-files-found: error
+          retention-days: 7
+
+  pins:
+    needs: copy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          lfs: false
+          sparse-checkout: |
+            /tools/pinned_inputs.py
+            /armport/ci-inputs/
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pinned-input-record-*
+          path: ${{ runner.temp }}/records
+          merge-multiple: true
+      - name: Write pins.json from the records and the release's file list
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq '[.assets[] | {id, name, size}]' > "$RUNNER_TEMP/assets.json"
+          python3 tools/pinned_inputs.py pins --records "$RUNNER_TEMP/records" --assets "$RUNNER_TEMP/assets.json" \
+            --tag "$RELEASE_TAG" --repository "$GITHUB_REPOSITORY" --output "$RUNNER_TEMP/pins.json"
+          python3 - "$RUNNER_TEMP/pins.json" armport/ci-inputs/request.json <<'PY'
+          import json, sys
+          pins, request = (json.load(open(path)) for path in sys.argv[1:3])
+          wanted = {(row['artifact'], row['run_id']) for row in request['inputs']}
+          held = {(row['artifact'], row['run_id']) for row in pins['inputs']}
+          assert wanted == held and pins['release_tag'] == request['release_tag'], (wanted ^ held)
+          PY
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber "$RUNNER_TEMP/pins.json"
+          echo '----- pins.json -----'
+          cat "$RUNNER_TEMP/pins.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pinned-inputs-pins
+          path: ${{ runner.temp }}/pins.json
+          if-no-files-found: error
+          retention-days: 90
+
+  verify:
+    # A fresh machine takes every input back from the release with the same
+    # command the workflows use and compares names, sizes and SHA-256 of all
+    # files with what the artifact download gave.
+    needs: pins
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          lfs: false
+          sparse-checkout: |
+            /tools/pinned_inputs.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: pinned-inputs-pins
+          path: ${{ runner.temp }}/pins
+      - name: Fetch every input back from the release and compare it with the artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - "$RUNNER_TEMP/pins/pins.json" "$RUNNER_TEMP/back" <<'PY'
+          import json, shutil, subprocess, sys, time
+          pins, back = sys.argv[1:3]
+          total = 0
+          for index, row in enumerate(json.load(open(pins))['inputs']):
+              target, started = f'{back}/{index}', time.monotonic()
+              done = subprocess.run([sys.executable, 'tools/pinned_inputs.py', 'fetch', row['artifact'], str(row['run_id']),
+                                     target, '--pins', pins, '--verify-tree'], capture_output=True, text=True)
+              print(done.stdout.strip(), done.stderr.strip(), f'({time.monotonic() - started:.0f} s)', flush=True)
+              if done.returncode != 0 or not json.loads(done.stdout)['tree_verified']:
+                  sys.exit(f"{row['artifact']} of run {row['run_id']} did not come back as the artifact")
+              shutil.rmtree(target)
+              total += row['bytes']
+          print(f'PASS: every input came back from the release as its artifact ({index + 1} inputs, {total} bytes)')
+          PY
