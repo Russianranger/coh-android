@@ -131,6 +131,9 @@ ADDED_JAVA_SOURCES = frozenset({
     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpCompanion.java',
     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpCompanionState.java',
     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientCrash.java',
+    # 14.0.18: ClientFrameRate.java (the game's frame rate, told to Android). The first APK run of
+    # 14.0.18 (50991005109) stopped here: the file was new and not in this list.
+    'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientFrameRate.java',
     # 0.13.94: ClientLogin.java (the launcher's own login: its rules and the password key).
     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientLogin.java',
     # 0.13.95: ClientCommands.java (the Commands tab: the chat lines its buttons may type).

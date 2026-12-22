@@ -2637,6 +2637,12 @@ def main():
             # pending (only a DbServer whose layer names the variable is given it; see
             # require_idle_wait_acknowledged). Every trip of this session runs with it.
             command.insert(command.index('/usr/bin/python3'), 'COH_SERVER_IDLE_REST=1')
+            # 14.0.18: the client's frame cap file with the real client. CI's client runs at 10 FPS
+            # (software), below which the app's holds (40, 10, 10) never are; so CI asks for 9 as the
+            # player's cap and 8 while a zone loads: written, applied by the client, taken away,
+            # restored, written again. The counts are in the "power" notice (frame_cap).
+            command.insert(command.index('/usr/bin/python3'), 'COH_FRAME_CAP=9')
+            command.insert(command.index('/usr/bin/python3'), 'COH_TRIP_FPS_CAP=8')
         if early_zone_requested():
             require(stock_travel_requested(), "The early zone start needs the game's own zone travel")
             command.insert(command.index('/usr/bin/python3'), 'COH_EARLY_ZONE=1')

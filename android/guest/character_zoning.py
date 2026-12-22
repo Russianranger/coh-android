@@ -212,6 +212,18 @@ STATION_FPS_CAP_PHASES = ('baseline', 'map_ready')
 TRIP_FPS_CAP = 10
 TRIP_FPS_CAP_SECONDS = 120          # a wait that never ends does not hold the cap for ever
 BACKGROUND_FPS_CAP = 10
+# CI's client draws in software at 10 FPS, so neither hold is below its own cap and the file would
+# never be written there. CI asks for a cap of 9 and names 8 here: the whole exchange with the real
+# client (written, applied, taken away, restored, written again) then runs in every CI trip.
+TRIP_FPS_CAP_ENV = 'COH_TRIP_FPS_CAP'
+
+
+def trip_fps_cap():
+    """The cap while the game waits for a zone: 10, or the whole number 5 to 59 CI names."""
+    text = os.environ.get(TRIP_FPS_CAP_ENV, '')
+    if text.isdecimal() and len(text) <= 2 and scheduler.FRAME_CAP_MIN <= int(text) < scheduler.FRAME_CAP_MAX:
+        return int(text)
+    return TRIP_FPS_CAP
 FRAME_CAP_ENV = 'COH_FRAME_CAP'
 PROGRAM_CPU_INTERVAL_SECONDS = 30
 PROGRAM_CPU_SAMPLES = 240
@@ -3653,7 +3665,7 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
             if writer is None:
                 return None
             now = time.monotonic()
-            writer.want('trip', TRIP_FPS_CAP if self.trip_cap_wanted(now) else None)
+            writer.want('trip', trip_fps_cap() if self.trip_cap_wanted(now) else None)
             writer.want('background', None if self.read_app_visibility() else BACKGROUND_FPS_CAP)
             before = writer.file_value
             value = writer.sync()

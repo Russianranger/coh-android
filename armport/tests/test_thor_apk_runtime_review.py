@@ -62,5 +62,37 @@ class ThorApkRuntimeReview(unittest.TestCase):
         self.assertEqual(sorted(build_thor_apk.SERVER_OPTION_ADDED_RUNTIME & packaged), [])
 
 
+class ThorApkJavaSources(unittest.TestCase):
+    """14.0.18's first APK run (50991005109) failed after a full CI chain: a new Java file
+    (ClientFrameRate.java) was not in build_thor_apk.ADDED_JAVA_SOURCES. The builder's own
+    admission of the app's Java sources is repeated here on the real tree."""
+
+    MAIN = ROOT / 'android/interactive/src/main'
+
+    def test_every_java_file_of_the_app_is_admitted_by_the_builder(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as generated:
+            sources = build_thor_apk.java_sources(self.MAIN, Path(generated))
+        present = {path.relative_to(ROOT).as_posix() for path in (self.MAIN / 'java').rglob('*.java')}
+        admitted = {path.relative_to(ROOT).as_posix() for path in sources}
+        self.assertEqual(sorted(present - admitted), [])
+        self.assertEqual(len(sources), 25 + len(build_thor_apk.ADDED_JAVA_SOURCES))
+
+    def test_a_file_that_is_not_listed_is_refused(self):
+        """What the failed run met: the tree as it is, the list without the newest file."""
+        import tempfile
+        from unittest import mock
+        newest = 'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientFrameRate.java'
+        self.assertIn(newest, build_thor_apk.ADDED_JAVA_SOURCES)
+        with tempfile.TemporaryDirectory() as generated, mock.patch.object(
+                build_thor_apk, 'ADDED_JAVA_SOURCES', build_thor_apk.ADDED_JAVA_SOURCES - {newest}):
+            with self.assertRaisesRegex(ValueError, 'sources differs'):
+                build_thor_apk.java_sources(self.MAIN, Path(generated))
+
+    def test_every_listed_source_exists(self):
+        for name in sorted(build_thor_apk.ADDED_JAVA_SOURCES):
+            self.assertTrue((ROOT / name).is_file(), name)
+
+
 if __name__ == '__main__':
     unittest.main()

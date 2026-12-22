@@ -402,7 +402,7 @@ public final class ClientActivity extends Activity {
         keepPreviousZone.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setKeepPreviousZoneEnabled(this,checked);recommendedChanged();});
         controls.addView(keepPreviousZone);
         // 14.0.18: 40 FPS in the world (the guest holds it in the client's cap file).
-        frameCap40=new CheckBox(this);frameCap40.setText("Hold 40 FPS in the world (cooler, longer battery; even on the 120 Hz screen; needs the 60 FPS option)");
+        frameCap40=new CheckBox(this);frameCap40.setText("Hold 40 FPS in the world (cooler, longer battery; evenly paced on the 120 Hz screen; needs the 60 FPS option)");
         frameCap40.setTextColor(Color.rgb(221,234,245));frameCap40.setTextSize(13);
         frameCap40.setChecked(ClientRuntime.frameCap40Enabled(this));
         frameCap40.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setFrameCap40Enabled(this,checked);recommendedChanged();});

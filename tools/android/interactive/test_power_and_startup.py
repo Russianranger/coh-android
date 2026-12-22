@@ -246,6 +246,49 @@ class FrameCapReasons(unittest.TestCase):
         self.assertFalse(self.path.exists())
         self.assertIsNone(self.value.frame_cap_trip)
 
+    def test_ci_may_name_another_cap_for_the_wait_and_the_app_never_does(self):
+        """CI's client runs at 10 FPS: with 9 as the player's cap and 8 for the wait the exchange runs there."""
+        self.assertEqual(zoning.trip_fps_cap(), 10)
+        for text, expected in (('8', 8), ('5', 5), ('59', 59), ('', 10), ('4', 10), ('60', 10), ('100', 10),
+                               ('8.0', 10), ('-8', 10), ('eight', 10), (' 8', 10)):
+            with patch.dict(os.environ, {zoning.TRIP_FPS_CAP_ENV: text}):
+                self.assertEqual(zoning.trip_fps_cap(), expected, text)
+        runtime = (ROOT / 'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientRuntime.java').read_text()
+        self.assertNotIn('COH_TRIP_FPS_CAP', runtime)
+        host = (ROOT / 'armport/app/interactive_host.py').read_text()
+        self.assertIn("command.insert(command.index('/usr/bin/python3'), 'COH_FRAME_CAP=9')", host)
+        self.assertIn("command.insert(command.index('/usr/bin/python3'), 'COH_TRIP_FPS_CAP=8')", host)
+
+    def test_the_whole_exchange_as_ci_runs_it(self):
+        """9 held, 8 while a zone loads, 9 again: each change waits for the client's own word."""
+        self.value.ctx.report['armport_gameplay_fps'] = {'requested_cap': 10}
+        log = self.work / 'client' / 'armport_stdio.txt'
+        log.write_text('')
+
+        def client(event, cap):
+            with log.open('a') as stream:
+                stream.write('ARMPORT_FPS_CAP_V1 event=%s cap=%d saved=10 maxfps=%d\n' % (event, cap, cap))
+
+        with patch.dict(os.environ, {zoning.FRAME_CAP_ENV: '9', zoning.TRIP_FPS_CAP_ENV: '8'}):
+            self.assertEqual(self.value.tick_frame_cap(), 9)
+            client('applied', 9)
+            self.value.maps[1] = zone(ready=False)
+            self.value.frame_cap_trip = {'map_id': 1, 'since': time.monotonic()}
+            self.assertIsNone(self.value.tick_frame_cap())          # 9 taken away
+            self.assertIsNone(self.value.tick_frame_cap())          # the client still holds it
+            client('restored', 9)
+            self.assertEqual(self.value.tick_frame_cap(), 8)
+            client('applied', 8)
+            self.value.maps[1]['ready'] = True
+            self.assertIsNone(self.value.tick_frame_cap())
+            client('restored', 8)
+            self.assertEqual(self.value.tick_frame_cap(), 9)
+        record = self.value.zoning_report['frame_cap']
+        self.assertEqual((record['written'], record['removed'], record['client_applied'], record['client_restored']),
+                         (3, 2, 2, 2))
+        self.assertGreaterEqual(record['waited_for_client'], 1)
+        self.assertEqual(record['client_cap'], 10)
+
     def test_a_start_that_failed_or_never_ends_lets_go_of_the_cap(self):
         for change in (lambda: setattr(self.value.maps[1]['process'].process.poll, 'return_value', 1),
                        lambda: self.value.frame_cap_trip.update(since=time.monotonic() - zoning.TRIP_FPS_CAP_SECONDS - 1)):
