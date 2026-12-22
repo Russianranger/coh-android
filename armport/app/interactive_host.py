@@ -1141,6 +1141,37 @@ ZONE_LOAD_STAGES = ('groups.files.done', 'groups.refs.done', 'map.finish.done', 
 GROUP_LOAD_MARKER = 'ARMPORT_GROUP_LOAD_V1 '
 
 
+def client_frame_caps(text, cap_limit=24, run_limit=32):
+    """14.0.18: what the client itself printed about its frame cap, in order.
+
+    `cap_lines`: each ARMPORT_FPS_CAP_V1 line as [line number, text, glued], glued when it follows
+    unfinished output on the same line. `maxfps_runs`: the cap its frame-rate lines name (one
+    every five seconds of frames), as [maxfps, lines, first line number, last line number] for
+    each run of equal values. CI run 51012103939 left it open whether the client went back to
+    its own cap after a zone's wait; these two lists answer that from the client's own words.
+    """
+    caps, runs, lines = [], [], 0
+    for number, line in enumerate(text.splitlines(), 1):
+        position = line.find('ARMPORT_FPS_CAP_V1 ')
+        if position >= 0:
+            lines += 1
+            if len(caps) < cap_limit:
+                caps.append([number, line[position + 19:position + 99], position > 0])
+            continue
+        position = line.find('ARMPORT_FRAME_RATE_V1 ')
+        match = re.search(r'\bmaxfps=(\d{1,3})\b', line[position:]) if position >= 0 else None
+        if match:
+            value = int(match.group(1))
+            if runs and runs[-1][0] == value:
+                runs[-1][1] += 1
+                runs[-1][3] = number
+            elif len(runs) < run_limit:
+                runs.append([value, 1, number, number])
+    if not caps and not runs:
+        return None
+    return {'format': 1, 'cap_line_count': lines, 'cap_lines': caps, 'maxfps_runs': runs}
+
+
 def client_zone_loads(text, limit=3):
     """0.13.80 (client patch 0131): the client's last zone loads, each counted from "map.start".
 
@@ -2065,7 +2096,12 @@ def power_summary(report):
         cap = zoning.get('frame_cap')
         if isinstance(cap, dict):
             result['frame_cap'] = {key: cap.get(key) for key in ('client_cap', 'choice', 'written', 'removed',
-                'client_applied', 'client_restored', 'waited_for_client', 'reasons', 'error')}
+                'client_applied', 'client_restored', 'waited_for_client', 'reasons', 'error',
+                'frame_rate_lines', 'client_maxfps', 'applied_seen_in_frame_rate',
+                'released_seen_in_frame_rate', 'lower_cap_let_go', 'current')}
+            recent = cap.get('recent')
+            if isinstance(recent, list):
+                result['frame_cap']['recent'] = recent[-24:]
         if isinstance(zoning.get('compiled_bins_kept'), dict):
             result['compiled_bins_kept_by_tree'] = {str(key)[-24:]: row for key, row in
                                                     list(zoning['compiled_bins_kept'].items())[:8]}
@@ -2302,6 +2338,7 @@ def guest_timing_summary(evidence):
                     result['client_sound_scripts'] = client_sound_scripts(stdio)
                     result['client_logout_keys'] = client_logout_keys(stdio)
                     result['client_zone_loads'] = client_zone_loads(stdio)
+                    result['client_frame_caps'] = client_frame_caps(stdio)
                 member = 'client-evidence/character-atlas-console.txt'
                 if member in names and archive.getinfo(member).file_size <= 16 * 1024 * 1024:
                     console = archive.read(member).decode('utf-8', errors='replace')
@@ -2326,10 +2363,12 @@ def timing_notices(timings, proot_seccomp, trusted_bins):
                    if original.get(key)}
         single_player = original.get('single_player')
         power = original.get('power')
+        frame_caps = original.get('client_frame_caps')
         loads = original.get('client_zone_loads')
         zone_loads = original.get('zone_server_loads')
         for key, value in original.items():
-            if key in detail or key in servers or key in ('client_zone_loads', 'zone_server_loads', 'single_player', 'power'):
+            if key in detail or key in servers or key in ('client_zone_loads', 'zone_server_loads', 'single_player', 'power',
+                                                          'client_frame_caps'):
                 continue
             if key in ('character_creation', 'character_reopen') and isinstance(value, dict):
                 value = dict(value)
@@ -2353,6 +2392,10 @@ def timing_notices(timings, proot_seccomp, trusted_bins):
         if power:
             lines.append(ci_notice({'session': name, 'power': power})
                          .replace('interactive result', 'power ' + name, 1))
+        if frame_caps:
+            # Its own notice (the power notice is near the 4 KiB limit with the writer's record).
+            lines.append(ci_notice({'session': name, 'client_frame_caps': frame_caps})
+                         .replace('interactive result', 'client frame caps ' + name, 1))
         if loads:
             lines.append(ci_notice({'session': name, 'client_zone_loads': loads})
                          .replace('interactive result', 'client zone loads ' + name, 1))

@@ -180,6 +180,177 @@ class FrameCapFile(unittest.TestCase):
         self.assertEqual(self.cap.record['written'], 2)
 
 
+class FrameCapSecondWitness(unittest.TestCase):
+    """The client's frame-rate line names the cap it draws with: a second witness beside its cap lines.
+
+    CI run 51012103939, the first with the real client: after a zone's wait the client's "restored"
+    line was not read for the rest of the session (788 looks), and the player's cap was never
+    written again. Thor exports of 2026-11-04 and -05 show applied and restored in pairs in the world.
+    """
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name)
+        self.path, self.log, self.clock = self.work / 'armport-fps-cap.txt', self.work / 'armport_stdio.txt', Clock()
+        self.log.write_text('Renderer initialization complete\n')
+        self.cap = scheduler.FrameCap(self.path, self.log, 60, clock=self.clock)
+
+    def say(self, text):
+        with self.log.open('a') as stream:
+            stream.write(text)
+
+    def client(self, event, cap, saved=60):
+        self.say('ARMPORT_FPS_CAP_V1 event=%s cap=%d saved=%d maxfps=%d\n' % (event, cap, saved, cap))
+
+    def frames(self, maxfps, fps=None):
+        self.say('ARMPORT_FRAME_RATE_V1 fps=%.2f frames=300 seconds=5.00 maxfps=%d menu=10\n' % (fps or maxfps, maxfps))
+
+    def step(self, seconds=0.5):
+        self.clock.now += seconds
+        return self.cap.sync()
+
+    def hold(self, value):
+        self.cap.want('choice', value)
+        self.assertEqual(self.step(), value)
+        self.client('applied', value)
+        self.assertEqual(self.step(), value)
+
+    def test_a_restored_line_that_never_comes_is_made_up_for_by_the_frame_rate_line(self):
+        self.hold(40)
+        self.cap.want('trip', 10)
+        self.assertIsNone(self.step())                          # 40 taken away
+        for _ in range(6):
+            self.assertIsNone(self.step())                      # no word from the client: waits
+        self.frames(60)                                         # it draws with its own cap again
+        self.assertEqual(self.step(), 10)
+        self.assertEqual(self.cap.record['released_seen_in_frame_rate'], 1)
+        self.assertEqual(self.cap.record['client_maxfps'], 60)
+        # Back: the trip ends, and again only the frame-rate line tells.
+        self.client('applied', 10, saved=60)
+        self.step()
+        self.cap.want('trip', None)
+        self.assertIsNone(self.step())
+        self.frames(10)                                         # still the cap taken away: not yet
+        self.assertIsNone(self.step())
+        self.assertIsNone(self.step())
+        self.frames(60)
+        self.assertEqual(self.step(), 40)
+        self.assertEqual(self.cap.record['released_seen_in_frame_rate'], 2)
+        self.assertEqual(self.path.read_text(), '40\n')
+
+    def test_a_frame_rate_line_from_before_the_change_does_not_count(self):
+        """Printed while the old cap was still in the file, read just after it was taken away."""
+        self.hold(10)
+        self.cap.want('choice', 40)
+        self.frames(60)                                         # the client's line of five seconds ago
+        self.assertIsNone(self.step())                          # read in the same look that takes 10 away
+        self.frames(60)                                         # printed between that look and the next
+        self.assertIsNone(self.step())                          # the look before it was not after the change
+        self.assertEqual(self.cap.record['released_seen_in_frame_rate'], 0)
+        self.frames(10)
+        self.assertIsNone(self.step())
+        self.frames(60)
+        self.assertEqual(self.step(), 40)
+
+    def test_frames_at_the_files_value_stand_in_for_a_missed_applied_line(self):
+        self.cap.want('trip', 10)
+        self.assertEqual(self.step(), 10)
+        self.step()
+        self.frames(10)                                         # no "applied" was read
+        self.step()
+        self.assertEqual((self.cap.client_value, self.cap.record['applied_seen_in_frame_rate']), (10, 1))
+        self.cap.want('trip', None)
+        self.cap.want('choice', 40)
+        self.assertIsNone(self.step())
+        self.assertIsNone(self.step(2.0))                       # known to hold 10: 40 is not written over it
+        self.assertFalse(self.path.exists())
+        self.client('restored', 10)
+        self.assertEqual(self.step(), 40)
+
+    def test_a_client_that_still_draws_with_a_lower_cap_is_made_to_let_go(self):
+        """The one way to be left at 10 FPS: the file names 40 while the client never let go of 10."""
+        self.cap.want('trip', 10)
+        self.assertEqual(self.step(), 10)                       # written; its "applied" is never read
+        self.cap.want('trip', None)
+        self.cap.want('choice', 40)
+        self.assertIsNone(self.step())                          # 10 taken away
+        self.assertEqual(self.step(), 40)                       # nothing said it was applied: 40 written
+        self.frames(60)
+        self.step()                                             # a line from before: nothing
+        self.frames(10)                                         # but its frames are drawn with 10
+        self.assertIsNone(self.step())                          # the file is taken away once more
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.cap.record['lower_cap_let_go'], 1)
+        self.frames(10)
+        self.assertIsNone(self.step())                          # not before it lets go
+        self.frames(60)                                         # it has: 40 is written in the same look
+        self.assertEqual(self.step(), 40)
+        self.frames(60)                                         # printed before it looked at the file again
+        self.assertEqual(self.step(), 40)
+        self.frames(40)
+        self.assertEqual(self.step(), 40)
+        self.frames(40)
+        self.assertEqual(self.step(), 40)
+        self.assertEqual(self.cap.record['lower_cap_let_go'], 1)
+        self.assertEqual(self.cap.client_value, 40)
+
+    def test_the_players_own_lower_maxfps_is_left_alone_until_it_changes(self):
+        """/maxfps 10 by hand looks the same in the line; nothing is forced, and 40 comes back after it."""
+        self.cap.want('trip', 10)
+        self.step()
+        self.client('applied', 10)
+        self.step()
+        self.cap.want('trip', None)
+        self.cap.want('choice', 40)
+        self.step()
+        self.client('restored', 10)
+        self.assertEqual(self.step(), 40)
+        for _ in range(3):
+            self.frames(10)                                     # the player typed /maxfps 10
+            self.step()
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.cap.record['lower_cap_let_go'], 1)
+        self.frames(60)                                         # and later 60
+        self.step()
+        self.assertEqual(self.step(), 40)
+
+    def test_a_cap_line_glued_to_unfinished_output_is_read(self):
+        self.cap.want('choice', 40)
+        self.assertEqual(self.step(), 40)
+        self.say('Loading zone .......ARMPORT_FPS_CAP_V1 event=applied cap=40 saved=60 maxfps=40\n')
+        self.step()
+        self.assertEqual((self.cap.client_value, self.cap.record['client_applied']), (40, 1))
+        self.cap.want('choice', None)
+        self.assertIsNone(self.step())
+        self.say('...ARMPORT_FPS_CAP_V1 event=restored cap=40 saved=60 maxfps=60\n')
+        self.step()
+        self.assertEqual((self.cap.client_value, self.cap.record['client_restored']), (None, 1))
+
+    def test_the_record_keeps_what_happened_in_order(self):
+        self.hold(40)
+        self.cap.want('trip', 10)
+        self.step()
+        self.client('restored', 40)
+        self.step()
+        events = [row[1:] for row in self.cap.record['recent']]
+        self.assertEqual(events, [['written', 40], ['applied', 40], ['removed', 40], ['restored', '40'], ['written', 10]])
+        self.assertTrue(all(type(row[0]) is float for row in self.cap.record['recent']))
+        for _ in range(40):
+            self.cap._note('x', 1)
+        self.assertEqual(len(self.cap.record['recent']), scheduler.FRAME_CAP_RECENT)
+
+    def test_without_frame_rate_lines_nothing_changes(self):
+        self.hold(40)
+        self.cap.want('trip', 10)
+        self.assertIsNone(self.step())
+        for _ in range(20):
+            self.assertIsNone(self.step())
+        self.assertEqual(self.cap.record['frame_rate_lines'], 0)
+        self.client('restored', 40)
+        self.assertEqual(self.step(), 10)
+
+
 def zone(ready):
     process = SimpleNamespace(process=Mock(), overflow=False, output=bytearray())
     process.process.poll.return_value = None

@@ -578,16 +578,33 @@ def program_cpu(proc_root=Path('/proc')):
 
 
 # 14.0.18: one writer for the client's frame cap file (client patch 0121) ---------------------------
-# The client reads the file once a second. A value below its own cap is applied and remembered
-# ("applied"); only when the file is gone at a later look does it go back ("restored"). A value that
-# changes while one is applied is not followed. So a different value may only be written after the
-# client has said it went back, or when it never applied the one before; the client prints both
-# events to its output file, which is read here. The same value may be written again at once.
+# The client reads the file once a second, in its frame loop only (not while it connects to a zone
+# or loads one). A value below its own cap is applied and remembered ("applied"); only when the
+# file is gone at a later look does it go back ("restored"). A value that changes while one is
+# applied is not followed. So a different value may only be written after the client has let go
+# of the one before. Two things the client prints say so, and either is enough:
+#   its cap file lines (ARMPORT_FPS_CAP_V1 event=applied|restored|kept_user_change), and
+#   its frame-rate line every five seconds of frames (ARMPORT_FRAME_RATE_V1 ... maxfps=N), which
+#   names the cap it draws with: another number than the one taken away means it has let go.
+# CI run 51012103939 (the first with the real client): a "restored" line was not read for the rest
+# of a session, and the player's own cap was never written again. The frame-rate line is the
+# second witness since then, and it also shows a client that still draws with a lower cap than
+# the file names (the file is then taken away once more, so that the client lets go).
 FRAME_CAP_MIN, FRAME_CAP_MAX = 5, 60
 FRAME_CAP_LOG_PREFIX = 'ARMPORT_FPS_CAP_V1 '
+FRAME_RATE_LOG_PREFIX = 'ARMPORT_FRAME_RATE_V1 '
 FRAME_CAP_LOG_READ = 256 * 1024
 FRAME_CAP_SETTLE_SECONDS = 0.4          # between taking the file away and writing another value
 FRAME_CAP_BLIND_SECONDS = 3.0           # the same, when the client's output cannot be read
+FRAME_CAP_RECENT = 24
+
+
+def _line_fields(text, prefix):
+    """The key=value fields after `prefix` anywhere in a line (a line may follow unfinished output), or None."""
+    position = text.find(prefix)
+    if position < 0:
+        return None
+    return dict(part.split('=', 1) for part in text[position + len(prefix):].split() if '=' in part)
 
 
 class FrameCap:
@@ -600,9 +617,21 @@ class FrameCap:
         self.client_value = None            # what the client says it holds (its own lines)
         self.unconfirmed = None             # a value taken away that the client may still hold
         self.removed_at, self.log_offset, self.log_seen = None, 0, False
-        self.record = {'format': 1, 'policy': 'lowest_cap_of_all_reasons_one_writer_v1', 'client_cap': self.base,
+        self.started = clock()
+        self.changed_at = None              # when the file was last written or taken away
+        self.previous_read_at = None        # when the client's output was last looked at
+        self.written_values = set()
+        self.stuck = None                   # a lower cap the client still draws with, to be let go
+        self.record = {'format': 2, 'policy': 'lowest_cap_of_all_reasons_one_writer_v2', 'client_cap': self.base,
                        'written': 0, 'removed': 0, 'client_applied': 0, 'client_restored': 0,
-                       'waited_for_client': 0, 'reasons': {}, 'current': None, 'error': None}
+                       'waited_for_client': 0, 'reasons': {}, 'current': None, 'error': None,
+                       'frame_rate_lines': 0, 'client_maxfps': None, 'applied_seen_in_frame_rate': 0,
+                       'released_seen_in_frame_rate': 0, 'lower_cap_let_go': 0, 'recent': []}
+
+    def _note(self, what, value):
+        rows = self.record['recent']
+        rows.append([round(self.clock() - self.started, 1), what, value])
+        del rows[:-FRAME_CAP_RECENT]
 
     def want(self, reason, cap):
         """A reason asks for `cap` frames a second (5 to 60), or with None stops asking."""
@@ -619,16 +648,40 @@ class FrameCap:
         # A cap at or above the client's own changes nothing there; no file for it.
         return value if value is not None and value < self.base else None
 
+    def _frame_rate_says(self, value):
+        """A frame-rate line printed after the file last changed: the cap the client draws with."""
+        if self.file_value is not None:
+            if value == self.file_value:
+                if self.client_value != value:
+                    self.client_value = value
+                    self.record['applied_seen_in_frame_rate'] += 1
+                    self._note('frames_at_file_value', value)
+            elif value < self.file_value and value in self.written_values:
+                self.stuck = value          # it never let go of a lower cap written before
+        else:
+            held = self.client_value if self.client_value is not None else self.unconfirmed
+            if held is not None and value != held:
+                self.client_value = self.unconfirmed = None
+                self.record['released_seen_in_frame_rate'] += 1
+                self._note('frames_without_the_cap', value)
+
     def _read_log(self):
         if self.log_path is None:
             return
+        now = self.clock()
+        # Lines read now were printed after the look before this one; they tell about the file as
+        # it is only when that look came after the file's last change.
+        after_change = (self.previous_read_at is not None
+                        and (self.changed_at is None or self.previous_read_at > self.changed_at))
+        self.previous_read_at = now
         try:
             size = self.log_path.stat().st_size
         except OSError:
             return
         if size < self.log_offset:
             # A new client process began the file again: it holds no cap.
-            self.log_offset, self.client_value, self.unconfirmed = 0, None, None
+            self.log_offset, self.client_value, self.unconfirmed, self.stuck = 0, None, None, None
+            after_change = False
         if size == self.log_offset:
             self.log_seen = True
             return
@@ -645,15 +698,24 @@ class FrameCap:
         skipped = start > self.log_offset
         self.log_offset, self.log_seen = start + end + 1, True
         for text in data[:end].decode('utf-8', 'replace').splitlines():
-            if not text.startswith(FRAME_CAP_LOG_PREFIX):
+            fields = _line_fields(text, FRAME_CAP_LOG_PREFIX)
+            if fields is not None:
+                if fields.get('event') == 'applied' and fields.get('cap', '').isdigit():
+                    self.client_value = int(fields['cap'])
+                    self.record['client_applied'] += 1
+                    self._note('applied', self.client_value)
+                elif fields.get('event') in ('restored', 'kept_user_change'):
+                    self.client_value, self.unconfirmed = None, None
+                    self.record['client_restored'] += 1
+                    self._note(fields['event'], fields.get('cap'))
                 continue
-            fields = dict(part.split('=', 1) for part in text[len(FRAME_CAP_LOG_PREFIX):].split() if '=' in part)
-            if fields.get('event') == 'applied' and fields.get('cap', '').isdigit():
-                self.client_value = int(fields['cap'])
-                self.record['client_applied'] += 1
-            elif fields.get('event') in ('restored', 'kept_user_change'):
-                self.client_value, self.unconfirmed = None, None
-                self.record['client_restored'] += 1
+            fields = _line_fields(text, FRAME_RATE_LOG_PREFIX)
+            if fields is not None and fields.get('maxfps', '').isdigit():
+                value = int(fields['maxfps'])
+                self.record['frame_rate_lines'] += 1
+                self.record['client_maxfps'] = value
+                if after_change and not skipped:
+                    self._frame_rate_says(value)
         if skipped:
             self.log_seen = False           # lines were passed over: trust the clock, not the lines
 
@@ -666,6 +728,19 @@ class FrameCap:
                 # Each client start removes the file (armport_interactive): a second attempt's
                 # process would otherwise run without the cap this writer believes is there.
                 self.file_value = None
+            if self.stuck is not None:
+                if self.file_value is not None and self.stuck < self.file_value:
+                    # The client's frames are drawn with a lower cap than the file names: it holds
+                    # that one still. Without the file it lets go at its next look; then the wanted
+                    # value is written again (below).
+                    self.client_value, self.unconfirmed, self.removed_at = self.stuck, None, now
+                    self.path.unlink(missing_ok=True)
+                    self.file_value, self.changed_at = None, now
+                    self.record['lower_cap_let_go'] += 1
+                    self._note('file_taken_away_for_lower_cap', self.stuck)
+                self.stuck = None
+                self.record['current'] = self.file_value
+                return self.file_value
             if target == self.file_value:
                 self.record['current'] = self.file_value
                 return self.file_value
@@ -673,8 +748,9 @@ class FrameCap:
                 # The client may hold this value: whether it does is known at the next step.
                 self.unconfirmed, self.removed_at = self.file_value, now
                 self.path.unlink(missing_ok=True)
-                self.file_value = None
+                self.file_value, self.changed_at = None, now
                 self.record['removed'] += 1
+                self._note('removed', self.unconfirmed)
             elif target is not None:
                 holds = self.client_value if self.client_value is not None else None
                 since = now - self.removed_at if self.removed_at is not None else float('inf')
@@ -690,8 +766,10 @@ class FrameCap:
                     staged.unlink(missing_ok=True)
                     staged.write_text(str(target) + '\n')
                     os.replace(staged, self.path)
-                    self.file_value = target
+                    self.file_value, self.changed_at = target, now
+                    self.written_values.add(target)
                     self.record['written'] += 1
+                    self._note('written', target)
             self.record['current'] = self.file_value
         except OSError as failure:
             self.record['error'] = (type(failure).__name__ + ': ' + str(failure))[:160]
