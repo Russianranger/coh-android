@@ -204,26 +204,29 @@ ZONE_DISPLAY_NAMES = {
 STATION_FPS_CAP = 10
 STATION_FPS_CAP_PHASES = ('baseline', 'map_ready')
 # 14.0.18: one writer keeps the lowest cap any reason asks for (scheduler.FrameCap).
-# Thor 14.0.16: the client drew its waiting screen at 60 FPS while the zone it waited for loaded
-# beside it (the map load took 25 s; alone it takes 12 to 15), and went on drawing 60 frames a
-# second with the app in the background. COH_FRAME_CAP is the player's own choice (40).
-# Both holds use 10, the rate the game itself keeps in its menus and for a window that is not in
-# front (and the station wait's since 0.13.x): a rate this client has run at for hours on the Thor.
-TRIP_FPS_CAP = 10
+# COH_FRAME_CAP is the player's own choice (40: three refreshes of the Thor's 120 Hz screen).
+# While the app is not on screen the game is held at 10, the rate it keeps in its own menus (and
+# the station wait's since 0.13.51): nothing lowered its rate there, because its window is always
+# in front for the game.
+#
+# A hold while the game waits for a zone is built and OFF on the device. It was meant for the 26 s
+# Atlas Park took on 2026-12-20 "beside a client drawing 60 frames": that wait was at the
+# character list, where the client's own lines show 10 FPS (its menu cap); the two waits in the
+# world that day were 2.2 s and 0.5 s. No wait in the world has been measured against it, and a
+# lower rate there is seen by the player. CI names a cap (COH_TRIP_FPS_CAP=8, with 9 as the
+# player's cap, both below the 10 its software client runs at), so that the whole exchange with
+# the real client (written, applied, taken away, restored, written again) runs in every CI trip.
 TRIP_FPS_CAP_SECONDS = 120          # a wait that never ends does not hold the cap for ever
 BACKGROUND_FPS_CAP = 10
-# CI's client draws in software at 10 FPS, so neither hold is below its own cap and the file would
-# never be written there. CI asks for a cap of 9 and names 8 here: the whole exchange with the real
-# client (written, applied, taken away, restored, written again) then runs in every CI trip.
 TRIP_FPS_CAP_ENV = 'COH_TRIP_FPS_CAP'
 
 
 def trip_fps_cap():
-    """The cap while the game waits for a zone: 10, or the whole number 5 to 59 CI names."""
+    """The cap while the game waits for a zone: the whole number 5 to 59 that is named, else None (no hold)."""
     text = os.environ.get(TRIP_FPS_CAP_ENV, '')
     if text.isdecimal() and len(text) <= 2 and scheduler.FRAME_CAP_MIN <= int(text) < scheduler.FRAME_CAP_MAX:
         return int(text)
-    return TRIP_FPS_CAP
+    return None
 FRAME_CAP_ENV = 'COH_FRAME_CAP'
 PROGRAM_CPU_INTERVAL_SECONDS = 30
 PROGRAM_CPU_SAMPLES = 240
@@ -2539,8 +2542,8 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                           requested_after_seconds=round(now - record['started_monotonic'], 3))
             if owned.get('ready') is not True:
                 self.initial_zone_event('starting', map_id)
-                # 14.0.18: the game waits for this zone from now (2026-12-20: 41 s beside its
-                # compiling server); its waiting screen is held at 10 FPS until the zone is ready.
+                # 14.0.18: the game waits for this zone from now (a hold only when a cap is
+                # named: trip_fps_cap; the client is at its menu's 10 FPS here in any case).
                 self.frame_cap_trip = {'map_id': map_id, 'since': now}
         if owned.get('ready') is True:
             if self.initial_zone_pending() is not True:
@@ -3657,15 +3660,17 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         """Every half second: the lowest cap any reason asks for goes to the client's cap file.
 
         Reasons: the player's own choice (COH_FRAME_CAP), a trip that is being prepared at a
-        station, a zone the game asked for that is still loading, and the app being in the
-        background. Never the session's failure.
+        station, the app being in the background, and, only when a cap is named for it
+        (trip_fps_cap, CI), a zone the game asked for that is still loading. Never the
+        session's failure.
         """
         try:
             writer = self.frame_cap_writer()
             if writer is None:
                 return None
             now = time.monotonic()
-            writer.want('trip', trip_fps_cap() if self.trip_cap_wanted(now) else None)
+            waiting, trip = self.trip_cap_wanted(now), trip_fps_cap()
+            writer.want('trip', trip if waiting and trip is not None else None)
             writer.want('background', None if self.read_app_visibility() else BACKGROUND_FPS_CAP)
             before = writer.file_value
             value = writer.sync()
@@ -4536,9 +4541,10 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         self.stock_start_began = None
         received = time.monotonic()
         self.memory_mark('zone_request_%d' % map_id)
-        # 14.0.18: the client's waiting screen at 10 FPS from now until this zone is ready. The file
-        # is written here when no other cap is in it (nothing below looks at it until the launch);
-        # with the player's own cap held, the change begins at the next half-second look.
+        # 14.0.18: the game waits for this zone from now until it is ready (a hold only when a cap
+        # is named: trip_fps_cap). The file is written here when no other cap is in it (nothing
+        # below looks at it until the launch); with the player's own cap held, the change begins
+        # at the next half-second look.
         self.frame_cap_trip = {'map_id': map_id, 'since': received}
         if getattr(getattr(self, 'frame_cap', None), 'file_value', None) is None:
             self.tick_frame_cap()

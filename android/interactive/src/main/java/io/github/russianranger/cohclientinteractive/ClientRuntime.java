@@ -2022,7 +2022,8 @@ public final class ClientRuntime {
     }
     public int zoningCurrentMap(){return zoning.currentMap();}
     /** 14.0.18: the guest holds the game at 10 frames a second while the app is not on screen
-     *  (it drew 60 a second in the background). A small file in the session's state folder, as
+     *  (nothing lowered its rate there: for the game its window is always in front). A small
+     *  file in the session's state folder, as
      *  the memory warning, written off the calling thread at every change the service passes on
      *  (beside setUiVisible). Two changes close together each have a writer: only the one that
      *  carries the newest answer writes, so the file never ends on an older answer than the

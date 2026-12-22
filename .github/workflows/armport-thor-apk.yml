@@ -342,9 +342,8 @@ jobs:
           - New option "Hold 40 FPS in the world" (off): each frame stays for three refreshes of
             the 120 Hz upper screen, and the game, the display server and the app do two thirds
             of the work of 60. Needs the 60 FPS option.
-          - The game is held at 10 FPS, its own menu rate, while it shows its waiting screen for a
-            zone that is still loading (the zone loaded in 25 s beside a client drawing 60 frames;
-            12 to 15 s alone) and while the app is not on screen (it drew 60 a second there).
+          - The game is held at 10 FPS, its own menu rate, while the app is not on screen (nothing
+            lowered its rate there: for the game its window is always in front).
           - The DbServer waits for the network while nothing is pending instead of looking 900
             times a second (option "Servers rest while idle", on). A packet still ends the wait at
             once. Rebuilt DbServer (run 50944397153).
@@ -369,13 +368,17 @@ jobs:
             (the first on 2026-12-27, the runtime stage's on 2026-12-30). They are now release
             files (pipeline-inputs-v1), fetched and checked by SHA-256.
           - Not in this release: empty zone servers still tick 30 times a second; frames over
-            shared memory and Wine waits without its server need a rebuilt runtime. Preparing the
-            zone earlier was dropped: on a normal day the zone server is ready 38 to 45 s after
-            its start, before the game asks for it (the earlier figure was read from the wrong
-            record). The auction house waits for the next release.
+            shared memory and Wine waits without its server need a rebuilt runtime. Two items of
+            the review were dropped because I had misread their evidence. Preparing the zone
+            earlier: on a normal day the zone server is ready 38 to 45 s after its start, before
+            the game asks for it. A lower frame rate while a zone loads (built, left off): the
+            26 s Atlas Park took on 2026-12-20 were at the character list, where the game
+            already draws 10 frames a second; the two waits in the world that day were 2.2 s and
+            0.5 s. The auction house waits for the next release.
           - Not shown in CI: any saving on the Thor; the remembered GPU check (CI draws in
-            software); the 40 FPS hold, the background hold and the frame-rate hint (CI has no
-            Android app); the kept definitions across two launches.
+            software); the background hold and the frame-rate hint (CI has no Android app); 40 FPS
+            itself (CI's game runs at 10 FPS; CI runs the cap file with 9 and 8 instead); the kept
+            definitions across two launches.
 
           From 14.0.17 (owner on the Thor, 2026-12-19 and -20, on 14.0.16: "entered the supergroup
           base and shortly after the game crashed"; CPU "high 60s, low 70s, especially in Mercy

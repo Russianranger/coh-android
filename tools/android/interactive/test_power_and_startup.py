@@ -406,22 +406,47 @@ class FrameCapReasons(unittest.TestCase):
                 self.assertIsNone(self.value.tick_frame_cap(), text)
             self.assertNotIn('choice', self.value.frame_cap.wants)
 
-    def test_a_zone_the_game_asked_for_holds_ten_frames_until_it_is_ready(self):
-        """2026-12-20: Atlas Park's map load took 25 s beside a client drawing its waiting screen at 60."""
+    def test_on_the_device_a_zone_wait_holds_nothing(self):
+        """The 26 s Atlas Park took on 2026-12-20 were at the character list, where the client's own
+        lines show 10 FPS; the waits in the world that day were 2.2 s and 0.5 s. Nothing was measured
+        against a wait in the world, so no cap is named there and the file is not touched."""
+        os.environ.pop(zoning.TRIP_FPS_CAP_ENV, None)
+        self.assertIsNone(zoning.trip_fps_cap())
         self.value.maps[1] = zone(ready=False)
         self.value.frame_cap_trip = {'map_id': 1, 'since': time.monotonic()}
-        self.assertEqual(self.value.tick_frame_cap(), zoning.TRIP_FPS_CAP)
-        self.assertEqual(self.path.read_text(), '10\n')
+        self.assertIsNone(self.value.tick_frame_cap())
+        self.assertFalse(self.path.exists())
+        self.assertNotIn('trip', self.value.frame_cap.record['reasons'])
+        self.assertIsNotNone(self.value.frame_cap_trip)         # the wait itself is still followed
         self.value.maps[1]['ready'] = True
         self.assertIsNone(self.value.tick_frame_cap())
+        self.assertIsNone(self.value.frame_cap_trip)
+        # The player's own cap stays through a wait.
+        self.value.frame_cap = None
+        with patch.dict(os.environ, {zoning.FRAME_CAP_ENV: '40'}):
+            self.value.maps[1] = zone(ready=False)
+            self.value.frame_cap_trip = {'map_id': 1, 'since': time.monotonic()}
+            self.assertEqual(self.value.tick_frame_cap(), 40)
+            self.assertEqual(self.value.tick_frame_cap(), 40)
+        self.assertEqual(self.value.frame_cap.record['removed'], 0)
+
+    def test_a_zone_wait_holds_the_named_cap_until_the_zone_is_ready(self):
+        with patch.dict(os.environ, {zoning.TRIP_FPS_CAP_ENV: '10'}):
+            self.value.maps[1] = zone(ready=False)
+            self.value.frame_cap_trip = {'map_id': 1, 'since': time.monotonic()}
+            self.assertEqual(self.value.tick_frame_cap(), 10)
+            self.assertEqual(self.path.read_text(), '10\n')
+            self.value.maps[1]['ready'] = True
+            self.assertIsNone(self.value.tick_frame_cap())
         self.assertFalse(self.path.exists())
         self.assertIsNone(self.value.frame_cap_trip)
 
     def test_ci_may_name_another_cap_for_the_wait_and_the_app_never_does(self):
         """CI's client runs at 10 FPS: with 9 as the player's cap and 8 for the wait the exchange runs there."""
-        self.assertEqual(zoning.trip_fps_cap(), 10)
-        for text, expected in (('8', 8), ('5', 5), ('59', 59), ('', 10), ('4', 10), ('60', 10), ('100', 10),
-                               ('8.0', 10), ('-8', 10), ('eight', 10), (' 8', 10)):
+        os.environ.pop(zoning.TRIP_FPS_CAP_ENV, None)
+        self.assertIsNone(zoning.trip_fps_cap())
+        for text, expected in (('8', 8), ('5', 5), ('59', 59), ('', None), ('4', None), ('60', None), ('100', None),
+                               ('8.0', None), ('-8', None), ('eight', None), (' 8', None)):
             with patch.dict(os.environ, {zoning.TRIP_FPS_CAP_ENV: text}):
                 self.assertEqual(zoning.trip_fps_cap(), expected, text)
         runtime = (ROOT / 'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientRuntime.java').read_text()
@@ -461,32 +486,34 @@ class FrameCapReasons(unittest.TestCase):
         self.assertEqual(record['client_cap'], 10)
 
     def test_a_start_that_failed_or_never_ends_lets_go_of_the_cap(self):
-        for change in (lambda: setattr(self.value.maps[1]['process'].process.poll, 'return_value', 1),
-                       lambda: self.value.frame_cap_trip.update(since=time.monotonic() - zoning.TRIP_FPS_CAP_SECONDS - 1)):
-            self.value.maps[1] = zone(ready=False)
-            self.value.frame_cap_trip = {'map_id': 1, 'since': time.monotonic()}
-            self.assertEqual(self.value.tick_frame_cap(), 10)
-            change()
-            self.assertIsNone(self.value.tick_frame_cap())
-            self.assertIsNone(self.value.frame_cap_trip)
+        with patch.dict(os.environ, {zoning.TRIP_FPS_CAP_ENV: '10'}):
+            for change in (lambda: setattr(self.value.maps[1]['process'].process.poll, 'return_value', 1),
+                           lambda: self.value.frame_cap_trip.update(since=time.monotonic() - zoning.TRIP_FPS_CAP_SECONDS - 1)):
+                self.value.maps[1] = zone(ready=False)
+                self.value.frame_cap_trip = {'map_id': 1, 'since': time.monotonic()}
+                self.assertEqual(self.value.tick_frame_cap(), 10)
+                change()
+                self.assertIsNone(self.value.tick_frame_cap())
+                self.assertIsNone(self.value.frame_cap_trip)
 
     def test_the_cap_holds_while_room_is_made_before_the_launch(self):
         """The client waits from the request on; the zone's process exists only after the old one has gone."""
-        self.value.maps.pop(1, None)
-        self.value.frame_cap_trip = {'map_id': 1, 'since': time.monotonic()}
-        self.assertEqual(self.value.tick_frame_cap(), 10)
-        self.assertIsNotNone(self.value.frame_cap_trip)
-        self.value.maps[1] = zone(ready=False)                  # launched
-        self.assertEqual(self.value.tick_frame_cap(), 10)
-        self.value.maps[1]['ready'] = True
-        self.assertIsNone(self.value.tick_frame_cap())
-        # A request that never gets a process does not hold the cap for ever.
-        self.value.maps.pop(1)
-        self.value.frame_cap_trip = {'map_id': 1, 'since': time.monotonic() - zoning.TRIP_FPS_CAP_SECONDS - 1}
-        self.assertIsNone(self.value.tick_frame_cap())
+        with patch.dict(os.environ, {zoning.TRIP_FPS_CAP_ENV: '10'}):
+            self.value.maps.pop(1, None)
+            self.value.frame_cap_trip = {'map_id': 1, 'since': time.monotonic()}
+            self.assertEqual(self.value.tick_frame_cap(), 10)
+            self.assertIsNotNone(self.value.frame_cap_trip)
+            self.value.maps[1] = zone(ready=False)                  # launched
+            self.assertEqual(self.value.tick_frame_cap(), 10)
+            self.value.maps[1]['ready'] = True
+            self.assertIsNone(self.value.tick_frame_cap())
+            # A request that never gets a process does not hold the cap for ever.
+            self.value.maps.pop(1)
+            self.value.frame_cap_trip = {'map_id': 1, 'since': time.monotonic() - zoning.TRIP_FPS_CAP_SECONDS - 1}
+            self.assertIsNone(self.value.tick_frame_cap())
 
-    def test_the_first_zone_started_early_holds_the_cap_from_the_games_request(self):
-        """2026-12-20: the game asked for Mercy Island 41 s before its server, compiling, was ready."""
+    def test_the_first_zone_started_early_is_followed_from_the_games_request(self):
+        """A hold only where a cap is named (CI); the client is at its menu's 10 FPS there in any case."""
         source = (ROOT / 'android/guest/character_zoning.py').read_text()
         early = source.index('def _tick_early_zone(self, supervisor):')
         asked = source.index("self.initial_zone_event('starting', map_id)", early)
