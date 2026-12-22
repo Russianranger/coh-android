@@ -248,15 +248,19 @@ def market_probe_requested():
             and (os.environ.get('COH_SINGLE_PLAYER_PROBE_PART') or 'both') in ('both', 'unlock'))
 
 
+MARKET_PROBE_COMMANDS = ('/auc_getinv', '/ah')
+
+
 def market_probe_actions():
     """The auction house as far as typed commands reach it: the hero's slots asked for by command,
     then the window opened (the client asks the DbServer for the slots and the item counts) and
     closed again. A bid or a listing needs the window's own buttons; CI places none."""
-    return [('key', 0xff0d, 'open_market_slots_chat'), ('command', '/auc_getinv', 'type_market_slots'),
+    slots, window = MARKET_PROBE_COMMANDS
+    return [('key', 0xff0d, 'open_market_slots_chat'), ('command', slots, 'type_market_slots'),
             ('key', 0xff0d, 'submit_market_slots'), ('pause', 3, 'settle_market_slots'),
-            ('key', 0xff0d, 'open_auction_house_chat'), ('command', '/ah', 'type_open_auction_house'),
+            ('key', 0xff0d, 'open_auction_house_chat'), ('command', window, 'type_open_auction_house'),
             ('key', 0xff0d, 'submit_open_auction_house'), ('pause', 8, 'settle_auction_house_open'),
-            ('key', 0xff0d, 'open_close_auction_house_chat'), ('command', '/ah', 'type_close_auction_house'),
+            ('key', 0xff0d, 'open_close_auction_house_chat'), ('command', window, 'type_close_auction_house'),
             ('key', 0xff0d, 'submit_close_auction_house'), ('pause', 3, 'settle_auction_house_closed'),
             ('move', (600, 100), 'pointer_back_after_auction_house')]
 
@@ -384,8 +388,12 @@ class ReopenInteraction(character.CharacterInteraction):
     HERO_SLOT = (200, 72)               # the first row of the character list (run 47088145838)
 
     def fixture_text(self, connection, value):
+        # 14.0.19: the two commands of the market probe. The first chain's Primalist stage (run
+        # 51180749106) ended at "/auc_getinv" with "Unexpected graphical fixture text": the probe
+        # listed them and this list did not (armport/tests/test_local_market.py now types every
+        # listed command through this method).
         if value in ('/stuck', '/enterbase', '/exitbase', COMPLETE_MISSION, '/bind_load', QUIT_TO_LIST, SCREEN_ASK) or value.startswith(('/mapmove ', '/startmission ', '/exitmission',
-                                                                  '/sgcreate ')):
+                                                                  '/sgcreate ')) or value in MARKET_PROBE_COMMANDS:
             for letter in value: character.key(connection, ord(letter))
         else:
             super().fixture_text(connection, value)

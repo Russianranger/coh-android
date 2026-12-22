@@ -412,6 +412,42 @@ class AppAndCi(unittest.TestCase):
             self.assertFalse(host.local_market_requested() or reopen.market_probe_requested())
             self.assertNotIn('/ah', [action[1] for action in reopen.stock_travel_actions() if action[0] == 'command'])
 
+    def test_the_driver_types_every_command_its_action_lists_name(self):
+        """The first chain of 14.0.19 lost its Primalist stage here (run 51180749106, in the reopen):
+        the market probe listed /auc_getinv and /ah, and the driver's own list of the commands it may
+        type did not hold them ("Unexpected graphical fixture text"). Every command of every action
+        list the reopen driver can be given is typed through the driver's own method here."""
+        import character_reopen_host_smoke as reopen
+        driver = reopen.ReopenInteraction.__new__(reopen.ReopenInteraction)
+        names = ('COH_SINGLE_PLAYER_PROBE', 'COH_SINGLE_PLAYER_PROBE_PART', reopen.BASE_PROBE_ENV, reopen.MISSION_PROBE_ENV,
+                 reopen.CONTROLLER_PROBE_ENV, reopen.RELOG_PROBE_ENV)
+        clean = {name: '' for name in names}
+        settings = ({}, {'COH_SINGLE_PLAYER_PROBE': '1'},
+                    {'COH_SINGLE_PLAYER_PROBE': '1', 'COH_SINGLE_PLAYER_PROBE_PART': 'unlock'},
+                    {'COH_SINGLE_PLAYER_PROBE': '1', 'COH_SINGLE_PLAYER_PROBE_PART': 'primalist'},
+                    {reopen.MISSION_PROBE_ENV: '1', reopen.CONTROLLER_PROBE_ENV: '1', reopen.RELOG_PROBE_ENV: '1'},
+                    {reopen.BASE_PROBE_ENV: '1'}, {reopen.RELOG_PROBE_ENV: '1'})
+        typed, lists = set(), 0
+        for setting in settings:
+            for stock_travel, switch in ((True, False), (True, True), (False, False)):
+                with patch.dict(os.environ, dict(clean, **setting)):
+                    actions = list(reopen.reopen_actions(stock_travel=stock_travel, switch=switch)) + reopen.screen_ask_actions()
+                lists += 1
+                for action in actions:
+                    if action[0] != 'command':
+                        continue
+                    with patch.object(reopen.character, 'key') as key:
+                        reopen.ReopenInteraction.fixture_text(driver, object(), action[1])      # raises for a text it may not type
+                    self.assertEqual(''.join(chr(call.args[1]) for call in key.call_args_list), action[1], action[2])
+                    typed.add(action[1])
+        self.assertEqual(lists, 21)
+        self.assertLessEqual({'/auc_getinv', '/ah', '/stuck', '/quittologin', '/mapmove 101', '/exitmission', reopen.SCREEN_ASK}, typed)
+        self.assertEqual(set(reopen.MARKET_PROBE_COMMANDS), {'/auc_getinv', '/ah'})
+        # A text that no list names is still refused.
+        for text in ('/ah now', '/auc_reminv 1', 'hello'):
+            with patch.object(reopen.character, 'key'), self.assertRaises(Exception):
+                reopen.ReopenInteraction.fixture_text(driver, object(), text)
+
     def test_a_session_with_the_market_must_show_it_on_and_one_login(self):
         import interactive_host as host
         good = {'format': 1, 'requested': True, 'supported_by_the_dbserver': True, 'enabled': True, 'reason': None,
