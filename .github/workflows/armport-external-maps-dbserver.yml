@@ -40,12 +40,11 @@ jobs:
         with:
           persist-credentials: false
           lfs: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: wine-dbserver-package
-          path: out/base-dbserver
-          run-id: 36460867428
-          github-token: ${{ github.token }}
+      - name: Take wine-dbserver-package from the pinned release files (was the artifact of run 36460867428)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: python tools/pinned_inputs.py fetch wine-dbserver-package 36460867428 out/base-dbserver
       - name: Stage the shipped layers and the external map requests
         shell: pwsh
         run: |

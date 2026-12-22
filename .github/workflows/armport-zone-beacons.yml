@@ -294,7 +294,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - id: pinned-coh-assets-resource-inputs
+        name: Take coh-assets-resource-inputs from the pinned release files when this run is pinned
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: python tools/pinned_inputs.py fetch --optional coh-assets-resource-inputs $env:RESOURCE_RUN_ID out/resources
       - uses: actions/download-artifact@v4
+        if: steps.pinned-coh-assets-resource-inputs.outputs.fetched != 'true'
         with:
           name: coh-assets-resource-inputs
           path: out/resources
@@ -403,7 +410,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - id: pinned-coh-assets-resource-inputs
+        name: Take coh-assets-resource-inputs from the pinned release files when this run is pinned
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: python tools/pinned_inputs.py fetch --optional coh-assets-resource-inputs $env:RESOURCE_RUN_ID out/resources
       - uses: actions/download-artifact@v4
+        if: steps.pinned-coh-assets-resource-inputs.outputs.fetched != 'true'
         with:
           name: coh-assets-resource-inputs
           path: out/resources

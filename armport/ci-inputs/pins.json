@@ -1,0 +1,184 @@
+{
+ "format": 1,
+ "inputs": [
+  {
+   "artifact": "armport-external-maps-dbserver",
+   "bytes": 1742953,
+   "files": 3,
+   "parts": [
+    {
+     "asset_id": 918698707,
+     "bytes": 1751040,
+     "name": "armport-external-maps-dbserver-41883310382.tar.000",
+     "sha256": "5aef21ebd781ae9fe0c6add422aceacacef00a3cc667c759cbc0b0312ab40527"
+    }
+   ],
+   "run_id": 41883310382,
+   "tar_bytes": 1751040,
+   "tar_sha256": "5aef21ebd781ae9fe0c6add422aceacacef00a3cc667c759cbc0b0312ab40527",
+   "tree_sha256": "ea6e24fca81ac58c251f25cb58a628147284817511771906c67a1558baa4dd1e"
+  },
+  {
+   "artifact": "armport-server-donors",
+   "bytes": 52230721,
+   "files": 47,
+   "parts": [
+    {
+     "asset_id": 918698564,
+     "bytes": 52316160,
+     "name": "armport-server-donors-39782080360.tar.000",
+     "sha256": "e5ba005c5ff08f87fb1ecbde47678ff56a62254d514900d0a7aa0fb9bac8dc5f"
+    }
+   ],
+   "run_id": 39782080360,
+   "tar_bytes": 52316160,
+   "tar_sha256": "e5ba005c5ff08f87fb1ecbde47678ff56a62254d514900d0a7aa0fb9bac8dc5f",
+   "tree_sha256": "387d3c9dcf5a8ee414f46175f38d5c74dd1897a9ec1d64b7b99021e629aa40ca"
+  },
+  {
+   "artifact": "coh-assets-resource-inputs",
+   "bytes": 3874174368,
+   "files": 6,
+   "parts": [
+    {
+     "asset_id": 918701924,
+     "bytes": 1992294400,
+     "name": "coh-assets-resource-inputs-38112251836.tar.000",
+     "sha256": "23e39529b2805810c5c521e21a15e7974be64531dc556e4ac2235a18ea48cc53"
+    },
+    {
+     "asset_id": 918701928,
+     "bytes": 1881896960,
+     "name": "coh-assets-resource-inputs-38112251836.tar.001",
+     "sha256": "eff799162477c5def306b58f72f59ac7c3c351c82e145abc73de9d988e761469"
+    }
+   ],
+   "run_id": 38112251836,
+   "tar_bytes": 3874191360,
+   "tar_sha256": "e9ce306add468c49f425ebd6c9b6a3fe7299e1e7cc4d40e3140f4ed9d80cd195",
+   "tree_sha256": "c60cefb80edd3d4bb6ea90dd10f231671999ff213c485fa90d00e197249c2666"
+  },
+  {
+   "artifact": "coh-client-asset-closure-assets",
+   "bytes": 532085955,
+   "files": 2,
+   "parts": [
+    {
+     "asset_id": 918700743,
+     "bytes": 532090880,
+     "name": "coh-client-asset-closure-assets-37249488856.tar.000",
+     "sha256": "8a20269f7d68ce99b6be493e5a04c508299d29e3f1653306d3213e7509470e65"
+    }
+   ],
+   "run_id": 37249488856,
+   "tar_bytes": 532090880,
+   "tar_sha256": "8a20269f7d68ce99b6be493e5a04c508299d29e3f1653306d3213e7509470e65",
+   "tree_sha256": "da437b09c0e3c1b3b5819ad310217feb2f447b0e506ad481fe839e93229af061"
+  },
+  {
+   "artifact": "coh-client-interaction-apk",
+   "bytes": 590768656,
+   "files": 5,
+   "parts": [
+    {
+     "asset_id": 918699617,
+     "bytes": 590786560,
+     "name": "coh-client-interaction-apk-36920583713.tar.000",
+     "sha256": "eb9d85eb72c014ce6cd46ebf855e34c5f78c5c4174928d014d7174b9644f1a32"
+    }
+   ],
+   "run_id": 36920583713,
+   "tar_bytes": 590786560,
+   "tar_sha256": "eb9d85eb72c014ce6cd46ebf855e34c5f78c5c4174928d014d7174b9644f1a32",
+   "tree_sha256": "b923cb92084c076174fbecc93a9bae461f7f9eb46e90d4a99f445930024d54af"
+  },
+  {
+   "artifact": "coh-diagnostic-runtime-inputs",
+   "bytes": 14681383,
+   "files": 13,
+   "parts": [
+    {
+     "asset_id": 918698421,
+     "bytes": 14714880,
+     "name": "coh-diagnostic-runtime-inputs-36364550345.tar.000",
+     "sha256": "62bb0e7a88c1c4f099e95158b983db5559aded807a5bab4225d9a56a0a727476"
+    }
+   ],
+   "run_id": 36364550345,
+   "tar_bytes": 14714880,
+   "tar_sha256": "62bb0e7a88c1c4f099e95158b983db5559aded807a5bab4225d9a56a0a727476",
+   "tree_sha256": "cf6cbe5c09baea320dfd8410d312e2617a750d45be189b2ed2f1b6fcebd8e12b"
+  },
+  {
+   "artifact": "coh-navigation-maps",
+   "bytes": 102389,
+   "files": 2,
+   "parts": [
+    {
+     "asset_id": 918698524,
+     "bytes": 112640,
+     "name": "coh-navigation-maps-46808367434.tar.000",
+     "sha256": "d331ac628b0e7f87b4c67a9de2f7c5758eb0c578b3d7ffc0d344023a6e7b3818"
+    }
+   ],
+   "run_id": 46808367434,
+   "tar_bytes": 112640,
+   "tar_sha256": "d331ac628b0e7f87b4c67a9de2f7c5758eb0c578b3d7ffc0d344023a6e7b3818",
+   "tree_sha256": "b2db8e9ed493a7a93722f44b691df66c1e16b1d73c7202e1a7f603cadac29880"
+  },
+  {
+   "artifact": "coh-navigation-maps-mission-parts",
+   "bytes": 1819809948,
+   "files": 2,
+   "parts": [
+    {
+     "asset_id": 918704752,
+     "bytes": 1819822080,
+     "name": "coh-navigation-maps-mission-parts-46808367434.tar.000",
+     "sha256": "10c19350ab0c723846cab5d011ec829c9b886621ba4805632c9d9490e7d7de75"
+    }
+   ],
+   "run_id": 46808367434,
+   "tar_bytes": 1819822080,
+   "tar_sha256": "10c19350ab0c723846cab5d011ec829c9b886621ba4805632c9d9490e7d7de75",
+   "tree_sha256": "ac9c5f2912d71f974709b5d93ed0c518ef8cc8a9123c16a4603f5c16b2f86833"
+  },
+  {
+   "artifact": "coh-proot-android-source-and-build",
+   "bytes": 1391479,
+   "files": 7,
+   "parts": [
+    {
+     "asset_id": 918698496,
+     "bytes": 1413120,
+     "name": "coh-proot-android-source-and-build-36364550345.tar.000",
+     "sha256": "c268205903df3d0dcef7d24b045670b975cb3fb765b0413f36341dd68bb7a7f5"
+    }
+   ],
+   "run_id": 36364550345,
+   "tar_bytes": 1413120,
+   "tar_sha256": "c268205903df3d0dcef7d24b045670b975cb3fb765b0413f36341dd68bb7a7f5",
+   "tree_sha256": "15acdfb3cb5c97ba51b8347722f8f8687db6319b79d78fd1a9affd198a0976bb"
+  },
+  {
+   "artifact": "wine-dbserver-package",
+   "bytes": 4930397,
+   "files": 9,
+   "parts": [
+    {
+     "asset_id": 918698998,
+     "bytes": 4945920,
+     "name": "wine-dbserver-package-36460867428.tar.000",
+     "sha256": "e5b10e8e78b6c9214f3d1174a375d3c86f18ff3f0c26e1ec0e76d51723dbc866"
+    }
+   ],
+   "run_id": 36460867428,
+   "tar_bytes": 4945920,
+   "tar_sha256": "e5b10e8e78b6c9214f3d1174a375d3c86f18ff3f0c26e1ec0e76d51723dbc866",
+   "tree_sha256": "cbf956e59dbb977bda57e56e245cacd9cb2d4ea184eb6a61aeb5308090a8dc65"
+  }
+ ],
+ "policy": "retained_workflow_artifacts_as_release_files_v1",
+ "release_tag": "pipeline-inputs-v1",
+ "repository": "Russianranger/coh-android"
+}

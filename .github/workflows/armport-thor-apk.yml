@@ -159,8 +159,14 @@ jobs:
         if: env.EXTERNAL_MAPS_RUN_ID != ''
         env: {GH_TOKEN: '${{ github.token }}'}
         run: gh api "repos/$GITHUB_REPOSITORY/actions/runs/$EXTERNAL_MAPS_RUN_ID" > "$RUNNER_TEMP/external-maps-run.json"
-      - uses: actions/download-artifact@v4
+      - id: pinned-armport-external-maps-dbserver
+        name: Take armport-external-maps-dbserver from the pinned release files when this run is pinned
         if: env.EXTERNAL_MAPS_RUN_ID != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/pinned_inputs.py fetch --optional armport-external-maps-dbserver "$EXTERNAL_MAPS_RUN_ID" "${{ runner.temp }}/external-maps-dbserver"
+      - uses: actions/download-artifact@v4
+        if: env.EXTERNAL_MAPS_RUN_ID != '' && steps.pinned-armport-external-maps-dbserver.outputs.fetched != 'true'
         with:
           name: armport-external-maps-dbserver
           path: ${{ runner.temp }}/external-maps-dbserver
@@ -181,8 +187,14 @@ jobs:
         if: env.NAVIGATION_MAPS_RUN_ID != ''
         env: {GH_TOKEN: '${{ github.token }}'}
         run: gh api "repos/$GITHUB_REPOSITORY/actions/runs/$NAVIGATION_MAPS_RUN_ID" > "$RUNNER_TEMP/navigation-maps-run.json"
-      - uses: actions/download-artifact@v4
+      - id: pinned-coh-navigation-maps
+        name: Take coh-navigation-maps from the pinned release files when this run is pinned
         if: env.NAVIGATION_MAPS_RUN_ID != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/pinned_inputs.py fetch --optional coh-navigation-maps "$NAVIGATION_MAPS_RUN_ID" "${{ runner.temp }}/navigation-maps"
+      - uses: actions/download-artifact@v4
+        if: env.NAVIGATION_MAPS_RUN_ID != '' && steps.pinned-coh-navigation-maps.outputs.fetched != 'true'
         with:
           name: coh-navigation-maps
           path: ${{ runner.temp }}/navigation-maps
@@ -205,20 +217,16 @@ jobs:
         with:
           path: ${{ runner.temp }}/talloc-source
           key: armport-talloc-dc46c40b9f46bb34dd97fe41f548b0e8b247b77a918576733c528e83abd854dd
-      - uses: actions/download-artifact@v4
+      - name: Take coh-diagnostic-runtime-inputs from the pinned release files (was the artifact of run 36364550345)
         if: inputs.proot_ioctl && steps.talloc-source.outputs.cache-hit != 'true'
-        with:
-          name: coh-diagnostic-runtime-inputs
-          path: ${{ runner.temp }}/accepted-runtime
-          run-id: 36364550345
-          github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v4
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/pinned_inputs.py fetch coh-diagnostic-runtime-inputs 36364550345 "${{ runner.temp }}/accepted-runtime"
+      - name: Take coh-proot-android-source-and-build from the pinned release files (was the artifact of run 36364550345)
         if: inputs.proot_ioctl && steps.talloc-source.outputs.cache-hit != 'true'
-        with:
-          name: coh-proot-android-source-and-build
-          path: ${{ runner.temp }}/accepted-proot
-          run-id: 36364550345
-          github-token: ${{ github.token }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/pinned_inputs.py fetch coh-proot-android-source-and-build 36364550345 "${{ runner.temp }}/accepted-proot"
       - name: Recover the exact pinned talloc source from retained runtime artifacts
         if: inputs.proot_ioctl && steps.talloc-source.outputs.cache-hit != 'true'
         run: |

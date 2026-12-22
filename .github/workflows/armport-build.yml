@@ -63,6 +63,8 @@ jobs:
         with:
           sparse-checkout: |
             /tools/fetch_runtime_asset_bundle.py
+            /tools/pinned_inputs.py
+            /armport/ci-inputs/pins.json
             /armport/scripts/stage_atlas_supplement.py
             /armport/scripts/stage_atlas_materials.py
             /tools/android/interactive/prepare_atlas_world_assets.py
@@ -107,13 +109,11 @@ jobs:
         with:
           path: ${{ runner.temp }}/atlas-supplement
           key: armport-atlas-supplement-499d50fe7bb399465dcd30d046dec99551dd5f98181947e98f9d5d99a3880c60
-      - uses: actions/download-artifact@v4
+      - name: Take coh-client-interaction-apk from the pinned release files (was the artifact of run 36920583713)
         if: steps.atlas-supplement.outputs.cache-hit != 'true'
-        with:
-          name: coh-client-interaction-apk
-          run-id: 36920583713
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/retained-atlas-donor
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/pinned_inputs.py fetch coh-client-interaction-apk 36920583713 "${{ runner.temp }}/retained-atlas-donor"
       - name: Recover the reviewed Atlas supplement from the exact retained app
         if: steps.atlas-supplement.outputs.cache-hit != 'true'
         run: |
@@ -143,20 +143,14 @@ jobs:
         with:
           path: ${{ runner.temp }}/composite-data
           key: armport-composite-data-${{ hashFiles('armport/evidence/m3-proposed-composite-dependencies.json', 'armport/scripts/stage_composite_dependencies.py') }}
-      - name: Retrieve the already reviewed 0.13.10 visual archive
-        uses: actions/download-artifact@v4
-        with:
-          name: coh-client-asset-closure-assets
-          run-id: 37249488856
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/reviewed-visual
-      - name: Retrieve the already reviewed zone archive
-        uses: actions/download-artifact@v4
-        with:
-          name: coh-assets-resource-inputs
-          run-id: 38112251836
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/reviewed-zones
+      - name: Retrieve the already reviewed 0.13.10 visual archive (pinned release files)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/pinned_inputs.py fetch coh-client-asset-closure-assets 37249488856 "${{ runner.temp }}/reviewed-visual"
+      - name: Retrieve the already reviewed zone archive (pinned release files)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/pinned_inputs.py fetch coh-assets-resource-inputs 38112251836 "${{ runner.temp }}/reviewed-zones"
       - name: Select only shared missing files covered by reviewed manifests
         if: steps.reviewed-dispatch.outputs.cache-hit != 'true'
         run: |
@@ -1064,14 +1058,11 @@ jobs:
         with:
           path: out/donors
           key: armport-server-donors-v1
-      - name: Restore the retained server donor bundle on a cache miss
+      - name: Restore the retained server donor bundle on a cache miss (pinned release files)
         if: steps.donors.outputs.cache-hit != 'true'
-        uses: actions/download-artifact@v4
-        with:
-          name: armport-server-donors
-          path: out/donors
-          run-id: 39782080360
-          github-token: ${{ github.token }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/pinned_inputs.py fetch armport-server-donors 39782080360 "out/donors"
       - name: Verify the complete retained server donor inventory
         run: python3 armport/scripts/verify_server_donors.py out/donors
       - if: steps.donors.outputs.cache-hit != 'true'
@@ -1184,20 +1175,14 @@ jobs:
         with:
           name: armport-composite-data
           path: ${{ runner.temp }}/composite-data
-      - name: Reverify the already reviewed 0.13.10 visual archive
-        uses: actions/download-artifact@v4
-        with:
-          name: coh-client-asset-closure-assets
-          run-id: 37249488856
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/reviewed-visual
-      - name: Reverify the already reviewed zone archive
-        uses: actions/download-artifact@v4
-        with:
-          name: coh-assets-resource-inputs
-          run-id: 38112251836
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/reviewed-zones
+      - name: Reverify the already reviewed 0.13.10 visual archive (pinned release files)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/pinned_inputs.py fetch coh-client-asset-closure-assets 37249488856 "${{ runner.temp }}/reviewed-visual"
+      - name: Reverify the already reviewed zone archive (pinned release files)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/pinned_inputs.py fetch coh-assets-resource-inputs 38112251836 "${{ runner.temp }}/reviewed-zones"
       - name: Recompute proposal and verify composite artifact bytes
         run: python3 armport/scripts/stage_composite_dependencies.py --verify-only --output "$RUNNER_TEMP/composite-data" --visual "$RUNNER_TEMP/reviewed-visual/client-visual-assets.zip" --zones "$RUNNER_TEMP/reviewed-zones/zones-world-supplement.zip"
       - name: Restore approved plaza/statue textures
@@ -1305,13 +1290,11 @@ jobs:
         with:
           path: out/server-donors/retained
           key: armport-metrics-retained-ee9c09a3bda8a7f68af1e481e8c85e96c14ee0ea6ab414dbcda2ca730dd73688
-      - uses: actions/download-artifact@v4
+      - name: Take coh-client-interaction-apk from the pinned release files (was the artifact of run 36920583713)
         if: steps.retained-server-app.outputs.cache-hit != 'true'
-        with:
-          name: coh-client-interaction-apk
-          run-id: 36920583713
-          github-token: ${{ github.token }}
-          path: out/server-donors/retained
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/pinned_inputs.py fetch coh-client-interaction-apk 36920583713 "out/server-donors/retained"
       - uses: actions/cache@v4
         with:
           path: out/map-startup-cache
