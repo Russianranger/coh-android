@@ -10,10 +10,21 @@ the navigation maps) from earlier workflow runs. GitHub deletes a run's artifact
 `armport/ci-inputs/pins.json` names the release files with their sizes and SHA-256,
 and `fetch` puts the same files where the artifact download put them.
 
+  plan   the request and the pins -> what a copy run still has to copy
   pack   one downloaded artifact folder -> tar parts under 2 GiB and a record
-  pins   the records and the release's file list -> pins.json
+  pins   the records, the pins kept and the release's file list -> pins.json
   fetch  ARTIFACT RUN_ID DEST -> the artifact's files in DEST, verified
   tree   the digest of a folder's files (names, sizes, SHA-256)
+
+One input is not copied into the release: the keystore every APK is signed with
+(`coh-client-interactive-signing`, bootstrap run 36731428735 of 2026-09-30). A
+release file is public for good, so that copy needs the owner's word; until then
+`armport-pinned-inputs.yml` uploads the same three files as an artifact of its own
+run, which lasts another 90 days, and SIGNER_RUN_ID in `armport-thor-apk.yml` is
+set to that run.
+
+  signing-source  the run the APK workflow takes the keystore from
+  signing-check   DIR holds the bootstrap run's three files, byte for byte
 
 Only the Python standard library; runs on the Linux and Windows runners.
 """
@@ -32,6 +43,12 @@ import urllib.error
 import urllib.request
 
 PINS = Path(__file__).resolve().parent.parent / 'armport' / 'ci-inputs' / 'pins.json'
+REQUEST = PINS.parent / 'request.json'
+APK_WORKFLOW = PINS.parent.parent.parent / '.github' / 'workflows' / 'armport-thor-apk.yml'
+APK_BUILDER = PINS.parent.parent / 'app' / 'build_thor_apk.py'
+SIGNING_ARTIFACT = 'coh-client-interactive-signing'
+SIGNING_FILES = ('certificate.der', 'coh-client-interactive.jks', 'signing-identity.json')
+SIGNING_KEYS = {'artifact', 'bootstrap_run_id', 'files', 'bytes', 'tree_sha256', 'certificate_sha256', 'kept_as', 'expires'}
 PART_BYTES = 1900 * 1024 * 1024            # a release file must be under 2 GiB
 PART_LIMIT = 16
 BLOCK = 1024 * 1024
@@ -177,8 +194,12 @@ def valid_record(record, with_assets):
             and sum(part['bytes'] for part in record['parts']) == record['tar_bytes'])
 
 
-def build_pins(records, assets, tag, repository):
-    """pins.json from the pack records and the release's files ([{id, name, size}, ...])."""
+def build_pins(records, assets, tag, repository, kept=None):
+    """pins.json from the pack records and the release's files ([{id, name, size}, ...]).
+
+    kept is the pins document of an earlier run: an input it holds and this run did not copy again
+    stays as it is, when the release still holds every part under the same file id and size. Its
+    artifact is not needed for that (the first of them are deleted on 2026-12-27)."""
     require(isinstance(tag, str) and NAME.fullmatch(tag), 'Invalid release tag')
     require(isinstance(repository, str) and re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repository), 'Invalid repository')
     by_name = {}
@@ -199,6 +220,21 @@ def build_pins(records, assets, tag, repository):
                     'The release does not hold ' + part['name'] + ' at its recorded size')
             parts.append(dict(part, asset_id=asset['id']))
         inputs.append(dict(record, parts=parts))
+    if kept is not None:
+        require(isinstance(kept, dict) and kept.get('release_tag') == tag and kept.get('repository') == repository
+                and isinstance(kept.get('inputs'), list) and all(valid_record(record, True) for record in kept['inputs']),
+                'The kept pins are not pins of this release')
+        for record in kept['inputs']:
+            key = (record['artifact'], record['run_id'])
+            if key in seen:                 # copied again by this run: the new record stands
+                continue
+            seen.add(key)
+            for part in record['parts']:
+                asset = by_name.get(part['name'])
+                require(asset is not None and asset['id'] == part['asset_id'] and asset['size'] == part['bytes'],
+                        'The release no longer holds ' + part['name'] + ' as it is pinned')
+            inputs.append(record)
+        inputs.sort(key=lambda value: (value['artifact'], value['run_id']))
     require(inputs, 'No inputs')
     return {'format': 1, 'policy': 'retained_workflow_artifacts_as_release_files_v1',
             'repository': repository, 'release_tag': tag, 'inputs': inputs}
@@ -220,6 +256,87 @@ def find_pin(document, artifact, run_id):
         if record['artifact'] == artifact and record['run_id'] == run_id:
             return record
     return None
+
+
+def load_request(path=None):
+    """(document, [(artifact, run_id), ...]) of request.json: the list of inputs the release is to hold."""
+    document = json.loads(Path(path or REQUEST).read_text(encoding='utf-8'))
+    require(isinstance(document, dict) and document.get('format') == 1
+            and isinstance(document.get('release_tag'), str) and NAME.fullmatch(document['release_tag'])
+            and isinstance(document.get('inputs'), list) and document['inputs'], 'Invalid request file')
+    keys = []
+    for row in document['inputs']:
+        require(isinstance(row, dict) and isinstance(row.get('artifact'), str) and NAME.fullmatch(row['artifact'])
+                and type(row.get('run_id')) is int and row['run_id'] > 0, 'Invalid request row')
+        keys.append((row['artifact'], row['run_id']))
+    require(len(set(keys)) == len(keys), 'An input is requested twice')
+    return document, keys
+
+
+def plan(request=None, pins=None, everything=False):
+    """What a copy run has to copy: the requested inputs the pins do not hold (all of them with everything).
+
+    An input that is pinned needs its artifact no more, so a run after an artifact's deletion still
+    succeeds as long as it has nothing of that artifact to copy."""
+    document, wanted = load_request(request)
+    held_document = load_pins(pins)
+    require(held_document['release_tag'] == document['release_tag'], 'The pins belong to another release')
+    held = {(record['artifact'], record['run_id']) for record in held_document['inputs']}
+    require(held <= set(wanted), 'A pinned input is not in the request file')
+    copy = [key for key in wanted if everything or key not in held]
+    return {'copy': [{'artifact': artifact, 'run': str(run_id)} for artifact, run_id in copy],
+            'kept': len(wanted) - len(copy), 'requested': len(wanted)}
+
+
+def signing_source(workflow=None):
+    """The run the APK workflow takes the signing keystore from: its one SIGNER_RUN_ID line."""
+    text = Path(workflow or APK_WORKFLOW).read_text(encoding='utf-8')
+    found = re.findall(r"^  SIGNER_RUN_ID: '([1-9][0-9]{0,18})'[ \t]*(?:#.*)?$", text, re.M)
+    require(len(found) == 1 and text.count('SIGNER_RUN_ID:') == 1, 'The APK workflow does not name one signing run')
+    return int(found[0])
+
+
+def builder_signer(builder=None):
+    """The certificate SHA-256 the APK builder requires of every build (the installed app's lineage)."""
+    found = re.findall(r"^SIGNER = '([0-9a-f]{64})'$", Path(builder or APK_BUILDER).read_text(encoding='utf-8'), re.M)
+    require(len(found) == 1, 'The APK builder does not name one signer certificate')
+    return found[0]
+
+
+def signing_identity(request=None):
+    """The signing entry of request.json: what the keystore folder has to be."""
+    document, _ = load_request(request)
+    entry = document.get('signing')
+    require(isinstance(entry, dict) and set(entry) == SIGNING_KEYS and entry['artifact'] == SIGNING_ARTIFACT
+            and type(entry['bootstrap_run_id']) is int and entry['bootstrap_run_id'] > 0
+            and entry['files'] == len(SIGNING_FILES) and type(entry['bytes']) is int and entry['bytes'] > 0
+            and all(isinstance(entry[key], str) and DIGEST.fullmatch(entry[key]) for key in ('tree_sha256', 'certificate_sha256'))
+            and isinstance(entry['kept_as'], str) and isinstance(entry['expires'], str)
+            and re.fullmatch(r'\d{4}-\d{2}-\d{2}', entry['expires']), 'Invalid signing entry in the request file')
+    return entry
+
+
+def signing_check(directory, request=None, builder=None):
+    """The folder is the bootstrap run's signing folder: three files, their names, sizes and SHA-256.
+
+    Nothing of the files is printed or returned but sizes and digests. The certificate is also the one
+    the APK builder demands, when the builder's source is at hand."""
+    entry = signing_identity(request)
+    directory = Path(directory)
+    require(directory.is_dir() and not directory.is_symlink(), 'The signing folder is missing')
+    require(tuple(regular_files(directory)) == SIGNING_FILES, 'The signing folder does not hold exactly its three files')
+    files, total, tree = tree_digest(directory)
+    seen = {name: [(directory / name).stat().st_size, file_sha256(directory / name)] for name in SIGNING_FILES}
+    require((files, total, tree) == (entry['files'], entry['bytes'], entry['tree_sha256']),
+            'The signing files are not the bootstrap run\'s: ' + json.dumps(seen, sort_keys=True))
+    certificate = file_sha256(directory / 'certificate.der')
+    require(certificate == entry['certificate_sha256'], 'The certificate is not the recorded one')
+    path = Path(builder or APK_BUILDER)
+    checked_builder = path.is_file()
+    if checked_builder:
+        require(builder_signer(path) == certificate, 'The certificate is not the one the APK builder requires')
+    return {'artifact': SIGNING_ARTIFACT, 'bootstrap_run_id': entry['bootstrap_run_id'], 'files': files, 'bytes': total,
+            'tree_sha256': tree, 'certificate_sha256': certificate, 'builder_requires_this_certificate': checked_builder}
 
 
 class Redirect(urllib.request.HTTPRedirectHandler):
@@ -390,12 +507,23 @@ def main(argv=None):
     command.add_argument('--run-id', type=int, required=True)
     command.add_argument('--dir', type=Path, required=True)
     command.add_argument('--out', type=Path, required=True)
+    command = commands.add_parser('plan')
+    command.add_argument('--request', type=Path)
+    command.add_argument('--pins', type=Path)
+    command.add_argument('--all', action='store_true', help='every requested input, also the pinned ones')
     command = commands.add_parser('pins')
     command.add_argument('--records', type=Path, required=True)
     command.add_argument('--assets', type=Path, required=True)
+    command.add_argument('--keep', type=Path, help='the pins of earlier runs; what this run did not copy stays pinned')
     command.add_argument('--tag', required=True)
     command.add_argument('--repository', required=True)
     command.add_argument('--output', type=Path, required=True)
+    command = commands.add_parser('signing-source')
+    command.add_argument('--workflow', type=Path)
+    command = commands.add_parser('signing-check')
+    command.add_argument('directory', type=Path)
+    command.add_argument('--request', type=Path)
+    command.add_argument('--builder', type=Path)
     command = commands.add_parser('fetch')
     command.add_argument('artifact')
     command.add_argument('run_id', type=int)
@@ -412,14 +540,26 @@ def main(argv=None):
             record = pack(args.artifact, args.run_id, args.dir, args.out)
             print(json.dumps({key: record[key] for key in ('artifact', 'run_id', 'files', 'bytes', 'tree_sha256', 'tar_bytes')}
                              | {'parts': len(record['parts'])}, sort_keys=True))
+        elif args.command == 'plan':
+            result = plan(args.request, args.pins, args.all)
+            github_output('inputs', json.dumps(result['copy'], separators=(',', ':')))
+            github_output('count', len(result['copy']))
+            print(json.dumps(result, sort_keys=True))
         elif args.command == 'pins':
             records = [json.loads(path.read_text(encoding='utf-8')) for path in sorted(args.records.glob('*.json'))]
             assets = json.loads(args.assets.read_text(encoding='utf-8'))
-            document = build_pins(records, assets, args.tag, args.repository)
+            kept = load_pins(args.keep) if args.keep else None
+            document = build_pins(records, assets, args.tag, args.repository, kept)
             args.output.write_text(json.dumps(document, indent=1, sort_keys=True) + '\n', encoding='utf-8')
-            print(json.dumps({'inputs': len(document['inputs']),
+            print(json.dumps({'inputs': len(document['inputs']), 'copied_by_this_run': len(records),
                               'parts': sum(len(record['parts']) for record in document['inputs']),
                               'tar_bytes': sum(record['tar_bytes'] for record in document['inputs'])}, sort_keys=True))
+        elif args.command == 'signing-source':
+            run = signing_source(args.workflow)
+            github_output('run', run)
+            print(json.dumps({'artifact': SIGNING_ARTIFACT, 'run_id': run}, sort_keys=True))
+        elif args.command == 'signing-check':
+            print(json.dumps(signing_check(args.directory, args.request, args.builder), sort_keys=True))
         elif args.command == 'fetch':
             receipt = fetch(args.artifact, args.run_id, args.destination, args.pins, verify_tree=args.verify_tree)
             if receipt is None:

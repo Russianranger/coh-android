@@ -5,10 +5,30 @@ name: ArmPort pinned inputs
 # workflow copies each one named in armport/ci-inputs/request.json, exactly as
 # actions/download-artifact extracts it, into a release (release files do not
 # expire), writes pins.json (release file ids, sizes, SHA-256) and then fetches
-# every input back with tools/pinned_inputs.py and compares it with the artifact.
+# the copies back with tools/pinned_inputs.py and compares them with the artifact.
+#
+# A run copies only what armport/ci-inputs/pins.json does not hold yet: an input
+# that is pinned needs its artifact no more, so the workflow still runs after the
+# old artifacts are gone. A new input is one line in request.json, a dispatch, and
+# the pins.json this run prints, committed.
+#
+# The signing keystore of the APK is an artifact too and is not copied into the
+# release (a release file is public for good; that needs the owner's word). The
+# signing job uploads the same three files as an artifact of this run, which
+# lasts another 90 days; SIGNER_RUN_ID in armport-thor-apk.yml is then set to
+# this run. Without a live copy no later build installs over the app on a device.
 # No compilation, no APK, no device change. Dispatch only, one CI chain at a time.
 on:
   workflow_dispatch:
+    inputs:
+      copy_all:
+        description: Copy every requested input again, not only the new ones (every source artifact must still exist)
+        type: boolean
+        default: false
+      verify_all:
+        description: Fetch every pinned input back and compare its files (about 7 GB), not only this run's copies
+        type: boolean
+        default: false
   # A workflow that exists only off the default branch is dispatchable after
   # its first run; this narrow push trigger (this file, this branch) is that run.
   push:
@@ -27,6 +47,9 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+    outputs:
+      inputs: ${{ steps.plan.outputs.inputs }}
+      count: ${{ steps.plan.outputs.count }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,11 +58,22 @@ jobs:
           sparse-checkout: |
             /tools/pinned_inputs.py
             /armport/ci-inputs/
+            /armport/app/build_thor_apk.py
             /armport/tests/test_pinned_inputs.py
             /.github/workflows/
           sparse-checkout-cone-mode: false
-      - name: Round trip without a network (pack, pins, fetch, refusals)
+      - name: Round trip without a network (pack, pins, fetch, refusals, plan, signing folder)
         run: python3 -m unittest discover -s armport/tests -p 'test_pinned_inputs.py' -v
+      - id: plan
+        name: What this run copies (requested inputs that are not pinned yet)
+        env:
+          COPY_ALL: ${{ inputs.copy_all }}
+        run: |
+          if [ "$COPY_ALL" = true ]; then
+            python3 tools/pinned_inputs.py plan --all
+          else
+            python3 tools/pinned_inputs.py plan
+          fi
       - name: Create the release that holds the copies
         env:
           GH_TOKEN: ${{ github.token }}
@@ -61,6 +95,7 @@ jobs:
 
   copy:
     needs: release
+    if: needs.release.outputs.count != '0'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -69,17 +104,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        input:
-          - {artifact: coh-diagnostic-runtime-inputs, run: '36364550345'}
-          - {artifact: coh-proot-android-source-and-build, run: '36364550345'}
-          - {artifact: wine-dbserver-package, run: '36460867428'}
-          - {artifact: coh-client-interaction-apk, run: '36920583713'}
-          - {artifact: coh-navigation-maps-mission-parts, run: '46808367434'}
-          - {artifact: coh-client-asset-closure-assets, run: '37249488856'}
-          - {artifact: coh-assets-resource-inputs, run: '38112251836'}
-          - {artifact: armport-server-donors, run: '39782080360'}
-          - {artifact: armport-external-maps-dbserver, run: '41883310382'}
-          - {artifact: coh-navigation-maps, run: '46808367434'}
+        input: ${{ fromJSON(needs.release.outputs.inputs) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -122,7 +147,9 @@ jobs:
           retention-days: 7
 
   pins:
-    needs: copy
+    # Also when nothing was copied: the kept pins are checked against the release's files.
+    needs: [release, copy]
+    if: always() && needs.release.result == 'success' && (needs.copy.result == 'success' || needs.copy.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -137,17 +164,22 @@ jobs:
             /tools/pinned_inputs.py
             /armport/ci-inputs/
           sparse-checkout-cone-mode: false
+      - run: mkdir -p "$RUNNER_TEMP/records"
       - uses: actions/download-artifact@v4
+        if: needs.release.outputs.count != '0'
         with:
           pattern: pinned-input-record-*
           path: ${{ runner.temp }}/records
           merge-multiple: true
-      - name: Write pins.json from the records and the release's file list
+      - name: Write pins.json from this run's records, the pins kept and the release's file list
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq '[.assets[] | {id, name, size}]' > "$RUNNER_TEMP/assets.json"
+          release_id=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq .id)
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100" --jq '.[] | {id, name, size} | tojson' \
+            | python3 -c 'import json, sys; print(json.dumps([json.loads(line) for line in sys.stdin if line.strip()]))' > "$RUNNER_TEMP/assets.json"
           python3 tools/pinned_inputs.py pins --records "$RUNNER_TEMP/records" --assets "$RUNNER_TEMP/assets.json" \
+            --keep armport/ci-inputs/pins.json \
             --tag "$RELEASE_TAG" --repository "$GITHUB_REPOSITORY" --output "$RUNNER_TEMP/pins.json"
           python3 - "$RUNNER_TEMP/pins.json" armport/ci-inputs/request.json <<'PY'
           import json, sys
@@ -167,10 +199,13 @@ jobs:
           retention-days: 90
 
   verify:
-    # A fresh machine takes every input back from the release with the same
-    # command the workflows use and compares names, sizes and SHA-256 of all
-    # files with what the artifact download gave.
-    needs: pins
+    # A fresh machine takes the inputs this run copied back from the release with
+    # the same command the workflows use and compares names, sizes and SHA-256 of
+    # all files with what the artifact download gave. With verify_all every pinned
+    # input is taken back (the kept ones against their recorded files); without
+    # it the kept ones rest on the pins job's check of the release's file list.
+    needs: [release, pins]
+    if: always() && needs.pins.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -188,15 +223,25 @@ jobs:
         with:
           name: pinned-inputs-pins
           path: ${{ runner.temp }}/pins
-      - name: Fetch every input back from the release and compare it with the artifact
+      - name: Fetch the copies back from the release and compare them with the artifact
         env:
           GH_TOKEN: ${{ github.token }}
+          COPIED: ${{ needs.release.outputs.inputs }}
+          VERIFY_ALL: ${{ inputs.verify_all }}
         run: |
           python3 - "$RUNNER_TEMP/pins/pins.json" "$RUNNER_TEMP/back" <<'PY'
-          import json, shutil, subprocess, sys, time
+          import json, os, shutil, subprocess, sys, time
           pins, back = sys.argv[1:3]
-          total = 0
-          for index, row in enumerate(json.load(open(pins))['inputs']):
+          copied = {(row['artifact'], int(row['run'])) for row in json.loads(os.environ.get('COPIED') or '[]')}
+          everything = os.environ.get('VERIFY_ALL') == 'true'
+          rows = json.load(open(pins))['inputs']
+          missing = copied - {(row['artifact'], row['run_id']) for row in rows}
+          if missing:
+              sys.exit(f'copied by this run but not in pins.json: {sorted(missing)}')
+          total = fetched = 0
+          for index, row in enumerate(rows):
+              if not everything and (row['artifact'], row['run_id']) not in copied:
+                  continue
               target, started = f'{back}/{index}', time.monotonic()
               done = subprocess.run([sys.executable, 'tools/pinned_inputs.py', 'fetch', row['artifact'], str(row['run_id']),
                                      target, '--pins', pins, '--verify-tree'], capture_output=True, text=True)
@@ -205,5 +250,101 @@ jobs:
                   sys.exit(f"{row['artifact']} of run {row['run_id']} did not come back as the artifact")
               shutil.rmtree(target)
               total += row['bytes']
-          print(f'PASS: every input came back from the release as its artifact ({index + 1} inputs, {total} bytes)')
+              fetched += 1
+          print(f'PASS: {fetched} of {len(rows)} pinned inputs fetched back from the release as their artifacts '
+                f'({total} bytes); {len(rows) - fetched} kept from earlier runs, their release files checked by id and size')
           PY
+
+  signing:
+    # The keystore every APK is signed with: a workflow artifact of the bootstrap
+    # run 36731428735 (2026-09-30), deleted 90 days after its upload like any
+    # other. The same three files become an artifact of this run. Nothing of them
+    # is printed but sizes and digests, which the bootstrap run's log holds too.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      source_run: ${{ steps.source.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          lfs: false
+          sparse-checkout: |
+            /tools/pinned_inputs.py
+            /armport/ci-inputs/
+            /armport/app/build_thor_apk.py
+            /.github/workflows/armport-thor-apk.yml
+          sparse-checkout-cone-mode: false
+      - id: source
+        name: The run the APK workflow takes the keystore from
+        run: python3 tools/pinned_inputs.py signing-source
+      - uses: actions/download-artifact@v4
+        with:
+          name: coh-client-interactive-signing
+          path: ${{ runner.temp }}/signing
+          run-id: ${{ steps.source.outputs.run }}
+          github-token: ${{ github.token }}
+      - name: The files are the bootstrap run's, byte for byte, and the certificate is the one the APK builder requires
+        run: python3 tools/pinned_inputs.py signing-check "$RUNNER_TEMP/signing"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coh-client-interactive-signing
+          path: ${{ runner.temp }}/signing/
+          retention-days: 90
+          if-no-files-found: error
+      - name: Remove the signing material from the runner
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/signing"
+
+  signing-verify:
+    # A fresh machine takes this run's copy and checks the same three files.
+    needs: signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          lfs: false
+          sparse-checkout: |
+            /tools/pinned_inputs.py
+            /armport/ci-inputs/
+            /armport/app/build_thor_apk.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: coh-client-interactive-signing
+          path: ${{ runner.temp }}/signing-back
+      - name: This run's copy is the same three files
+        run: |
+          python3 tools/pinned_inputs.py signing-check "$RUNNER_TEMP/signing-back"
+          rm -rf "$RUNNER_TEMP/signing-back"
+      # The APK workflow names the run; the same form of download, tried here on this run.
+      - id: by-run
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: coh-client-interactive-signing
+          path: ${{ runner.temp }}/signing-by-run
+          run-id: ${{ github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Say where the copy is and until when it lasts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ needs.signing.outputs.source_run }}
+          BY_RUN: ${{ steps.by-run.outcome }}
+        run: |
+          by_run_checked=false
+          if [ "$BY_RUN" = success ] && python3 tools/pinned_inputs.py signing-check "$RUNNER_TEMP/signing-by-run"; then by_run_checked=true; fi
+          rm -rf "$RUNNER_TEMP/signing-by-run" "$RUNNER_TEMP/signing-back"
+          copy=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
+            --jq '[.artifacts[] | select(.name == "coh-client-interactive-signing") | {id, size_in_bytes, expires_at}] | tojson')
+          echo "$copy"
+          test "$(echo "$copy" | python3 -c 'import json, sys; print(len(json.load(sys.stdin)))')" = 1
+          echo "::notice title=Signing keystore::copied from run $SOURCE_RUN to run $GITHUB_RUN_ID: $copy; download by run id checked: $by_run_checked. Set SIGNER_RUN_ID in armport-thor-apk.yml to $GITHUB_RUN_ID."

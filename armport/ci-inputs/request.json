@@ -1,6 +1,11 @@
 {
  "format": 1,
  "release_tag": "pipeline-inputs-v1",
+ "signing": {"artifact": "coh-client-interactive-signing", "bootstrap_run_id": 36731428735, "files": 3, "bytes": 5265,
+  "tree_sha256": "02e0f9b243b927c9711913db3b083367ac15dc3f5acc7c19bd3914a81c07eec0",
+  "certificate_sha256": "92955353965f118a748f1f2cadc00dfb39b3e8ade0a6cdd7d44058a3a776c282",
+  "kept_as": "a workflow artifact renewed by armport-pinned-inputs.yml (SIGNER_RUN_ID in armport-thor-apk.yml names the run); not a release file without the owner's word",
+  "expires": "2026-12-29"},
  "inputs": [
   {"artifact": "coh-diagnostic-runtime-inputs", "run_id": 36364550345, "expires": "2026-12-27", "used_by": "runtime guest-boot and APK, PRoot's talloc source when its cache is gone"},
   {"artifact": "coh-proot-android-source-and-build", "run_id": 36364550345, "expires": "2026-12-27", "used_by": "runtime guest-boot and APK, PRoot's talloc source when its cache is gone"},
@@ -10,7 +15,8 @@
   {"artifact": "coh-client-asset-closure-assets", "run_id": 37249488856, "expires": "2027-01-03", "used_by": "build, the reviewed visual archive (jobs assets and server-run)"},
   {"artifact": "coh-assets-resource-inputs", "run_id": 38112251836, "expires": "2027-01-09", "used_by": "build, the reviewed zone archive (jobs assets and server-run); zone beacon graph"},
   {"artifact": "armport-server-donors", "run_id": 39782080360, "expires": "2027-01-20", "used_by": "build server-run when the donor cache is gone"},
-  {"artifact": "armport-external-maps-dbserver", "run_id": 41883310382, "expires": "2027-02-02", "used_by": "runtime zone travel stage and APK, the DbServer every release ships"},
+  {"artifact": "armport-external-maps-dbserver", "run_id": 41883310382, "expires": "2027-02-02", "used_by": "runtime zone travel stage and APK, the DbServer of 0.13.55 to 14.0.17"},
+  {"artifact": "armport-external-maps-dbserver", "run_id": 50944397153, "expires": "2027-03-22", "used_by": "runtime zone travel stage and APK, the DbServer from 14.0.18 on (idle wait)"},
   {"artifact": "coh-navigation-maps", "run_id": 46808367434, "expires": "2027-03-02", "used_by": "runtime mission probe and APK"}
  ]
 }

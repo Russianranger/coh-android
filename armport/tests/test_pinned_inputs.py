@@ -4,7 +4,13 @@ The pinned workflow artifacts expire 90 days after upload (the first on 2026-12-
 the workflows now take the same files from a release. These tests cover the round
 trip without a network: pack -> pins -> fetch gives back the artifact's files, and
 every way the release files could differ from the pins is refused.
+
+14.0.18: a copy run copies only what is not pinned yet (after 2026-12-27 the first
+artifacts are gone, and a run that had to copy them again could add nothing), and
+the signing keystore, an artifact too, is uploaded anew by the same workflow.
 """
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -160,22 +166,203 @@ class RoundTrip(unittest.TestCase):
             pinned_inputs.pack('coh-test-input', 4243, self.work / 'artifact', self.work / 'out2')
 
 
+class LaterRuns(unittest.TestCase):
+    """A run after the first one: only the new input is copied; what is pinned stays pinned."""
+
+    def setUp(self):
+        self.work = Path(tempfile.mkdtemp(prefix='pinned-inputs-test-'))
+        self.addCleanup(shutil.rmtree, self.work, True)
+        self.records, self.assets = {}, []
+        for index, (artifact, run_id) in enumerate((('coh-first-input', 11), ('coh-second-input', 22), ('coh-first-input', 33))):
+            write_tree(self.work / f'artifact{index}', {'data.bin': os.urandom(5000 + index), 'note.txt': b'n%d' % index})
+            record = pinned_inputs.pack(artifact, run_id, self.work / f'artifact{index}', self.work / f'out{index}', part_bytes=4096)
+            self.records[(artifact, run_id)] = record
+            self.assets += [{'id': 100 * (index + 1) + number, 'name': part['name'], 'size': part['bytes']}
+                            for number, part in enumerate(record['parts'])]
+        first = [self.records[('coh-first-input', 11)], self.records[('coh-second-input', 22)]]
+        first_assets = [asset for asset in self.assets if '-33.tar.' not in asset['name']]
+        self.kept = pinned_inputs.build_pins(first, first_assets, 'pipeline-inputs-test', 'owner/repo')
+        self.pins = self.work / 'pins.json'
+        self.pins.write_text(json.dumps(self.kept))
+
+    def request(self, *keys, tag='pipeline-inputs-test'):
+        path = self.work / 'request.json'
+        path.write_text(json.dumps({'format': 1, 'release_tag': tag, 'inputs': [
+            {'artifact': artifact, 'run_id': run_id, 'expires': '2027-01-01', 'used_by': 'a test'} for artifact, run_id in keys]}))
+        return path
+
+    def test_only_an_input_that_is_not_pinned_is_copied(self):
+        request = self.request(('coh-first-input', 11), ('coh-second-input', 22), ('coh-first-input', 33))
+        self.assertEqual(pinned_inputs.plan(request, self.pins),
+                         {'copy': [{'artifact': 'coh-first-input', 'run': '33'}], 'kept': 2, 'requested': 3})
+        self.assertEqual(len(pinned_inputs.plan(request, self.pins, everything=True)['copy']), 3)
+        nothing = pinned_inputs.plan(self.request(('coh-first-input', 11), ('coh-second-input', 22)), self.pins)
+        self.assertEqual(nothing, {'copy': [], 'kept': 2, 'requested': 2})
+
+    def test_the_plan_reaches_the_workflow_as_a_matrix(self):
+        request = self.request(('coh-first-input', 11), ('coh-second-input', 22), ('coh-first-input', 33))
+        output = self.work / 'github-output.txt'
+        os.environ['GITHUB_OUTPUT'], before = str(output), os.environ.get('GITHUB_OUTPUT')
+        self.addCleanup(lambda: os.environ.pop('GITHUB_OUTPUT', None) if before is None
+                        else os.environ.__setitem__('GITHUB_OUTPUT', before))
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            self.assertEqual(pinned_inputs.main(['plan', '--request', str(request), '--pins', str(self.pins)]), 0)
+        self.assertEqual(json.loads(printed.getvalue())['kept'], 2)
+        lines = dict(line.split('=', 1) for line in output.read_text().splitlines())
+        self.assertEqual(json.loads(lines['inputs']), [{'artifact': 'coh-first-input', 'run': '33'}])
+        self.assertEqual(lines['count'], '1')
+
+    def test_a_pin_the_request_does_not_name_stops_the_plan(self):
+        with self.assertRaises(pinned_inputs.PinError):
+            pinned_inputs.plan(self.request(('coh-first-input', 11)), self.pins)
+        with self.assertRaises(pinned_inputs.PinError):
+            pinned_inputs.plan(self.request(('coh-first-input', 11), ('coh-second-input', 22), tag='another-release'), self.pins)
+        with self.assertRaises(pinned_inputs.PinError):
+            pinned_inputs.plan(self.request(('coh-first-input', 11), ('coh-first-input', 11), ('coh-second-input', 22)), self.pins)
+
+    def test_the_new_pins_hold_the_kept_inputs_unchanged_and_the_new_one(self):
+        document = pinned_inputs.build_pins([self.records[('coh-first-input', 33)]], self.assets,
+                                            'pipeline-inputs-test', 'owner/repo', kept=self.kept)
+        self.assertEqual([(row['artifact'], row['run_id']) for row in document['inputs']],
+                         [('coh-first-input', 11), ('coh-first-input', 33), ('coh-second-input', 22)])
+        self.assertEqual([row for row in document['inputs'] if row['run_id'] != 33], self.kept['inputs'])
+        path = self.work / 'new.json'
+        path.write_text(json.dumps(document))
+        self.assertEqual(pinned_inputs.load_pins(path), document)
+        nothing_new = pinned_inputs.build_pins([], self.assets, 'pipeline-inputs-test', 'owner/repo', kept=self.kept)
+        self.assertEqual(nothing_new, self.kept)
+
+    def test_a_kept_pin_needs_its_release_file_under_the_same_id_and_size(self):
+        new = [self.records[('coh-first-input', 33)]]
+        name = self.kept['inputs'][0]['parts'][0]['name']
+        for change in (lambda rows: [row for row in rows if row['name'] != name],
+                       lambda rows: [dict(row, id=row['id'] + 5000) if row['name'] == name else row for row in rows],
+                       lambda rows: [dict(row, size=row['size'] + 1) if row['name'] == name else row for row in rows]):
+            with self.assertRaises(pinned_inputs.PinError) as failure:
+                pinned_inputs.build_pins(new, change(self.assets), 'pipeline-inputs-test', 'owner/repo', kept=self.kept)
+            self.assertIn(name, str(failure.exception))
+        with self.assertRaises(pinned_inputs.PinError):
+            pinned_inputs.build_pins(new, self.assets, 'another-release', 'owner/repo', kept=self.kept)
+        with self.assertRaises(pinned_inputs.PinError):
+            pinned_inputs.build_pins(new, self.assets, 'pipeline-inputs-test', 'owner/other', kept=self.kept)
+
+    def test_an_input_copied_again_takes_its_new_release_files(self):
+        again = [dict(asset, id=asset['id'] + 7000) if '-11.tar.' in asset['name'] else asset for asset in self.assets]
+        document = pinned_inputs.build_pins([self.records[('coh-first-input', 11)]], again,
+                                            'pipeline-inputs-test', 'owner/repo', kept=self.kept)
+        first = pinned_inputs.find_pin(document, 'coh-first-input', 11)
+        self.assertTrue(all(part['asset_id'] > 7000 for part in first['parts']))
+        self.assertEqual(pinned_inputs.find_pin(document, 'coh-second-input', 22),
+                         pinned_inputs.find_pin(self.kept, 'coh-second-input', 22))
+
+
+class SigningCopy(unittest.TestCase):
+    """The keystore folder is copied only as the bootstrap run's three files, and nothing of them is told but digests."""
+
+    FILES = {'certificate.der': b'certificate' * 90, 'coh-client-interactive.jks': b'\x30\x82keystore' * 300,
+             'signing-identity.json': b'{"format": 1}\n'}
+
+    def setUp(self):
+        self.work = Path(tempfile.mkdtemp(prefix='pinned-inputs-test-'))
+        self.addCleanup(shutil.rmtree, self.work, True)
+        self.folder = self.work / 'signing'
+        write_tree(self.folder, self.FILES)
+        files, total, tree = pinned_inputs.tree_digest(self.folder)
+        self.certificate = pinned_inputs.file_sha256(self.folder / 'certificate.der')
+        self.entry = {'artifact': 'coh-client-interactive-signing', 'bootstrap_run_id': 77, 'files': files, 'bytes': total,
+                      'tree_sha256': tree, 'certificate_sha256': self.certificate, 'kept_as': 'a workflow artifact',
+                      'expires': '2027-03-22'}
+        self.builder = self.work / 'build_thor_apk.py'
+        self.builder.write_text(f"APP = 'x'\nSIGNER = '{self.certificate}'\nALIAS = 'y'\n")
+
+    def request(self, **changes):
+        path = self.work / 'request.json'
+        path.write_text(json.dumps({'format': 1, 'release_tag': 'pipeline-inputs-test', 'signing': dict(self.entry, **changes),
+                                    'inputs': [{'artifact': 'coh-first-input', 'run_id': 11}]}))
+        return path
+
+    def test_the_bootstrap_files_pass_and_only_digests_are_told(self):
+        result = pinned_inputs.signing_check(self.folder, self.request(), self.builder)
+        self.assertEqual(result, {'artifact': 'coh-client-interactive-signing', 'bootstrap_run_id': 77, 'files': 3,
+                                  'bytes': sum(len(data) for data in self.FILES.values()),
+                                  'tree_sha256': self.entry['tree_sha256'], 'certificate_sha256': self.certificate,
+                                  'builder_requires_this_certificate': True})
+        missing = pinned_inputs.signing_check(self.folder, self.request(), self.work / 'no-builder.py')
+        self.assertFalse(missing['builder_requires_this_certificate'])
+
+    def test_any_other_folder_is_refused(self):
+        request = self.request()
+        (self.folder / 'coh-client-interactive.jks').write_bytes(self.FILES['coh-client-interactive.jks'][:-1] + b'X')
+        with self.assertRaises(pinned_inputs.PinError) as failure:
+            pinned_inputs.signing_check(self.folder, request, self.builder)
+        self.assertNotIn('keystore', str(failure.exception).replace('coh-client-interactive.jks', ''))
+        self.assertIn(pinned_inputs.file_sha256(self.folder / 'coh-client-interactive.jks'), str(failure.exception))
+        write_tree(self.folder, self.FILES)
+        write_tree(self.folder, {'extra.txt': b'x'})
+        with self.assertRaises(pinned_inputs.PinError):
+            pinned_inputs.signing_check(self.folder, request, self.builder)
+        (self.folder / 'extra.txt').unlink()
+        (self.folder / 'signing-identity.json').unlink()
+        with self.assertRaises(pinned_inputs.PinError):
+            pinned_inputs.signing_check(self.folder, request, self.builder)
+        with self.assertRaises(pinned_inputs.PinError):
+            pinned_inputs.signing_check(self.work / 'absent', request, self.builder)
+
+    def test_a_certificate_the_builder_does_not_require_is_refused(self):
+        self.builder.write_text("SIGNER = '" + 'a' * 64 + "'\n")
+        with self.assertRaises(pinned_inputs.PinError) as failure:
+            pinned_inputs.signing_check(self.folder, self.request(), self.builder)
+        self.assertIn('APK builder', str(failure.exception))
+        self.builder.write_text('NOTHING = 1\n')
+        with self.assertRaises(pinned_inputs.PinError):
+            pinned_inputs.signing_check(self.folder, self.request(), self.builder)
+
+    def test_a_signing_entry_of_another_shape_is_refused(self):
+        for changes in ({'artifact': 'another-artifact'}, {'files': 4}, {'tree_sha256': 'f' * 63}, {'expires': 'soon'},
+                        {'bootstrap_run_id': '77'}, {'certificate_sha256': None}):
+            with self.assertRaises(pinned_inputs.PinError, msg=str(changes)):
+                pinned_inputs.signing_check(self.folder, self.request(**changes), self.builder)
+        path = self.work / 'request.json'
+        document = json.loads(self.request().read_text())
+        document['signing']['password'] = 'never here'
+        path.write_text(json.dumps(document))
+        with self.assertRaises(pinned_inputs.PinError):
+            pinned_inputs.signing_check(self.folder, path, self.builder)
+
+    def test_the_source_run_is_the_one_line_of_the_apk_workflow(self):
+        workflow = self.work / 'apk.yml'
+        workflow.write_text("env:\n  M4_RUN_ID: ${{ inputs.m4_run_id }}\n  SIGNER_RUN_ID: '424242'\n  DONOR_ASSET_ID: '1'\n"
+                            "jobs:\n  apk:\n    steps:\n      - with:\n          run-id: ${{ env.SIGNER_RUN_ID }}\n")
+        self.assertEqual(pinned_inputs.signing_source(workflow), 424242)
+        for text in ("env:\n  SIGNER_RUN_ID: '1'\n  SIGNER_RUN_ID: '2'\n", "env:\n  SIGNER_RUN_ID: ${{ inputs.signer }}\n",
+                     "env:\n  SIGNER_RUN_ID: '0'\n", "env:\n  OTHER: '5'\n"):
+            workflow.write_text(text)
+            with self.assertRaises(pinned_inputs.PinError, msg=text):
+                pinned_inputs.signing_source(workflow)
+
+
 class Committed(unittest.TestCase):
     """What the repository holds: the request, and (once the release exists) the pins and their use."""
 
     def test_the_request_names_each_input_once(self):
         request = json.loads((ROOT / 'armport/ci-inputs/request.json').read_text())
-        self.assertEqual(set(request), {'format', 'release_tag', 'inputs'})
+        self.assertEqual(set(request), {'format', 'release_tag', 'signing', 'inputs'})
+        self.assertEqual(pinned_inputs.load_request()[0], request)
         keys = [(row['artifact'], row['run_id']) for row in request['inputs']]
         self.assertEqual(len(keys), len(set(keys)))
         self.assertTrue(all(pinned_inputs.NAME.fullmatch(row['artifact']) and type(row['run_id']) is int
                             and set(row) == {'artifact', 'run_id', 'expires', 'used_by'} for row in request['inputs']))
 
-    def test_the_copy_workflow_downloads_exactly_the_requested_inputs(self):
+    def test_the_copy_workflow_copies_what_the_plan_names(self):
         request = json.loads((ROOT / 'armport/ci-inputs/request.json').read_text())
         text = (WORKFLOWS / 'armport-pinned-inputs.yml').read_text()
-        rows = set(re.findall(r"\{artifact: ([A-Za-z0-9._-]+), run: '(\d+)'\}", text))
-        self.assertEqual(rows, {(row['artifact'], str(row['run_id'])) for row in request['inputs']})
+        self.assertEqual(re.findall(r"\{artifact: [A-Za-z0-9._-]+, run: '\d+'\}", text), [],
+                         'a fixed list would have to copy artifacts that are deleted')
+        self.assertIn('python3 tools/pinned_inputs.py plan\n', text)
+        self.assertIn('input: ${{ fromJSON(needs.release.outputs.inputs) }}', text)
+        self.assertIn("if: needs.release.outputs.count != '0'", text)
+        self.assertIn('--keep armport/ci-inputs/pins.json', text)
         self.assertIn("RELEASE_TAG: " + request['release_tag'], text)
 
     def test_no_live_workflow_still_downloads_a_pinned_artifact_by_its_run(self):
@@ -184,15 +371,64 @@ class Committed(unittest.TestCase):
             self.skipTest('pins are committed after the first copy run')
         document = pinned_inputs.load_pins(pins)
         request = json.loads((ROOT / 'armport/ci-inputs/request.json').read_text())
-        self.assertEqual({(row['artifact'], row['run_id']) for row in request['inputs']},
-                         {(row['artifact'], row['run_id']) for row in document['inputs']})
+        held = {(row['artifact'], row['run_id']) for row in document['inputs']}
+        # An input may be requested before its copy run; a pin without a request is a leftover.
+        self.assertLessEqual(held, {(row['artifact'], row['run_id']) for row in request['inputs']})
         self.assertEqual(document['release_tag'], request['release_tag'])
         runs = {str(row['run_id']) for row in document['inputs']}
+        fetched = 0
         for name in ('armport-build.yml', 'armport-app-runtime.yml', 'armport-thor-apk.yml',
                      'armport-external-maps-dbserver.yml', 'armport-zone-beacons.yml'):
             text = (WORKFLOWS / name).read_text()
             literal = set(re.findall(r'run-id: (\d+)', text)) & runs
             self.assertEqual(literal, set(), name + ' still downloads an expiring artifact by run id')
+            for artifact, run in re.findall(r'pinned_inputs\.py fetch ([A-Za-z0-9._-]+) (\d+) ', text):
+                self.assertIn((artifact, int(run)), held, f'{name} fetches {artifact} of run {run}, which is not pinned')
+                fetched += 1
+        self.assertGreaterEqual(fetched, 13)
+
+    def test_the_signing_identity_is_the_bootstrap_runs(self):
+        """Sizes and digests as run 36731428735 printed them on 2026-09-30; the receipt file is that print."""
+        entry = pinned_inputs.signing_identity()
+        receipt = {'format': 1, 'purpose': 'retained_development_apk_signer',
+                   'application_id': 'io.github.russianranger.cohclientinteractive', 'alias': 'coh-client-interactive',
+                   'donor_run_id': 36731428735, 'repository_commit': 'ec9021d5191c15724c0d9299f53764c8117f2497',
+                   'keystore': {'bytes': 3560, 'sha256': '91b7e0105bd533a51a85edb265c1c86f5fb0413790136d38a34e116ebae08508'},
+                   'certificate': {'bytes': 1074, 'sha256': '92955353965f118a748f1f2cadc00dfb39b3e8ade0a6cdd7d44058a3a776c282'},
+                   'production_signer': False,
+                   'policy': 'Future builds require this exact certificate; no regeneration fallback.'}
+        text = (json.dumps(receipt, indent=2) + '\n').encode()
+        rows = {'certificate.der': (1074, receipt['certificate']['sha256']),
+                'coh-client-interactive.jks': (3560, receipt['keystore']['sha256']),
+                'signing-identity.json': (len(text), pinned_inputs.hashlib.sha256(text).hexdigest())}
+        digest = pinned_inputs.hashlib.sha256()
+        for name in sorted(rows):
+            digest.update(f'{name}\t{rows[name][0]}\t{rows[name][1]}\n'.encode())
+        self.assertEqual((entry['files'], entry['bytes'], entry['tree_sha256']),
+                         (3, sum(size for size, _ in rows.values()), digest.hexdigest()))
+        self.assertEqual(entry['certificate_sha256'], receipt['certificate']['sha256'])
+        self.assertEqual(entry['bootstrap_run_id'], receipt['donor_run_id'])
+        self.assertEqual(tuple(sorted(rows)), pinned_inputs.SIGNING_FILES)
+        if pinned_inputs.APK_BUILDER.is_file():
+            self.assertEqual(pinned_inputs.builder_signer(), entry['certificate_sha256'])
+
+    def test_the_apk_workflow_names_one_signing_run_and_the_copy_job_renews_it(self):
+        run = pinned_inputs.signing_source()
+        apk = (WORKFLOWS / 'armport-thor-apk.yml').read_text()
+        self.assertIn('name: coh-client-interactive-signing\n          path: ${{ runner.temp }}/coh-retained-signing\n'
+                      '          run-id: ${{ env.SIGNER_RUN_ID }}\n', apk)
+        self.assertGreater(run, 0)
+        text = (WORKFLOWS / 'armport-pinned-inputs.yml').read_text()
+        signing = text[text.index('\n  signing:\n'):]
+        self.assertIn('python3 tools/pinned_inputs.py signing-source', signing)
+        self.assertIn('run-id: ${{ steps.source.outputs.run }}', signing)
+        self.assertEqual(signing.count('python3 tools/pinned_inputs.py signing-check'), 3)
+        self.assertIn('name: coh-client-interactive-signing\n          path: ${{ runner.temp }}/signing/\n'
+                      '          retention-days: 90\n          if-no-files-found: error\n', signing)
+        # The keystore goes nowhere but into this run's own artifacts; the jobs can write nothing else.
+        self.assertNotIn('release', signing.replace("bootstrap run's", '').lower().replace('pre-release', ''))
+        self.assertNotIn('contents: write', signing)
+        self.assertEqual(signing.count('rm -rf "$RUNNER_TEMP/signing'), 3)
 
 
 if __name__ == '__main__':

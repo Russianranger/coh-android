@@ -206,6 +206,17 @@ jobs:
           path: ${{ runner.temp }}/coh-retained-signing
           run-id: ${{ env.SIGNER_RUN_ID }}
           github-token: ${{ github.token }}
+      # The keystore is a workflow artifact, deleted 90 days after its upload; armport-pinned-inputs.yml
+      # uploads it anew (14.0.18). This step only says how long the copy named above still lasts.
+      - name: Say how long the signing keystore copy lasts
+        continue-on-error: true
+        env: {GH_TOKEN: '${{ github.token }}'}
+        run: |
+          expires=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SIGNER_RUN_ID/artifacts?per_page=100" \
+            --jq '.artifacts[] | select(.name == "coh-client-interactive-signing") | .expires_at')
+          days=$(( ($(date -u -d "$expires" +%s) - $(date -u +%s)) / 86400 ))
+          level=notice; if [ "$days" -lt 30 ]; then level=warning; fi
+          echo "::$level title=Signing keystore::the copy in run $SIGNER_RUN_ID is deleted on $expires ($days days from now). Before then: dispatch armport-pinned-inputs.yml and set SIGNER_RUN_ID to that run, or no later build installs over the app on a device."
       # 0.13.69: the second PRoot build. Same pinned source, NDK and recipe as the donor's
       # libproot.so (run 36364550345) plus android/native/proot patches 0004 to 0006; two compiler jobs.
       - name: Android NDK 27.2.12479018 for the second PRoot build
