@@ -12,6 +12,12 @@ calls it uses and run once per scenario (its mode is decided once per process):
   record refused rather than truncated.
 The patch is also applied to the reconstructed staged DbServer sources
 (upstream plus the PostgreSQL, Wine ODBC and manual-Atlas layers).
+
+14.0.18, the main loop's idle wait (COH_WINE_DB_IDLE_WAIT_MS): off without the
+variable and for every value that is not a whole number from 2 to 50; on, the
+wait is 1 ms while SQL is in flight and for 200 ms after, 1 ms for 50 ms after
+the network woke the loop early, and the configured wait otherwise; a tick
+count that wraps does not hold the loop busy.
 """
 from pathlib import Path
 import json
@@ -89,6 +95,25 @@ int main(int argc, char **argv) {
         memset(long_command, 'x', sizeof(long_command) - 1);
         published += 100 * cohDbPublishMapRequest(916, 44, 0, 0, 0, 0, 0, "m", "", long_command);
     }
+    if (argc > 1 && !strcmp(argv[1], "idle")) {
+        /* wait: off -> always 1. On: idle, SQL in flight, held after SQL, released, early wake, wrap. */
+        int configured = cohDbIdleWaitConfigured(), again_configured = cohDbIdleWaitConfigured();
+        int idle = cohDbIdleWaitMs(0, 1000);
+        int sql = cohDbIdleWaitMs(3, 1016);
+        int held = cohDbIdleWaitMs(0, 1016 + 199);
+        int released = cohDbIdleWaitMs(0, 1016 + 200);
+        int after_wake, after_hold, timed_out, wrapped;
+        cohDbIdleWaitDone(2000, 2003, released);              /* woken 3 ms into the wait */
+        after_wake = cohDbIdleWaitMs(0, 2003 + 49);
+        after_hold = cohDbIdleWaitMs(0, 2003 + 50);
+        cohDbIdleWaitDone(3000, 3000 + (unsigned long)after_hold, after_hold);   /* the whole wait passed */
+        timed_out = cohDbIdleWaitMs(0, 3100);
+        cohDbIdleWaitMs(1, 0xfffffff0UL);                      /* busy until just past the wrap */
+        wrapped = cohDbIdleWaitMs(0, 0xfffffff0UL + 300);
+        printf("IDLE configured=%d again=%d idle=%d sql=%d held=%d released=%d after_wake=%d after_hold=%d timed_out=%d wrapped=%d\n",
+               configured, again_configured, idle, sql, held, released, after_wake, after_hold, timed_out, wrapped);
+        return 0;
+    }
     printf("RESULT mode=%d again=%d published=%d\n", mode, again, published);
     return 0;
 }
@@ -157,20 +182,40 @@ def main():
         assert mission['map_name'] == 'maps/Missions/Office/"quoted"\\path\t.txt' and mission['mission_info'] == 'M:1:2:3:\x01'
         assert (mission['is_static'], mission['transient'], mission['dont_auto_start'], mission['preload_transient'],
                 mission['sequence']) == (0, 1, 1, 1, 2), mission
+        # 14.0.18: the idle wait. Off without the variable and for anything but 2..50.
+        for value in (None, '', '1', '51', '100', '7x', '-5', ' 15'):
+            environment = dict(base) if value is None else dict(base, COH_WINE_DB_IDLE_WAIT_MS=value)
+            output = run(exe, environment, 'idle')
+            assert ('IDLE configured=0 again=0 idle=1 sql=1 held=1 released=1 after_wake=1 after_hold=1 '
+                    'timed_out=1 wrapped=1') in output, (value, output)
+            assert 'COH_WINE_DB_IDLE_WAIT_MS active' not in output, (value, output)
+        for value in ('2', '15', '50'):
+            output = run(exe, dict(base, COH_WINE_DB_IDLE_WAIT_MS=value), 'idle')
+            # A return 3 ms into the wait is "early" only for a wait longer than that.
+            expected = ('IDLE configured={0} again={0} idle={0} sql=1 held=1 released={0} after_wake={1} '
+                        'after_hold={0} timed_out={0} wrapped={0}').format(value, '1' if int(value) > 4 else value)
+            assert expected in output, (value, output)
+            assert output.count('COH_WINE_DB_IDLE_WAIT_MS active: the main loop waits for the network while '
+                                'nothing is pending, at most ms=' + value + '\n') == 1, (value, output)
         # The patch applies to the staged DbServer sources it was written against.
         staged = work / 'staged'
         upstream = ROOT / 'upstream/ouroboros'
-        for name in ('DBServer/CMakeLists.txt', 'DBServer/src/launchercomm.c', 'DBServer/src/mapxfer.c'):
+        files = ('DBServer/CMakeLists.txt', 'DBServer/src/dbinit.c', 'DBServer/src/launchercomm.c', 'DBServer/src/mapxfer.c')
+        for name in files:
             (staged / name).parent.mkdir(parents=True, exist_ok=True)
             (staged / name).write_bytes((upstream / name).read_bytes())
         def lf(path):   # Windows checkouts may hold the patches with CRLF
             return path.read_bytes().replace(b'\r\n', b'\n')
         git = ['git', '-c', 'core.autocrlf=false', 'apply']
         for layer in LAYERS:
-            subprocess.run(git + ['--include=DBServer/CMakeLists.txt', '-'], input=lf(ROOT / layer), cwd=staged, check=True)
+            subprocess.run(git + ['--include=' + name for name in files] + ['-'], input=lf(ROOT / layer), cwd=staged, check=True)
         subprocess.run(git + ['--check', '-'], input=lf(PATCH), cwd=staged, check=True)
+        subprocess.run(git + ['-'], input=lf(PATCH), cwd=staged, check=True)
+        loop = (staged / 'DBServer/src/dbinit.c').read_text()
+        assert loop.count('NMMonitor(idle_wait);') == 1 and 'cohDbIdleWaitConfigured() ?' in loop, 'idle wait is not in the main loop'
         print('PASS: external map requests (' + ('MSVC, Win32' if os.name == 'nt' else 'POSIX stand-in')
-              + '): 5 modes, escaped JSON records, overflow refused, patch applies to the staged sources')
+              + '): 5 modes, escaped JSON records, overflow refused, idle wait (off, 2..50, held while busy), '
+              + 'patch applies to the staged sources')
 
 
 if __name__ == '__main__':

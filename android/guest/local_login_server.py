@@ -424,6 +424,13 @@ class LocalLoginServer:
                       'server_preparation_phase_seconds', {}))}
         self.report.update(server_ready=True, fixed_inputs=fixed, loopback_only=loopback,
                            dispatch_progress=progress, schema=snapshot, startup_timing=timing)
+        # 14.0.18: what the DbServer said about its own switches (the idle wait), for the report only.
+        note = getattr(self, 'note_dbserver_acknowledgements', None)
+        if callable(note):
+            try:
+                note(self.process.text())
+            except (AttributeError, TypeError, ValueError):
+                pass
         self.ctx.passed(local_dbserver_ready=True, mapserver_started=False, startup_timing=timing, **snapshot)
         self.ctx.event('local_server_ready', session_id=d.args.session_id, profile=PROFILE, account=ACCOUNT)
 

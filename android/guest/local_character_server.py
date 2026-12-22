@@ -1067,11 +1067,16 @@ def levelup_ui_repair_build_input(build_input, bundle):
 
 
 EXTERNAL_MAPS_ROLE = 'manual_atlas_dbserver_external_maps'
+# 14.0.18: the app's "servers rest while idle" option, and the DbServer layer's variable for it.
+SERVER_IDLE_REST_ENV = 'COH_SERVER_IDLE_REST'
+DBSERVER_IDLE_WAIT_ENVIRONMENT = 'COH_WINE_DB_IDLE_WAIT_MS'
+DBSERVER_IDLE_WAIT_MS = 15
 # The level-up DbServer the device runs (0.13.36 donor) and the exact receipt
 # of the on-demand zone layer above it (armport/server/package_external_maps_dbserver.py).
 EXTERNAL_MAPS_BASE_EXECUTABLE = {'bytes': 1664512, 'sha256': 'ea1d43d7a1ed61559376563bd8bad68987fbf47a4ec41f0d6fe8fe16cfe933ba'}
 EXTERNAL_MAPS_BASE_LEVELUP_SHA256 = '034734e976f55ad1cddb360126b4455a204b58f329a3ea5f364ce7f62bd849cc'
-EXTERNAL_MAPS_BUILD_INPUT_SHA256 = 'b9cb4391435b750e54889fd537006cb4574ef1e6956a21022eadfaba8e59b961'
+# 14.0.18: the layer also holds the main loop's idle wait (dbinit.c; COH_WINE_DB_IDLE_WAIT_MS, off without it).
+EXTERNAL_MAPS_BUILD_INPUT_SHA256 = 'd7a8c49112f832dd7c36717d3389afa6488968a260c611fc71fa0b3b3ad24bf8'
 
 
 def external_maps_build_input(build_input, bundle, levelup, external):
@@ -1209,6 +1214,8 @@ def install_manual_atlas_dbserver(assets, runtime, package):
         # COH_WINE_DB_EXTERNAL_MAPS=1; otherwise this is the level-up DbServer.
         installed['external_maps'] = {'build_input_sha256': digest_json(value['external_maps_build_input']),
                                       'request_contract': value['external_maps_build_input']['request_contract'],
+                                      # 14.0.18: the layer's wait for the network while nothing is pending.
+                                      'idle_wait_contract': value['external_maps_build_input'].get('idle_wait_contract'),
                                       'enabled': False}
     if value['role'] in reading:
         installed['levelup_ui_repair_save'] = value['levelup_ui_repair_build_input']['save_contract']
@@ -2850,7 +2857,44 @@ class LocalCharacterServer(login.LocalLoginServer):
         if self.manual_atlas_startup is not None:
             environment[MANUAL_ATLAS_ENVIRONMENT] = '1'
             self.external_maps_environment(environment)
+        self.dbserver_idle_wait_environment(environment)
         return environment
+
+    def dbserver_idle_wait_environment(self, environment):
+        """14.0.18: the DbServer's main loop waits for the network while nothing is pending.
+
+        Thor 14.0.16: the DbServer used 20 % of a processor core through the whole session, 14 of
+        them in system calls: its loop woke every millisecond with nothing to do. The on-demand
+        zone layer now waits up to DBSERVER_IDLE_WAIT_MS instead (a packet still ends the wait at
+        once; 1 ms while SQL is in flight). Only with the app's "servers rest while idle" option
+        (COH_SERVER_IDLE_REST=1) and a DbServer whose layer says it knows the variable.
+        """
+        environment.pop(DBSERVER_IDLE_WAIT_ENVIRONMENT, None)
+        requested = os.environ.get(SERVER_IDLE_REST_ENV) == '1'
+        contract = ((self.manual_atlas_startup or {}).get('external_maps') or {}).get('idle_wait_contract')
+        supported = (isinstance(contract, dict) and contract.get('environment_variable') == DBSERVER_IDLE_WAIT_ENVIRONMENT
+                     and contract.get('whole_milliseconds') == [2, 50])
+        record = {'format': 1, 'requested': requested, 'supported_by_the_dbserver': supported,
+                  'environment_variable': DBSERVER_IDLE_WAIT_ENVIRONMENT,
+                  'milliseconds': DBSERVER_IDLE_WAIT_MS if requested and supported else None,
+                  'acknowledged': None, 'physical_saving_measured': False}
+        if requested and supported:
+            environment[DBSERVER_IDLE_WAIT_ENVIRONMENT] = str(DBSERVER_IDLE_WAIT_MS)
+        report = getattr(self, 'creation_report', None)
+        if isinstance(report, dict):
+            report['dbserver_idle_wait'] = record
+        try:
+            self.ctx.report['dbserver_idle_wait'] = record
+        except (AttributeError, TypeError):
+            pass
+        return record
+
+    def note_dbserver_acknowledgements(self, text):
+        """Whether the DbServer printed that its idle wait is on (the line of wine_external_maps.c)."""
+        record = (getattr(self, 'creation_report', None) or {}).get('dbserver_idle_wait')
+        if isinstance(record, dict) and record.get('milliseconds') is not None:
+            record['acknowledged'] = (DBSERVER_IDLE_WAIT_ENVIRONMENT + ' active: the main loop waits for the network while '
+                                      'nothing is pending, at most ms=' + str(record['milliseconds'])) in str(text)
 
     def external_maps_environment(self, environment):
         """On-demand zone requests (launch option), only with the exact DbServer layer.

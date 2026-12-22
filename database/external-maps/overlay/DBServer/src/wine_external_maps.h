@@ -34,4 +34,28 @@ int cohDbPublishMapRequest(int map_id, int cookie, int base_map_id, int is_stati
     int dont_auto_start, int preload_transient, const char *map_name, const char *mission_info,
     const char *command);
 
+/* 14.0.18: the main loop's wait for the network (dbinit.c msgScan).
+ *
+ * The loop waited 1 ms a pass, about 900 passes a second with nothing to do: on the Thor
+ * 20 % of a processor core all session (most of it system calls), and a share of the Wine
+ * server's own load. With COH_WINE_DB_IDLE_WAIT_MS set to a whole number from 2 to 50 the
+ * loop waits that long instead while nothing is pending. A packet still ends the wait at
+ * once (it is a wait on the network). The wait stays 1 ms while SQL is in flight and for
+ * COH_DB_IDLE_SQL_HOLD_MS after, and for COH_DB_IDLE_WAKE_HOLD_MS after the network woke
+ * the loop early, so an exchange of several messages runs as before. Any other value, or
+ * no variable, leaves the loop exactly as it was. */
+#define COH_DB_IDLE_WAIT_ENVIRONMENT "COH_WINE_DB_IDLE_WAIT_MS"
+#define COH_DB_IDLE_WAIT_ACK "COH_WINE_DB_IDLE_WAIT_MS active: the main loop waits for the network while nothing is pending, at most ms="
+#define COH_DB_IDLE_WAIT_MIN_MS 2
+#define COH_DB_IDLE_WAIT_MAX_MS 50
+#define COH_DB_IDLE_SQL_HOLD_MS 200
+#define COH_DB_IDLE_WAKE_HOLD_MS 50
+
+/* 0 when off; else the configured wait (prints COH_DB_IDLE_WAIT_ACK and the value once). */
+int cohDbIdleWaitConfigured(void);
+/* The wait for this pass: 1 while busy, else the configured wait. now_ms is GetTickCount(). */
+int cohDbIdleWaitMs(int sql_in_flight, unsigned long now_ms);
+/* After the wait: a return well before waited_ms means the network woke the loop. */
+void cohDbIdleWaitDone(unsigned long before_ms, unsigned long after_ms, int waited_ms);
+
 #endif

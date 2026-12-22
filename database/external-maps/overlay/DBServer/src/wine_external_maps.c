@@ -133,3 +133,60 @@ int cohDbPublishMapRequest(int map_id, int cookie, int base_map_id, int is_stati
     fflush(stdout);
     return 1;
 }
+
+/* ---- 14.0.18: the main loop's idle wait (see wine_external_maps.h) ---- */
+static int g_idle_wait = -1;            /* not yet decided */
+static int g_idle_busy;
+static unsigned long g_idle_busy_until;
+
+int cohDbIdleWaitConfigured(void)
+{
+    if (g_idle_wait < 0) {
+        char value[4];
+        DWORD i, length = GetEnvironmentVariableA(COH_DB_IDLE_WAIT_ENVIRONMENT, value, sizeof(value));
+        int wait = 0;
+        if (length >= 1 && length <= 2) {
+            for (i = 0; i < length; i++) {
+                if (value[i] < '0' || value[i] > '9') {
+                    wait = -1;
+                    break;
+                }
+                wait = wait * 10 + (value[i] - '0');
+            }
+        }
+        if (wait < COH_DB_IDLE_WAIT_MIN_MS || wait > COH_DB_IDLE_WAIT_MAX_MS)
+            wait = 0;
+        g_idle_wait = wait;
+        if (wait) {
+            fprintf(stdout, "\n%s%d\n", COH_DB_IDLE_WAIT_ACK, wait);
+            fflush(stdout);
+        }
+    }
+    return g_idle_wait;
+}
+
+int cohDbIdleWaitMs(int sql_in_flight, unsigned long now_ms)
+{
+    int wait = cohDbIdleWaitConfigured();
+    if (!wait)
+        return 1;
+    if (sql_in_flight > 0) {
+        g_idle_busy = 1;
+        g_idle_busy_until = now_ms + COH_DB_IDLE_SQL_HOLD_MS;
+    }
+    if (g_idle_busy) {
+        /* Tick counts wrap; the difference of two close ones does not. */
+        if ((long)(g_idle_busy_until - now_ms) > 0)
+            return 1;
+        g_idle_busy = 0;
+    }
+    return wait;
+}
+
+void cohDbIdleWaitDone(unsigned long before_ms, unsigned long after_ms, int waited_ms)
+{
+    if (waited_ms > 1 && (after_ms - before_ms) + 1 < (unsigned long)waited_ms) {
+        g_idle_busy = 1;
+        g_idle_busy_until = after_ms + COH_DB_IDLE_WAKE_HOLD_MS;
+    }
+}

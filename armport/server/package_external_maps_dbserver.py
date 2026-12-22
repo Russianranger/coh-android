@@ -31,7 +31,9 @@ require = levelup.require
 ROLE = 'manual_atlas_dbserver_external_maps'
 PATCH = 'patches/external-maps/0001-external-map-requests.patch'
 OVERLAY = 'database/external-maps/overlay'
-PATCHED_FILES = ('DBServer/CMakeLists.txt', 'DBServer/src/launchercomm.c', 'DBServer/src/mapxfer.c')
+# 14.0.18: dbinit.c, the main loop's wait for the network (COH_WINE_DB_IDLE_WAIT_MS; off without it).
+PATCHED_FILES = ('DBServer/CMakeLists.txt', 'DBServer/src/dbinit.c', 'DBServer/src/launchercomm.c',
+                 'DBServer/src/mapxfer.c')
 OVERLAY_FILES = ('DBServer/src/wine_external_maps.c', 'DBServer/src/wine_external_maps.h')
 RECEIPT = 'external-maps-dbserver-build-input.json'
 MANIFEST = levelup.MANIFEST
@@ -76,6 +78,15 @@ def request_contract():
         'android_execution_validated': False}
 
 
+def idle_wait_contract():
+    """14.0.18: the main loop's wait for the network while nothing is pending (wine_external_maps.h)."""
+    return {'environment_variable': 'COH_WINE_DB_IDLE_WAIT_MS', 'whole_milliseconds': [2, 50],
+        'disabled_by_default': True, 'any_other_value': 'loop_unchanged_one_millisecond',
+        'acknowledgement': 'COH_WINE_DB_IDLE_WAIT_MS active: the main loop waits for the network while nothing is pending, at most ms=',
+        'one_millisecond_while': {'sql_in_flight_and_after_ms': 200, 'network_woke_the_loop_early_and_after_ms': 50},
+        'a_packet_ends_the_wait': True, 'startup_loops_changed': False, 'android_execution_validated': False}
+
+
 def reconstruct(root, base):
     """The three target files as the level-up DbServer source has them, plus ours applied."""
     pg = base['base_wine_build_input']['postgresql_build_input']
@@ -118,7 +129,7 @@ def expected_receipt(root=ROOT, base=None, bundle=None, layer=None):
         'source_sha256': inputs, 'patched_sha256': outputs, 'overlay_sha256': overlay_records(root),
         'built_target': 'DbServer', 'configuration': 'OptDebug', 'architecture': 'Win32',
         'postgresql_persistence_fixture': False, 'request_contract': request_contract(),
-        'runtime_validation': 'unverified'}
+        'idle_wait_contract': idle_wait_contract(), 'runtime_validation': 'unverified'}
 
 
 def receipts(source):

@@ -11,6 +11,35 @@ index 1ef02ba..c636d91 100644
  target_compile_definitions(DbServer PRIVATE COH_WINE_ODBC=1)
  option(COH_PG_PERSISTENCE_TESTS "Enable disposable PostgreSQL fixture entry point" OFF)
  if(COH_PG_PERSISTENCE_TESTS)
+diff --git a/DBServer/src/dbinit.c b/DBServer/src/dbinit.c
+index 8a260be..969833c 100644
+--- a/DBServer/src/dbinit.c
++++ b/DBServer/src/dbinit.c
+@@ -3,6 +3,7 @@
+ #include "wine_fixed_inputs.h"
+ #include "wine_loopback.h"
+ #include "wine_manual_atlas.h"
++#include "wine_external_maps.h"
+ #include <utilitieslib/stdtypes.h>
+ #include "dbserver/auctionservercomm.h"
+ #include "accountservercomm.h"
+@@ -386,7 +387,15 @@ void msgScan()
+     cohDbProgressMark(COH_DB_STAGE_SQL_MEMORY_PRESSURE);
+     sqlFifoDisableNMMonitorIfMemoryLow();
+     cohDbProgressMark(COH_DB_STAGE_NM_MONITOR);
+-    NMMonitor(1);
++    {
++        /* ArmPort 14.0.18 (wine_external_maps.h): with COH_WINE_DB_IDLE_WAIT_MS the loop waits
++         * longer for the network while no SQL is in flight and nothing has just arrived; a
++         * packet still ends the wait at once. Without the variable this is NMMonitor(1). */
++        DWORD idle_before = GetTickCount();
++        int idle_wait = cohDbIdleWaitConfigured() ? cohDbIdleWaitMs(sqlFifoWorstQueueDepth(), idle_before) : 1;
++        NMMonitor(idle_wait);
++        cohDbIdleWaitDone(idle_before, GetTickCount(), idle_wait);
++    }
+ 
+     cohDbProgressMark(COH_DB_STAGE_SVRMON_UPDATES);
+     svrMonSendUpdates();
 diff --git a/DBServer/src/launchercomm.c b/DBServer/src/launchercomm.c
 index 17a893f..9529112 100644
 --- a/DBServer/src/launchercomm.c
