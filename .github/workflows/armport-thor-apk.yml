@@ -359,17 +359,19 @@ jobs:
           - The slots are one small file beside the saved game (local-market.txt) and follow the
             hero's own saves: after a crash, hero and slots are as at the hero's last save. Only
             a stop in the moments of a save can double an item; nothing is lost.
-          - Memory while the window is used: about 2.5 MB in the DbServer and about 4 MB in a zone
-            server that showed it; the price table is read at first use and not before.
-            Rebuilt DbServer (run __DBSERVER_RUN__).
+          - Memory while the window is used, estimated from the table's size and not measured on
+            the device: about 2.5 MB in the DbServer and about 4 MB in a zone server that showed
+            it. The price table is read at first use and not before. Rebuilt DbServer (run
+            51153610346).
           - Not traded by the NPCs: store-bought, attuned and special enhancements, base salvage,
             tokens and whatever else is not in the table. Such items can be stored, listed and
             bid for, and wait. Enhancement converters were not examined as a way around the
             price guards.
           - Not shown in CI: a hero's bid or listing. No typed command places one, so the first
             real trade is on the Thor. CI runs the market's own code through 4,800 random steps
-            with stops (on Linux and under MSVC), and the real servers and game with the option
-            on up to the opened window.
+            with stops, on Linux and under MSVC, against a model of the zone server's half. Its
+            game sessions run with the option on: each must show the market on and answering a
+            login, and one types /ah.
 
           From 14.0.18 (owner, 2026-12-21: "ways to optimize the current server and client to reduce
           overhead and power draw" and shorter load times; a review of the 14.0.16 session of

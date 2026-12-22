@@ -16,7 +16,8 @@
   {"artifact": "coh-assets-resource-inputs", "run_id": 38112251836, "expires": "2027-01-09", "used_by": "build, the reviewed zone archive (jobs assets and server-run); zone beacon graph"},
   {"artifact": "armport-server-donors", "run_id": 39782080360, "expires": "2027-01-20", "used_by": "build server-run when the donor cache is gone"},
   {"artifact": "armport-external-maps-dbserver", "run_id": 41883310382, "expires": "2027-02-02", "used_by": "runtime zone travel stage and APK, the DbServer of 0.13.55 to 14.0.17"},
-  {"artifact": "armport-external-maps-dbserver", "run_id": 50944397153, "expires": "2027-03-22", "used_by": "runtime zone travel stage and APK, the DbServer from 14.0.18 on (idle wait)"},
+  {"artifact": "armport-external-maps-dbserver", "run_id": 50944397153, "expires": "2027-03-22", "used_by": "runtime zone travel stage and APK, the DbServer of 14.0.18 (idle wait)"},
+  {"artifact": "armport-external-maps-dbserver", "run_id": 51153610346, "expires": "2027-03-22", "used_by": "runtime zone travel stage and APK, the DbServer from 14.0.19 on (the local market)"},
   {"artifact": "coh-navigation-maps", "run_id": 46808367434, "expires": "2027-03-02", "used_by": "runtime mission probe and APK"}
  ]
 }
