@@ -623,6 +623,218 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 14.0.18 (133): pipeline inputs that do not expire; less work in the world; a shorter second start
+
+**Owner, 2026-12-21 18:02 CST**, after a review of the repo and the 14.0.16 session of 2026-12-20: "Commence the
+pipeline input fix, and also do the power and start up work, but hold the auction work for the next go around."
+
+**Pipeline inputs (commits `8cccac01c`, `5e3f776bc`).** Ten inputs of the live workflows were Actions artifacts of
+old runs, deleted 90 days after upload: `coh-diagnostic-runtime-inputs` and `coh-proot-android-source-and-build`
+(run 36364550345, 2026-12-27), `wine-dbserver-package` (36460867428, 12-27), `coh-client-interaction-apk`
+(36920583713, 12-30; unconditional in every runtime stage), `coh-navigation-maps-mission-parts` (46808367434,
+2027-01-01), `coh-client-asset-closure-assets` (37249488856, 01-03), `coh-assets-resource-inputs` (38112251836,
+3.87 GB, 01-09), `armport-server-donors` (39782080360, 01-20), `armport-external-maps-dbserver` (41883310382,
+02-02), `coh-navigation-maps` (46808367434, 03-02).
+- `.github/workflows/armport-pinned-inputs.yml` (dispatch; a push trigger on its own path on `x86/perf-round3`
+  made the first run possible off the default branch): jobs `release` (prerelease `pipeline-inputs-v1`,
+  `--latest=false`), `copy` (matrix; `tools/pinned_inputs.py pack`: tar parts of at most 1,900 MiB), `pins`
+  (`pins.json`), `verify` (a fresh machine fetches every input back and compares the trees).
+- `tools/pinned_inputs.py fetch ARTIFACT RUN DEST [--optional] [--verify-tree]`: each part downloaded (3 tries),
+  bytes and SHA-256 checked, streamed into `tarfile`, regular files only. `armport/ci-inputs/request.json`,
+  `armport/ci-inputs/pins.json`; `armport/tests/test_pinned_inputs.py` (14).
+- Run 50937131706: 10 inputs, 11 parts, 6,892,144,640 tar bytes; verify "PASS: every input came back from the
+  release as its artifact (10 inputs, 6891918249 bytes)"; `releases/latest` unchanged.
+- 20 steps in `armport-build.yml`, `armport-app-runtime.yml`, `armport-thor-apk.yml`,
+  `armport-external-maps-dbserver.yml`, `armport-zone-beacons.yml`: 13 fixed-run downloads became `fetch`; 7
+  input-driven ones (`EXTERNAL_MAPS_RUN_ID`, `NAVIGATION_MAPS_RUN_ID`, `RESOURCE_RUN_ID`) got a preceding
+  `--optional` fetch (`fetched=true|false`) and keep `actions/download-artifact` for a run that is not pinned
+  (seen: `{"artifact": "armport-external-maps-dbserver", "pinned": false, "run_id": 50944397153}`).
+- Seen in the chains: the build's `assets` job took both inputs from the release (532 MB in 17 s, 3.87 GB in
+  115 s); every runtime run took `coh-client-interaction-apk` from it.
+- Its push without `[skip ci]` started three legacy `pull_request` workflows on PR #11; cancelled.
+
+**The review's measurements** (export `1dbe701e-...204632.zip`, in the world at 60 FPS, % of one core): client
+156-166 (main 44.6, render worker 31.0, Mesa `gl0` 32.0 + `gdrv0` 32.9, WSI 5.6, audio ~9.5), Xtigervnc 26.5
+mean / 31.7 median, wineserver 23.2 (sys 19.3), DbServer 19.6 (sys 13.7, steady), zone servers 7.9 and 13.6
+(29.5 ticks/s also when empty). RFB: 1,025 rectangles a frame on average, 2,078 at most (TigerVNC's comparing
+update tracker; the app sends no compress level). Start-up 147-158 s on normal days (Dec 3-18): GPU check
+29.5-36 s of it.
+
+**Two review claims were misread, and both were found only by going back to the client's own lines.**
+- "The zone finishes just as the login does": the first zone server is ready 38-45 s after its launch
+  (`ready_before_the_game_asked`); the 73-108 s `ready_seconds` are stamped when the game asks. Earlier zone
+  preparation dropped.
+- "Atlas Park took 25 s to load beside a client drawing 60 frames (12-15 s alone)": that wait was the hero switch
+  at the character list. `armport_stdio.txt` there: `ARMPORT_FRAME_RATE_V1 fps=10.03 ... maxfps=60 menu=10` until
+  `map.start`. The waits in the world that day (`xfer.wait` to `xfer.address`): 2.2 s (base) and 0.5 s (back).
+  A 10 FPS hold during zone waits was built on it and is **off on the device** (`trip_fps_cap()` is None unless
+  `COH_TRIP_FPS_CAP` names a cap; only CI does). Not measured: a cold wait in the world beside a 60 FPS client.
+- "It drew 60 frames a second in the background" was read from the code (the game's window is always in front
+  for the game, so its own inactive cap never applies), not measured.
+
+**Changes.**
+- **One writer for the client's cap file** (`character_zoning_scheduler.FrameCap`, record format 2). Client patch
+  0121: the file is read once a second in `engine_update` only (not during `doMapXfer` or a first connect), a
+  value is applied once and no changed value is followed while one is applied. So: the lowest cap any reason
+  asks for; a different value only after the client has let go of the one before, which is known from either of
+  two things it prints: its cap lines (`ARMPORT_FPS_CAP_V1 event=applied|restored|kept_user_change`, found
+  anywhere in a line) or its frame-rate line (`ARMPORT_FRAME_RATE_V1 ... maxfps=N`, every 5 s of frames) naming
+  another cap than the one taken away. A frame-rate line with the file's own number stands in for a missed
+  "applied"; one with a lower cap written before, while the file names a higher one, has the file taken away
+  once more (`lower_cap_let_go`). Only lines printed after the look that followed the file's last change count.
+  The same value may be written again at once; a file removed by a new client start is written again; a cap at
+  or above the client's own is never written. `record['recent']`: the last 24 steps with seconds.
+- **Reasons** (`character_zoning.tick_frame_cap`, from `ready_line_peek`, so only between the announced login
+  and the announced save): `choice` (`COH_FRAME_CAP=40`, the app's "Hold 40 FPS in the world"; 120 Hz / 40 = 3
+  refreshes a frame); `background` 10 FPS while `state/app-visibility.json` says the app is not on screen;
+  `station` as before; `trip` only where a cap is named (CI). 10 is the game's own menu rate.
+- **App**: `ClientRuntime.noteAppVisibility` (called by `ClientService` beside `setUiVisible`; a writer thread
+  per change, only the newest answer writes); `ClientFrameRate` (own class: `Surface.setFrameRate(rate,
+  FIXED_SOURCE)` on Android 11+, at `surfaceCreated` and at each session; `ClientSurface` is untouched, its Java
+  harness tests compile it against stubs); options and report fields below.
+- **Display**: `presentation_diagnostic.start_wine` starts Xtigervnc with `-CompareFB 0` unless
+  `COH_DISPLAY_COMPARE=1`; report `display_frame_comparison`.
+- **DbServer idle wait** (commit `fc3fd2fca`, on-demand zone layer): `msgScan()` calls
+  `NMMonitor(cohDbIdleWaitMs(sqlFifoWorstQueueDepth(), GetTickCount()))`; `COH_WINE_DB_IDLE_WAIT_MS` 2..50
+  (the guest gives 15 with `COH_SERVER_IDLE_REST=1` and a layer whose `idle_wait_contract` names it); 1 ms
+  while SQL is in flight and 200 ms after, 1 ms for 50 ms after an early network wake; ack line read at
+  `server_ready` and again from the half-second look (`tick_dbserver_acknowledgement`, at most 20 looks).
+  `PATCHED_FILES` now four (`dbinit.c` added); `sql_fifo.c` and the merger unchanged (pinned by the level-up
+  layer). `EXTERNAL_MAPS_BUILD_INPUT_SHA256 = d7a8c491…4bf8`. Run 50944397153: DbServer.exe sha256
+  `f08d6a03…f370`, 1,672,704 bytes.
+- **Remembered GPU check** (`client_gpu_profile`): `gpu-check-pass.json` in the guest root; identity = runtime
+  lock, driver archive and manifest, `os.uname()`, FEX rootfs, game program, Wine command hashes, driver
+  environment, Vulkan device and driver versions; read once (removed), 30 days at most; written by
+  `remember_pass` after `client_startup_observed` only when the game's own `graphics_observation.renderer`
+  equals the probe's `gl_renderer` (both "zink (Turnip Adreno (TM) 740)" in the 12-20 report). State
+  `selected_after_remembered_probes`, `wine_gl_probe.remembered`, `pass_memory`; the app's
+  `gpuProfileReportMatches` accepts it only marked and with the option on. The native Vulkan probe runs every
+  launch.
+- **Kept compiled bins** (`single_player_content.keep_compiled_bins` / `seed_kept_bins`, folder
+  `single-player-bins-<key>` in the guest root): identity = content, imported game data contract, zone server
+  program (`map_contract.producer.mapserver_sha256`). Seeded right after a first pass dropped the stale ones
+  (`drop_single_player_stale_bins`); kept by `character_zoning.tick_compiled_bins` 20 s after any zone of a
+  tree is ready: the Thor's reports hold no `map_startup_observation` rows for zones started on the game's
+  request (12-20: none), which is where the first version hooked it. Known limit: both use the tree marker's
+  `dropped` list; a tree whose first pass dropped nothing (CI: 2 bins checked, none dropped) keeps nothing.
+- **CPU by program** (`scheduler.program_cpu`, `program_cpu_sample`): every 30 s with the memory trace, 240
+  samples then `latest`; labels client, zone_server, dbserver, wine_server, display, postgres, proot,
+  supervisor, wine_other, app, other (PRoot is named before the app: it is started from the app's library
+  folder). An oversized report drops it with the other optional sections.
+- **`diagnostic.WineProcessOwner`**: `ProcessLookupError` beside `FileNotFoundError` at every /proc read (a
+  process ending between open and read ended the scan: "Cannot verify Wine descendant ownership").
+- **Options**: Recommended + `gpuCheckMemory`, `serverIdleRest` (21); Optional + `frameCap40` (2); Test +
+  `displayCompare` (5). `COH_FRAME_CAP`, `COH_DISPLAY_COMPARE`, `COH_GPU_CHECK_MEMORY`, `COH_SERVER_IDLE_REST`.
+- Release notes: the line "after 14.0.3 (119 after 118)" had been wrong since 14.0.4; corrected. Their last
+  paragraph still says "supergroup bases are not served" (stale; not touched here).
+
+**CI.** Four chains before the released one; they are the record of three mistakes of mine.
+- `945a565a3`: build 50954884844, sw 50968713687, mps 50975741836, rt 50980556308, prim 50985996342 passed;
+  **APK 50991005109 failed** (`java_sources`: "Donor 24-source set plus ClientAudio and overlay/controller
+  sources differs": `ClientFrameRate.java` was not in `ADDED_JAVA_SOURCES`). Nothing was published. `78edea434`,
+  with a test on the real tree.
+- `78edea434`: **build 50994774801 failed** after 2 min: that test called `java_sources`, which reads helper
+  sources the `libraries` job's sparse checkout does not hold. `a3db06b4f`; `sparseguards.sh` reproduces that
+  job's checkout.
+- `a3db06b4f`: build 50996283782, sw 51012103939, mps 51020266495 passed, and I stopped the chain: in sw's reopen
+  no "restored" had been read for 788 looks after the wait at Enter Game, so the player's own cap was never
+  written again. `bd047876f`: the second witness, the prefix found anywhere in a line, `recent`, the notice
+  "client frame caps". Build 51030460941 at `bd047876f` was cancelled for `f81df35ef` (the zone-wait hold off).
+- **`f81df35ef`, released.** Build 51035031363; sw 51052664146 (2,396.6 s); rt 51062113805 (1,671.5 s); dry APK
+  51069388307; mps 51070042132 **failed**, rerun 51075259887 passed (1,644.3 s; mission 915 ready 2.05 s, hero
+  back in the zone 8.1 s after its server left); prim 51082929911 (1,311.8 s; attributes `56412/56412`, 65
+  auth bits); APK 51089744141: release `coh-atlas-gameplay-v14.0.18`, 94,192,216 bytes, sha256
+  `39af49afa9a532c2429387dba9fd2b66d324af5c7193c31cf14a578ed9601103`.
+- The failed mps (creation session, before any mission or controller step): "Character logout delivery does
+  not match this ready client or its save window"; the script typed `/quittologin` at 479.7 s, the client drew
+  2.26 fps (`cpu_user_ms` 11,370-11,420 per 5 s, `worker_sleeps=0`), `client_logout_keys` kept 0 aborted 0, no
+  Atlas logout line, the zone server's console still at `Reading Car_Compact.txt` / `Car_Lux2.txt` when the
+  session ended. The signature of 48170235092, 49429946626 and 49825084631; `link_seconds` 80.2 against 80.6 in
+  the passing rerun, so link time does not separate them here. The cap record of the failed session and of the
+  rerun agree to 0.2 s (written 9 at 0.0, applied 1.1, removed 244.7/244.9, written 9 at 254.5/254.6). Cause
+  still not shown.
+- Read in the notices "power" and "client frame caps" (`armport/app/interactive_host.py`; CI's stock-travel
+  sessions set `COH_SERVER_IDLE_REST=1`, `COH_FRAME_CAP=9`, `COH_TRIP_FPS_CAP=8`; its client's own cap is 10):
+  - idle wait `requested true, supported_by_the_dbserver true, milliseconds 15, acknowledged true` in both
+    sessions of sw, mps and prim (rt does not ask: its DbServer is the base one);
+  - `display_frame_comparison.server_argument "-CompareFB 0"` in all eight sessions; CI's observer reads the
+    picture over the same RFB connection the app uses;
+  - sw reopen `recent`: written 9 at 0.0, applied 1.1, removed 63.0, restored 63.5, written 8 at 63.5, applied
+    64.6, removed 86.6, restored 97.3, written 9 at 97.3, applied 100.0; the client's own lines: 5, the fourth
+    glued to unfinished output (`[36281, 'event=restored cap=8 saved=10 maxfps=10', True]`), which is the line
+    the `startswith` reader of the third chain never saw; `maxfps` runs 10, 9, 10, 8, 9. mps and prim reopen:
+    the same five lines. Creation sessions: written 2, removed 1, applied 1, restored 0 (the removal falls into
+    the first zone load, where the client does not poll, and the same value is written again);
+  - `program_cpu.percent_of_one_core` (reopen): client 229-250 (software drawing), zone_server 5.4-6.2,
+    dbserver 2.1-2.4, wine_server 2.7-3.3, display 0.6-0.7, proot 5.5-7.0, supervisor 9.3-9.5;
+  - prim: `compiled_bins_kept {"1": {"status": "nothing_compiled_to_keep", "folder":
+    "single-player-bins-cc5370fd2f4cd48401299355"}}` (first pass `seeded_bins_only`, dropped `[]`).
+- The released APK: `verify_release.py`: 14.0.18 in the manifest, 54 runtime scripts equal to `f81df35ef`;
+  `classes.dex` holds `ClientFrameRate`, the four option labels and the four environment names;
+  `assets/runtime/startup-dbserver.exe` 1,672,704 bytes, sha256 `f08d6a03…f370` (run 50944397153).
+- Local at `f81df35ef`: armport/tests 822, tools/android 210, interactive at its baseline (101 failed, 71
+  errors, none new), `test_power_and_startup.py` 77, javac 243 classes, sparse guards 0 failed.
+- Not exercised anywhere but in desktop tests: 40 FPS, the background hold, `Surface.setFrameRate`, the
+  remembered GPU check, the seeding and keeping of compiled bins. No power or temperature figure exists.
+
+**Found on release day: the signing keystore is an expiring artifact too** (commit `77cd519cf`). Every APK is
+signed with `coh-client-interactive.jks` of the artifact `coh-client-interactive-signing`, taken unconditionally
+by `armport-thor-apk.yml` (`SIGNER_RUN_ID`); the builder refuses any other certificate (`SIGNER`
+`92955353…c282`, "the installed app lineage"). Its one copy (bootstrap run 36731428735 of 2026-09-30,
+`android-client-signing.yml`, artifact 11105441661) was to be deleted on 2026-12-29T14:44:45Z. After that no
+build could have installed over the app on the Thor, and an uninstall deletes the saved heroes. The review of
+2026-12-21 listed ten expiring inputs and missed this one.
+- It is a development identity (`production_signer: false`) whose keystore password stands in the public
+  workflow (`COH_INTERACTIVE_KEYSTORE_PASSWORD`), in an artifact any signed-in GitHub user can download. It is
+  **not** copied into the release all the same: a release file is public for good, and that is the owner's
+  decision (asked 2026-12-22; no answer yet).
+- `armport-pinned-inputs.yml`, jobs `signing` and `signing-verify`: the run named by `SIGNER_RUN_ID`
+  (`pinned_inputs.py signing-source`) is downloaded; `signing-check` requires exactly `certificate.der` (1,074
+  bytes), `coh-client-interactive.jks` (3,560) and `signing-identity.json` (631) with the tree digest
+  `02e0f9b2…eec0`, which is computed from the sizes and SHA-256 the bootstrap run printed (its job log; the
+  receipt file is that print), and the certificate the builder requires; the three files are uploaded as an
+  artifact of the run (90 days); a fresh job takes them back, by name and by run id, and checks them again.
+  Nothing of the files is printed but sizes and digests. `armport/ci-inputs/request.json` `signing`.
+- **Run 51098275216**: `signing-check` passed on the bootstrap copy (so the digest worked out from the log was
+  exact) and on both downloads of the new copy; artifact 17562418977, 5,318 bytes, **expires
+  2027-03-22T15:38:19Z**. `SIGNER_RUN_ID` is now `51098275216`.
+- `armport-thor-apk.yml` has a step that says at every run how many days the named copy lasts (a warning under
+  30 days; `continue-on-error`). **It has not run yet**, and no APK run has used the new copy yet: the next
+  chain's dry APK stage is the first.
+- **Before 2027-03-22**: dispatch `armport-pinned-inputs.yml` (`gh api -X POST
+  repos/$R/actions/workflows/armport-pinned-inputs.yml/dispatches -f ref=x86/perf-round3`), read the
+  "Signing keystore" notice, set `SIGNER_RUN_ID` to that run and the date in `request.json`, commit.
+- The 47 legacy `android-*.yml` workflows that sign an APK still name run 36731428735 and stop working on
+  2026-12-29. None is part of the pipeline.
+
+**Pinned inputs, later runs** (`77cd519cf`). The copy job had a fixed matrix of all ten inputs, so every run
+downloaded every artifact again; with the first three deleted on 2026-12-27 no later run could have added an
+input. Now `pinned_inputs.py plan` names the requested inputs `pins.json` does not hold (dispatch input
+`copy_all` for all of them), the matrix is `fromJSON` of it, `pins --keep` keeps the other pins after checking
+each release file by id and size, and `verify` fetches back what the run copied (`verify_all` for all, about
+7 GB). Run 51098275216: plan `copy 1, kept 10`; `armport-external-maps-dbserver` of run 50944397153 (3 files,
+1,749,077 bytes) as `…-50944397153.tar.000`, release file 922422023, sha256 `05c37b54…550e`; "PASS: 1 of 11
+pinned inputs fetched back from the release as their artifacts"; the ten kept entries of the new `pins.json`
+equal the old ones; `releases/latest` is still 14.0.18. Checked here as well: the part's `DbServer.exe` is
+the released APK's `startup-dbserver.exe` (sha256 `f08d6a03…f370`). `armport/tests/test_pinned_inputs.py` 27.
+- A new input: one line in `request.json`, the dispatch above, the `pins.json` of the release committed.
+- `test_no_live_workflow_still_downloads_a_pinned_artifact_by_its_run` now lets a requested input wait for its
+  copy run and requires every literal `pinned_inputs.py fetch` of the five live workflows to be pinned.
+
+**Not done.** Empty zone servers tick 30 times a second (a MapServer patch and its contracts); the app's frame
+copy (`pixels.clone()`, `Bitmap.setPixels`); frames over shared memory; Wine waits without its server; a hold
+during a zone wait in the world (measure a cold wait first: `program_cpu` and the zone's `ready_seconds` are
+now in every export); kept bins by the bins' dependency lists instead of the marker's `dropped` list; the
+auction house (held by the owner; the review's design: a local market inside the DbServer, a price table per
+item, state in one small file).
+
+**Tools made this cycle** (scratch, not in the repo): `tools/sparseguards.sh [tree]` runs the `libraries` job's
+20 Python guard commands in `/tmp/sparse-check`, a git worktree with that job's sparse-checkout patterns (run
+it before every push); `chain18e.sh run|resume|publish` (state file, stops before publishing);
+`tools/find_cap_lines.py` (cap lines in the owner's uploaded exports); `tools/show_notice.py`;
+`tools/read_power.py` (the "power" and "client frame caps" notices of a job log); `tools/apk_strings.py`. Never edit a
+chain script while an instance runs: bash reads it by offset (done once here, restored byte for byte in time).
+
 ## 14.0.17 (132): the zone left for a base gives way under critical memory pressure; kept zone data not rebuilt at 2 GiB; sampling at the moments that matter
 
 **Thor, 14.0.16.** (The container was replaced on 2026-12-20: scratch exports before that date are gone; the

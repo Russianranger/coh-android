@@ -61,7 +61,10 @@ env:
   ZONE_BEACONS_RUN_ID: ${{ inputs.zone_beacons_run_id }}
   NAVIGATION_MAPS_RUN_ID: ${{ inputs.navigation_maps_run_id }}
   PROOT_IOCTL: ${{ inputs.proot_ioctl }}
-  SIGNER_RUN_ID: '36731428735'
+  # The signing keystore of bootstrap run 36731428735 (2026-09-30), as armport-pinned-inputs.yml uploaded
+  # it again in the run named here. A copy is deleted 90 days after its upload: this one on 2027-03-22.
+  # Before then dispatch that workflow and put its run here (armport/ci-inputs/request.json has the date).
+  SIGNER_RUN_ID: '51098275216'
   DONOR_ASSET_ID: '635975286'
 
 jobs:

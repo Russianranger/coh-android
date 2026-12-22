@@ -5,7 +5,7 @@
   "tree_sha256": "02e0f9b243b927c9711913db3b083367ac15dc3f5acc7c19bd3914a81c07eec0",
   "certificate_sha256": "92955353965f118a748f1f2cadc00dfb39b3e8ade0a6cdd7d44058a3a776c282",
   "kept_as": "a workflow artifact renewed by armport-pinned-inputs.yml (SIGNER_RUN_ID in armport-thor-apk.yml names the run); not a release file without the owner's word",
-  "expires": "2026-12-29"},
+  "expires": "2027-03-22"},
  "inputs": [
   {"artifact": "coh-diagnostic-runtime-inputs", "run_id": 36364550345, "expires": "2026-12-27", "used_by": "runtime guest-boot and APK, PRoot's talloc source when its cache is gone"},
   {"artifact": "coh-proot-android-source-and-build", "run_id": 36364550345, "expires": "2026-12-27", "used_by": "runtime guest-boot and APK, PRoot's talloc source when its cache is gone"},
