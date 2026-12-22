@@ -12,11 +12,12 @@ name: ArmPort pinned inputs
 # old artifacts are gone. A new input is one line in request.json, a dispatch, and
 # the pins.json this run prints, committed.
 #
-# The signing keystore of the APK is an artifact too and is not copied into the
-# release (a release file is public for good; that needs the owner's word). The
-# signing job uploads the same three files as an artifact of this run, which
-# lasts another 90 days; SIGNER_RUN_ID in armport-thor-apk.yml is then set to
-# this run. Without a live copy no later build installs over the app on a device.
+# The signing keystore of the APK was such an artifact too (bootstrap run
+# 36731428735, one copy, to be deleted on 2026-12-29); without it no later build
+# installs over the app on a device. A release file is public for good, so its
+# copy needed the owner's word, given on 2026-12-22. It is an input like the
+# others, with one more condition: it is copied, and counted as fetched back,
+# only as the bootstrap run's three files, byte for byte (signing-check).
 # No compilation, no APK, no device change. Dispatch only, one CI chain at a time.
 on:
   workflow_dispatch:
@@ -112,6 +113,8 @@ jobs:
           lfs: false
           sparse-checkout: |
             /tools/pinned_inputs.py
+            /armport/ci-inputs/
+            /armport/app/build_thor_apk.py
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
         with:
@@ -119,6 +122,10 @@ jobs:
           path: ${{ runner.temp }}/artifact
           run-id: ${{ matrix.input.run }}
           github-token: ${{ github.token }}
+      # Before anything of it is packed or uploaded. Only sizes and digests are printed.
+      - name: The signing keystore is copied only as the bootstrap run's three files
+        if: matrix.input.artifact == 'coh-client-interactive-signing'
+        run: python3 tools/pinned_inputs.py signing-check "$RUNNER_TEMP/artifact"
       - name: Pack the extracted files into parts under 2 GiB
         env:
           ARTIFACT: ${{ matrix.input.artifact }}
@@ -218,6 +225,8 @@ jobs:
           lfs: false
           sparse-checkout: |
             /tools/pinned_inputs.py
+            /armport/ci-inputs/
+            /armport/app/build_thor_apk.py
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
         with:
@@ -248,103 +257,16 @@ jobs:
               print(done.stdout.strip(), done.stderr.strip(), f'({time.monotonic() - started:.0f} s)', flush=True)
               if done.returncode != 0 or not json.loads(done.stdout)['tree_verified']:
                   sys.exit(f"{row['artifact']} of run {row['run_id']} did not come back as the artifact")
+              if row['artifact'] == 'coh-client-interactive-signing':
+                  # The two commands of the APK workflow, on a machine that never saw the artifact.
+                  check = subprocess.run([sys.executable, 'tools/pinned_inputs.py', 'signing-check', target],
+                                         capture_output=True, text=True)
+                  print(check.stdout.strip(), check.stderr.strip(), flush=True)
+                  if check.returncode != 0:
+                      sys.exit('the keystore fetched back from the release is not the bootstrap run\'s')
               shutil.rmtree(target)
               total += row['bytes']
               fetched += 1
           print(f'PASS: {fetched} of {len(rows)} pinned inputs fetched back from the release as their artifacts '
                 f'({total} bytes); {len(rows) - fetched} kept from earlier runs, their release files checked by id and size')
           PY
-
-  signing:
-    # The keystore every APK is signed with: a workflow artifact of the bootstrap
-    # run 36731428735 (2026-09-30), deleted 90 days after its upload like any
-    # other. The same three files become an artifact of this run. Nothing of them
-    # is printed but sizes and digests, which the bootstrap run's log holds too.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      actions: read
-    outputs:
-      source_run: ${{ steps.source.outputs.run }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          lfs: false
-          sparse-checkout: |
-            /tools/pinned_inputs.py
-            /armport/ci-inputs/
-            /armport/app/build_thor_apk.py
-            /.github/workflows/armport-thor-apk.yml
-          sparse-checkout-cone-mode: false
-      - id: source
-        name: The run the APK workflow takes the keystore from
-        run: python3 tools/pinned_inputs.py signing-source
-      - uses: actions/download-artifact@v4
-        with:
-          name: coh-client-interactive-signing
-          path: ${{ runner.temp }}/signing
-          run-id: ${{ steps.source.outputs.run }}
-          github-token: ${{ github.token }}
-      - name: The files are the bootstrap run's, byte for byte, and the certificate is the one the APK builder requires
-        run: python3 tools/pinned_inputs.py signing-check "$RUNNER_TEMP/signing"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: coh-client-interactive-signing
-          path: ${{ runner.temp }}/signing/
-          retention-days: 90
-          if-no-files-found: error
-      - name: Remove the signing material from the runner
-        if: always()
-        run: rm -rf "$RUNNER_TEMP/signing"
-
-  signing-verify:
-    # A fresh machine takes this run's copy and checks the same three files.
-    needs: signing
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          lfs: false
-          sparse-checkout: |
-            /tools/pinned_inputs.py
-            /armport/ci-inputs/
-            /armport/app/build_thor_apk.py
-          sparse-checkout-cone-mode: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: coh-client-interactive-signing
-          path: ${{ runner.temp }}/signing-back
-      - name: This run's copy is the same three files
-        run: |
-          python3 tools/pinned_inputs.py signing-check "$RUNNER_TEMP/signing-back"
-          rm -rf "$RUNNER_TEMP/signing-back"
-      # The APK workflow names the run; the same form of download, tried here on this run.
-      - id: by-run
-        continue-on-error: true
-        uses: actions/download-artifact@v4
-        with:
-          name: coh-client-interactive-signing
-          path: ${{ runner.temp }}/signing-by-run
-          run-id: ${{ github.run_id }}
-          github-token: ${{ github.token }}
-      - name: Say where the copy is and until when it lasts
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE_RUN: ${{ needs.signing.outputs.source_run }}
-          BY_RUN: ${{ steps.by-run.outcome }}
-        run: |
-          by_run_checked=false
-          if [ "$BY_RUN" = success ] && python3 tools/pinned_inputs.py signing-check "$RUNNER_TEMP/signing-by-run"; then by_run_checked=true; fi
-          rm -rf "$RUNNER_TEMP/signing-by-run" "$RUNNER_TEMP/signing-back"
-          copy=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
-            --jq '[.artifacts[] | select(.name == "coh-client-interactive-signing") | {id, size_in_bytes, expires_at}] | tojson')
-          echo "$copy"
-          test "$(echo "$copy" | python3 -c 'import json, sys; print(len(json.load(sys.stdin)))')" = 1
-          echo "::notice title=Signing keystore::copied from run $SOURCE_RUN to run $GITHUB_RUN_ID: $copy; download by run id checked: $by_run_checked. Set SIGNER_RUN_ID in armport-thor-apk.yml to $GITHUB_RUN_ID."

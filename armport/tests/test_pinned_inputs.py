@@ -6,8 +6,9 @@ trip without a network: pack -> pins -> fetch gives back the artifact's files, a
 every way the release files could differ from the pins is refused.
 
 14.0.18: a copy run copies only what is not pinned yet (after 2026-12-27 the first
-artifacts are gone, and a run that had to copy them again could add nothing), and
-the signing keystore, an artifact too, is uploaded anew by the same workflow.
+artifacts are gone, and a run that had to copy them again could add nothing). The
+signing keystore, an artifact too, is a pinned input since the owner's word of
+2026-12-22, and is copied and used only as the bootstrap run's three files.
 """
 import contextlib
 import io
@@ -258,7 +259,7 @@ class LaterRuns(unittest.TestCase):
 
 
 class SigningCopy(unittest.TestCase):
-    """The keystore folder is copied only as the bootstrap run's three files, and nothing of them is told but digests."""
+    """The keystore folder passes only as the bootstrap run's three files, and nothing of them is told but digests."""
 
     FILES = {'certificate.der': b'certificate' * 90, 'coh-client-interactive.jks': b'\x30\x82keystore' * 300,
              'signing-identity.json': b'{"format": 1}\n'}
@@ -271,8 +272,7 @@ class SigningCopy(unittest.TestCase):
         files, total, tree = pinned_inputs.tree_digest(self.folder)
         self.certificate = pinned_inputs.file_sha256(self.folder / 'certificate.der')
         self.entry = {'artifact': 'coh-client-interactive-signing', 'bootstrap_run_id': 77, 'files': files, 'bytes': total,
-                      'tree_sha256': tree, 'certificate_sha256': self.certificate, 'kept_as': 'a workflow artifact',
-                      'expires': '2027-03-22'}
+                      'tree_sha256': tree, 'certificate_sha256': self.certificate, 'kept_as': 'a release file'}
         self.builder = self.work / 'build_thor_apk.py'
         self.builder.write_text(f"APP = 'x'\nSIGNER = '{self.certificate}'\nALIAS = 'y'\n")
 
@@ -319,8 +319,8 @@ class SigningCopy(unittest.TestCase):
             pinned_inputs.signing_check(self.folder, self.request(), self.builder)
 
     def test_a_signing_entry_of_another_shape_is_refused(self):
-        for changes in ({'artifact': 'another-artifact'}, {'files': 4}, {'tree_sha256': 'f' * 63}, {'expires': 'soon'},
-                        {'bootstrap_run_id': '77'}, {'certificate_sha256': None}):
+        for changes in ({'artifact': 'another-artifact'}, {'files': 4}, {'tree_sha256': 'f' * 63}, {'kept_as': None},
+                        {'bootstrap_run_id': '77'}, {'certificate_sha256': None}, {'expires': '2027-03-22'}):
             with self.assertRaises(pinned_inputs.PinError, msg=str(changes)):
                 pinned_inputs.signing_check(self.folder, self.request(**changes), self.builder)
         path = self.work / 'request.json'
@@ -329,17 +329,6 @@ class SigningCopy(unittest.TestCase):
         path.write_text(json.dumps(document))
         with self.assertRaises(pinned_inputs.PinError):
             pinned_inputs.signing_check(self.folder, path, self.builder)
-
-    def test_the_source_run_is_the_one_line_of_the_apk_workflow(self):
-        workflow = self.work / 'apk.yml'
-        workflow.write_text("env:\n  M4_RUN_ID: ${{ inputs.m4_run_id }}\n  SIGNER_RUN_ID: '424242'\n  DONOR_ASSET_ID: '1'\n"
-                            "jobs:\n  apk:\n    steps:\n      - with:\n          run-id: ${{ env.SIGNER_RUN_ID }}\n")
-        self.assertEqual(pinned_inputs.signing_source(workflow), 424242)
-        for text in ("env:\n  SIGNER_RUN_ID: '1'\n  SIGNER_RUN_ID: '2'\n", "env:\n  SIGNER_RUN_ID: ${{ inputs.signer }}\n",
-                     "env:\n  SIGNER_RUN_ID: '0'\n", "env:\n  OTHER: '5'\n"):
-            workflow.write_text(text)
-            with self.assertRaises(pinned_inputs.PinError, msg=text):
-                pinned_inputs.signing_source(workflow)
 
 
 class Committed(unittest.TestCase):
@@ -412,23 +401,34 @@ class Committed(unittest.TestCase):
         if pinned_inputs.APK_BUILDER.is_file():
             self.assertEqual(pinned_inputs.builder_signer(), entry['certificate_sha256'])
 
-    def test_the_apk_workflow_names_one_signing_run_and_the_copy_job_renews_it(self):
-        run = pinned_inputs.signing_source()
-        apk = (WORKFLOWS / 'armport-thor-apk.yml').read_text()
-        self.assertIn('name: coh-client-interactive-signing\n          path: ${{ runner.temp }}/coh-retained-signing\n'
-                      '          run-id: ${{ env.SIGNER_RUN_ID }}\n', apk)
-        self.assertGreater(run, 0)
+    def test_the_keystore_is_requested_as_an_input_under_its_bootstrap_run(self):
+        entry = pinned_inputs.signing_identity()
+        _, wanted = pinned_inputs.load_request()
+        self.assertIn((pinned_inputs.SIGNING_ARTIFACT, entry['bootstrap_run_id']), wanted)
+        self.assertEqual([key for key in wanted if key[0] == pinned_inputs.SIGNING_ARTIFACT],
+                         [(pinned_inputs.SIGNING_ARTIFACT, entry['bootstrap_run_id'])])
+
+    def test_the_copy_run_publishes_the_keystore_only_after_its_check(self):
         text = (WORKFLOWS / 'armport-pinned-inputs.yml').read_text()
-        signing = text[text.index('\n  signing:\n'):]
-        self.assertIn('python3 tools/pinned_inputs.py signing-source', signing)
-        self.assertIn('run-id: ${{ steps.source.outputs.run }}', signing)
-        self.assertEqual(signing.count('python3 tools/pinned_inputs.py signing-check'), 3)
-        self.assertIn('name: coh-client-interactive-signing\n          path: ${{ runner.temp }}/signing/\n'
-                      '          retention-days: 90\n          if-no-files-found: error\n', signing)
-        # The keystore goes nowhere but into this run's own artifacts; the jobs can write nothing else.
-        self.assertNotIn('release', signing.replace("bootstrap run's", '').lower().replace('pre-release', ''))
-        self.assertNotIn('contents: write', signing)
-        self.assertEqual(signing.count('rm -rf "$RUNNER_TEMP/signing'), 3)
+        copy = text[text.index('\n  copy:\n'):text.index('\n  pins:\n')]
+        check = ("        if: matrix.input.artifact == 'coh-client-interactive-signing'\n"
+                 '        run: python3 tools/pinned_inputs.py signing-check "$RUNNER_TEMP/artifact"\n')
+        self.assertEqual(copy.count(check), 1)
+        # The check stands between the download and the first step that packs or uploads.
+        self.assertLess(copy.index('uses: actions/download-artifact@v4'), copy.index(check))
+        self.assertLess(copy.index(check), copy.index('tools/pinned_inputs.py pack'))
+        self.assertLess(copy.index(check), copy.index('gh release upload'))
+        for needed in ('/armport/ci-inputs/', '/armport/app/build_thor_apk.py'):
+            self.assertIn(needed, copy[:copy.index('uses: actions/download-artifact@v4')])
+        verify = text[text.index('\n  verify:\n'):]
+        self.assertIn("if row['artifact'] == 'coh-client-interactive-signing':", verify)
+        self.assertIn("'tools/pinned_inputs.py', 'signing-check', target]", verify)
+        self.assertLess(verify.index("'signing-check', target]"), verify.index('shutil.rmtree(target)'))
+        for needed in ('/armport/ci-inputs/', '/armport/app/build_thor_apk.py'):
+            self.assertIn(needed, verify)
+        # The 90-day renewal of 77cd519cf is gone with its reason: no job uploads the keystore as an artifact.
+        self.assertNotIn('\n  signing:\n', text)
+        self.assertNotIn('name: coh-client-interactive-signing', text)
 
 
 if __name__ == '__main__':

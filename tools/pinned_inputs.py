@@ -16,14 +16,13 @@ and `fetch` puts the same files where the artifact download put them.
   fetch  ARTIFACT RUN_ID DEST -> the artifact's files in DEST, verified
   tree   the digest of a folder's files (names, sizes, SHA-256)
 
-One input is not copied into the release: the keystore every APK is signed with
-(`coh-client-interactive-signing`, bootstrap run 36731428735 of 2026-09-30). A
-release file is public for good, so that copy needs the owner's word; until then
-`armport-pinned-inputs.yml` uploads the same three files as an artifact of its own
-run, which lasts another 90 days, and SIGNER_RUN_ID in `armport-thor-apk.yml` is
-set to that run.
+The keystore every APK is signed with (`coh-client-interactive-signing`, bootstrap
+run 36731428735 of 2026-09-30) was such an artifact too, in one copy, to be deleted
+on 2026-12-29. A release file is public for good, so its copy needed the owner's
+word, given on 2026-12-22 ("copy the apps signing keystore into the pipeline
+inputs release so it can no longer expire"). It is pinned like the other inputs;
+the copy run and the APK workflow both require the bootstrap run's files of it:
 
-  signing-source  the run the APK workflow takes the keystore from
   signing-check   DIR holds the bootstrap run's three files, byte for byte
 
 Only the Python standard library; runs on the Linux and Windows runners.
@@ -44,11 +43,10 @@ import urllib.request
 
 PINS = Path(__file__).resolve().parent.parent / 'armport' / 'ci-inputs' / 'pins.json'
 REQUEST = PINS.parent / 'request.json'
-APK_WORKFLOW = PINS.parent.parent.parent / '.github' / 'workflows' / 'armport-thor-apk.yml'
 APK_BUILDER = PINS.parent.parent / 'app' / 'build_thor_apk.py'
 SIGNING_ARTIFACT = 'coh-client-interactive-signing'
 SIGNING_FILES = ('certificate.der', 'coh-client-interactive.jks', 'signing-identity.json')
-SIGNING_KEYS = {'artifact', 'bootstrap_run_id', 'files', 'bytes', 'tree_sha256', 'certificate_sha256', 'kept_as', 'expires'}
+SIGNING_KEYS = {'artifact', 'bootstrap_run_id', 'files', 'bytes', 'tree_sha256', 'certificate_sha256', 'kept_as'}
 PART_BYTES = 1900 * 1024 * 1024            # a release file must be under 2 GiB
 PART_LIMIT = 16
 BLOCK = 1024 * 1024
@@ -288,14 +286,6 @@ def plan(request=None, pins=None, everything=False):
             'kept': len(wanted) - len(copy), 'requested': len(wanted)}
 
 
-def signing_source(workflow=None):
-    """The run the APK workflow takes the signing keystore from: its one SIGNER_RUN_ID line."""
-    text = Path(workflow or APK_WORKFLOW).read_text(encoding='utf-8')
-    found = re.findall(r"^  SIGNER_RUN_ID: '([1-9][0-9]{0,18})'[ \t]*(?:#.*)?$", text, re.M)
-    require(len(found) == 1 and text.count('SIGNER_RUN_ID:') == 1, 'The APK workflow does not name one signing run')
-    return int(found[0])
-
-
 def builder_signer(builder=None):
     """The certificate SHA-256 the APK builder requires of every build (the installed app's lineage)."""
     found = re.findall(r"^SIGNER = '([0-9a-f]{64})'$", Path(builder or APK_BUILDER).read_text(encoding='utf-8'), re.M)
@@ -311,8 +301,7 @@ def signing_identity(request=None):
             and type(entry['bootstrap_run_id']) is int and entry['bootstrap_run_id'] > 0
             and entry['files'] == len(SIGNING_FILES) and type(entry['bytes']) is int and entry['bytes'] > 0
             and all(isinstance(entry[key], str) and DIGEST.fullmatch(entry[key]) for key in ('tree_sha256', 'certificate_sha256'))
-            and isinstance(entry['kept_as'], str) and isinstance(entry['expires'], str)
-            and re.fullmatch(r'\d{4}-\d{2}-\d{2}', entry['expires']), 'Invalid signing entry in the request file')
+            and isinstance(entry['kept_as'], str), 'Invalid signing entry in the request file')
     return entry
 
 
@@ -518,8 +507,6 @@ def main(argv=None):
     command.add_argument('--tag', required=True)
     command.add_argument('--repository', required=True)
     command.add_argument('--output', type=Path, required=True)
-    command = commands.add_parser('signing-source')
-    command.add_argument('--workflow', type=Path)
     command = commands.add_parser('signing-check')
     command.add_argument('directory', type=Path)
     command.add_argument('--request', type=Path)
@@ -554,10 +541,6 @@ def main(argv=None):
             print(json.dumps({'inputs': len(document['inputs']), 'copied_by_this_run': len(records),
                               'parts': sum(len(record['parts']) for record in document['inputs']),
                               'tar_bytes': sum(record['tar_bytes'] for record in document['inputs'])}, sort_keys=True))
-        elif args.command == 'signing-source':
-            run = signing_source(args.workflow)
-            github_output('run', run)
-            print(json.dumps({'artifact': SIGNING_ARTIFACT, 'run_id': run}, sort_keys=True))
         elif args.command == 'signing-check':
             print(json.dumps(signing_check(args.directory, args.request, args.builder), sort_keys=True))
         elif args.command == 'fetch':
