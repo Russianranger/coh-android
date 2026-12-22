@@ -24,6 +24,7 @@ require = base.require
 MARKER = 'COH_PRESENTATION_PROBE_V1 '
 FRAME_MARKER = 'COH_PRESENTATION_FRAME_V1 '
 SCOPE = 'visible_presentation_guest'
+DISPLAY_COMPARE_ENV = 'COH_DISPLAY_COMPARE'
 REQUIRED = {'runtime-lock.json', 'runtime-probe.exe', 'probe.dll', 'presentation-probe.exe',
     'diagnostic.py', 'presentation_diagnostic.py', 'dbserver_diagnostic.py', 'game_diagnostic.py',
     'game_device_diagnostic.py', 'game_evidence.py', 'game_hang_evidence.py', 'game_map_progress.py'}
@@ -132,10 +133,18 @@ class PresentationDiagnostic(base.Diagnostic):
         self.wine_env['DISPLAY'] = ':' + str(number)
         # The presentation probe draws 800x600; a client session may ask for another size (screen_size).
         width, height = self.screen_size()
+        # 14.0.18: the display server no longer compares every frame with the one before to send
+        # only what changed (TigerVNC's CompareFB, on unless a viewer asks for little compression).
+        # Thor 14.0.16: a game frame changes nearly everywhere, the comparison cut it into 1,025
+        # rectangles on average (2,078 at most), and the server used 27 to 32 % of a core.
+        # COH_DISPLAY_COMPARE=1 (the app's "previous display path" option) keeps the comparison.
+        compare = os.environ.get(DISPLAY_COMPARE_ENV) == '1'
         self.xserver = self.ctx.start('private-presentation-x', [self.args.xserver, ':' + str(number),
             '-geometry', '%dx%d' % (width, height), '-depth', '24', '-ac', '-nolisten', 'tcp', '-rfbport', '-1',
             '-rfbunixpath', self.presentation_socket, '-rfbunixmode', '0600', '-SecurityTypes', 'None',
-            '-localhost'], env=self.base_env)
+            '-localhost'] + ([] if compare else ['-CompareFB', '0']), env=self.base_env)
+        self.ctx.report['display_frame_comparison'] = {'format': 1, 'environment_variable': DISPLAY_COMPARE_ENV,
+            'compare_frames': compare, 'server_argument': None if compare else '-CompareFB 0'}
         deadline = time.monotonic() + 30
         while not self.presentation_socket.exists() or not Path('/tmp/.X11-unix/X' + str(number)).exists():
             self.ctx.check()

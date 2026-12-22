@@ -36,6 +36,7 @@ public final class ClientActivity extends Activity {
     private ClientService service;
     private ClientService.State state;
     private ClientSurface display;
+    private ClientFrameRate frameRate;           // 14.0.18: the game's frame rate, told to Android
     private TextView status,detail,counter,logs,profileStatus;
     private Button travelZone, recoverReports;
     private TextView zoningStatus;
@@ -45,6 +46,7 @@ public final class ClientActivity extends Activity {
     private Button enterKey,showFps,fps10,fps30,fps60;
     private TextView recommendedStatus,optionsNotice;
     private CheckBox quickLogin,supergroupBases;private TextView basesServerNote;private TextView loginStatus;private EditText loginNameField,loginPasswordField;
+    private CheckBox frameCap40,displayCompare,gpuCheckMemory,serverIdleRest;
     private CheckBox performanceGraphics,prootFastMode,prestartNextZone,trustedBins,gameplay60,idleResidentMaps,sharedServerData,clientSkipServerFolders,clientFolderIndex,clientAudio,sharedHeap,stockTravel,earlyZone,spareZone,glDirect,prootIoctlFilter,prootSocketFilter,prootCasefold,serverQuickStart,wineserverPathCache,physxCache,serverX87,deferZoneLoads,clientGroupBins,keepPreviousZone,missionMaps,unlockAll,primalist;
     private Spinner gpuProfile,clientArchitecture,clientScreen;
     private String screenShown; // 14.0.2: the saved game screen size the spinner shows; a session may change it (adoptGameScreen)
@@ -123,7 +125,7 @@ public final class ClientActivity extends Activity {
         controlsX=ClientOverlayPosition.normalized(controlsPreferences.getFloat(CONTROLS_PREFIX+"x",1f),1f);
         controlsY=ClientOverlayPosition.normalized(controlsPreferences.getFloat(CONTROLS_PREFIX+"y",0f),0f);
         controlsDrag=new ClientOverlayPosition.Drag(ViewConfiguration.get(this).getScaledTouchSlop());
-        display=new ClientSurface(this);root.addView(display,new FrameLayout.LayoutParams(-1,-1));
+        display=new ClientSurface(this);root.addView(display,new FrameLayout.LayoutParams(-1,-1));frameRate=new ClientFrameRate(display,this::ui);
         cursor=new CursorOverlay();root.addView(cursor,new FrameLayout.LayoutParams(-1,-1));
         // A separate overlay never changes the client's size or touch map.
         menuLayer=new FrameLayout(this);menuLayer.setVisibility(View.GONE);menuLayer.setOnClickListener(v->setMenuOpen(false));
@@ -342,6 +344,16 @@ public final class ClientActivity extends Activity {
         gameplay60.setChecked(ClientRuntime.gameplay60FpsEnabled(this));
         gameplay60.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setGameplay60FpsEnabled(this,checked);recommendedChanged();});
         controls.addView(gameplay60);
+        gpuCheckMemory=new CheckBox(this);gpuCheckMemory.setText("Remember a passed GPU check (about 30 s less at every start after the first)");
+        gpuCheckMemory.setTextColor(Color.rgb(221,234,245));gpuCheckMemory.setTextSize(13);
+        gpuCheckMemory.setChecked(ClientRuntime.gpuCheckMemoryEnabled(this));
+        gpuCheckMemory.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setGpuCheckMemoryEnabled(this,checked);recommendedChanged();});
+        controls.addView(gpuCheckMemory);
+        serverIdleRest=new CheckBox(this);serverIdleRest.setText("Servers rest while idle (the database server waits for work instead of looking 900 times a second)");
+        serverIdleRest.setTextColor(Color.rgb(221,234,245));serverIdleRest.setTextSize(13);
+        serverIdleRest.setChecked(ClientRuntime.serverIdleRestEnabled(this));
+        serverIdleRest.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setServerIdleRestEnabled(this,checked);recommendedChanged();});
+        controls.addView(serverIdleRest);
         prootIoctlFilter=new CheckBox(this);prootIoctlFilter.setText("Lighter system-call monitor (untick for the 0.13.36 one)");
         prootIoctlFilter.setTextColor(Color.rgb(221,234,245));prootIoctlFilter.setTextSize(13);
         prootIoctlFilter.setChecked(ClientRuntime.prootIoctlFilterEnabled(this));
@@ -389,6 +401,12 @@ public final class ClientActivity extends Activity {
         keepPreviousZone.setChecked(ClientRuntime.keepPreviousZoneEnabled(this));
         keepPreviousZone.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setKeepPreviousZoneEnabled(this,checked);recommendedChanged();});
         controls.addView(keepPreviousZone);
+        // 14.0.18: 40 FPS in the world (the guest holds it in the client's cap file).
+        frameCap40=new CheckBox(this);frameCap40.setText("Hold 40 FPS in the world (cooler, longer battery; even on the 120 Hz screen; needs the 60 FPS option)");
+        frameCap40.setTextColor(Color.rgb(221,234,245));frameCap40.setTextSize(13);
+        frameCap40.setChecked(ClientRuntime.frameCap40Enabled(this));
+        frameCap40.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setFrameCap40Enabled(this,checked);recommendedChanged();});
+        controls.addView(frameCap40);
         category(controls,"Test","Being tested in this version. Tick only when a test sheet asks.");
         missionMaps=new CheckBox(this);missionMaps.setText("Start mission maps (test; needs the game's own zone travel and the imported zone assets)");
         missionMaps.setTextColor(Color.rgb(221,234,245));missionMaps.setTextSize(13);
@@ -414,6 +432,12 @@ public final class ClientActivity extends Activity {
         // server keeps the game's ten-minute rule, and an added room can be lost when its server stops).
         basesServerNote=text("Supergroup bases with Fast server unticked: a room or item added to the base may not be saved. Tick Fast server.",12,false);
         basesServerNote.setTextColor(Color.rgb(255,200,90));controls.addView(basesServerNote);
+        // 14.0.18: the display server sends whole frames; this box goes back to its comparing path.
+        displayCompare=new CheckBox(this);displayCompare.setText("Send only changed screen areas (the display path up to 14.0.17; only if the picture misbehaves)");
+        displayCompare.setTextColor(Color.rgb(221,234,245));displayCompare.setTextSize(13);
+        displayCompare.setChecked(ClientRuntime.displayCompareEnabled(this));
+        displayCompare.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setDisplayCompareEnabled(this,checked);recommendedChanged();});
+        controls.addView(displayCompare);
         category(controls,"Experimental","Tried and showed no clear benefit on the Thor. Kept for comparison; leave unticked.");
         prestartNextZone=new CheckBox(this);prestartNextZone.setText("Start King's Row in the background (zoning)");
         prestartNextZone.setTextColor(Color.rgb(221,234,245));prestartNextZone.setTextSize(13);
@@ -590,11 +614,11 @@ public final class ClientActivity extends Activity {
         controlsPreferences.edit().putInt(CONTROLS_PREFIX+"tab",index).apply();
     }
     /** The options as a new install has them: ticked, then unticked (ClientRuntime's defaults). */
-    private CheckBox[] recommendedTicked(){return new CheckBox[]{performanceGraphics,prootFastMode,sharedServerData,clientSkipServerFolders,clientFolderIndex,clientAudio,stockTravel,earlyZone,trustedBins,gameplay60,prootIoctlFilter,prootSocketFilter,prootCasefold,serverQuickStart,wineserverPathCache,physxCache,spareZone,serverX87,deferZoneLoads};}
-    private CheckBox[] recommendedUnticked(){return new CheckBox[]{prestartNextZone,idleResidentMaps,sharedHeap,glDirect,clientGroupBins,keepPreviousZone,missionMaps,unlockAll,primalist,supergroupBases};}
+    private CheckBox[] recommendedTicked(){return new CheckBox[]{performanceGraphics,prootFastMode,sharedServerData,clientSkipServerFolders,clientFolderIndex,clientAudio,stockTravel,earlyZone,trustedBins,gameplay60,prootIoctlFilter,prootSocketFilter,prootCasefold,serverQuickStart,wineserverPathCache,physxCache,spareZone,serverX87,deferZoneLoads,gpuCheckMemory,serverIdleRest};}
+    private CheckBox[] recommendedUnticked(){return new CheckBox[]{prestartNextZone,idleResidentMaps,sharedHeap,glDirect,clientGroupBins,keepPreviousZone,frameCap40,missionMaps,unlockAll,primalist,supergroupBases,displayCompare};}
     private static String optionName(CheckBox box){String name=String.valueOf(box.getText());int cut=name.indexOf(" (");return cut>0?name.substring(0,cut):name;}
     /** The Optional category (owner, 2026-11-24): the owner's choice either way, so never "off recommended" on the screen. */
-    private CheckBox[] optionalOptions(){return new CheckBox[]{keepPreviousZone};}
+    private CheckBox[] optionalOptions(){return new CheckBox[]{keepPreviousZone,frameCap40};}
     private boolean optionalOption(CheckBox box){for(CheckBox optional:optionalOptions())if(optional==box)return true;return false;}
     private void recommendedChanged(){
         if(basesServerNote!=null)basesServerNote.setVisibility(supergroupBases!=null&&supergroupBases.isChecked()
@@ -901,9 +925,9 @@ public final class ClientActivity extends Activity {
         state=next;refreshTestControls();showStatus(next);setTextIfChanged(logs,next.log);updateCounter();
         recoverReports.setEnabled(!next.busy&&!next.storageBusy&&!next.reportExporting&&!ClientRuntime.operationInProgress());
         boolean diagnostics=diagnosticControlsReady(next,service!=null,exporting,ClientRuntime.operationInProgress());
-        boolean idle=diagnostics&&!next.blocked;setup.setEnabled(idle);importAssets.setEnabled(idle);refreshProfileControls(next);refreshHeroSlotControl(next);performanceGraphics.setEnabled(idle);if(clientScreen!=null)clientScreen.setEnabled(idle);syncClientScreen(idle);prootFastMode.setEnabled(idle);prestartNextZone.setEnabled(idle);trustedBins.setEnabled(idle);gameplay60.setEnabled(idle);idleResidentMaps.setEnabled(idle);sharedServerData.setEnabled(idle);clientSkipServerFolders.setEnabled(idle);clientFolderIndex.setEnabled(idle);clientAudio.setEnabled(idle);sharedHeap.setEnabled(idle);stockTravel.setEnabled(idle);earlyZone.setEnabled(idle);spareZone.setEnabled(idle);glDirect.setEnabled(idle);gpuProfile.setEnabled(idle);clientArchitecture.setEnabled(idle);storage.setEnabled(diagnostics);refreshAbortControl(next);export.setEnabled(diagnostics);
+        boolean idle=diagnostics&&!next.blocked;setup.setEnabled(idle);importAssets.setEnabled(idle);refreshProfileControls(next);refreshHeroSlotControl(next);performanceGraphics.setEnabled(idle);if(clientScreen!=null)clientScreen.setEnabled(idle);syncClientScreen(idle);prootFastMode.setEnabled(idle);prestartNextZone.setEnabled(idle);trustedBins.setEnabled(idle);gameplay60.setEnabled(idle);frameCap40.setEnabled(idle);gpuCheckMemory.setEnabled(idle);serverIdleRest.setEnabled(idle);displayCompare.setEnabled(idle);idleResidentMaps.setEnabled(idle);sharedServerData.setEnabled(idle);clientSkipServerFolders.setEnabled(idle);clientFolderIndex.setEnabled(idle);clientAudio.setEnabled(idle);sharedHeap.setEnabled(idle);stockTravel.setEnabled(idle);earlyZone.setEnabled(idle);spareZone.setEnabled(idle);glDirect.setEnabled(idle);gpuProfile.setEnabled(idle);clientArchitecture.setEnabled(idle);storage.setEnabled(diagnostics);refreshAbortControl(next);export.setEnabled(diagnostics);
         if(storageDialogRequested&&diagnostics){storageDialogRequested=false;showStorage();}
-        if(!next.session.isEmpty()&&!next.session.equals(shownSession)){releaseControls();shownSession=next.session;movementSuppressed=false;deadlineMovementSuppressed=false;display.setSession(shownSession);}
+        if(!next.session.isEmpty()&&!next.session.equals(shownSession)){releaseControls();shownSession=next.session;movementSuppressed=false;deadlineMovementSuppressed=false;display.setSession(shownSession);frameRate.set(ClientRuntime.worldFrameRate(this));ui("content_frame_rate_session="+ClientRuntime.worldFrameRate(this)+" "+frameRate.result());}
         boolean enabled=next.busy&&next.inputReady&&!next.finishing&&!next.blocked;
         if(inputActive&&!enabled)releaseControls();inputActive=enabled;display.setInputEnabled(enabled);
         finish.setEnabled(enabled&&next.characterSaved);typeText.setEnabled(enabled);returnGround.setEnabled(enabled&&next.canReturnGround);saveLogout.setEnabled(enabled&&next.canSaveLogout&&service!=null&&service.canRequestSaveLogout());

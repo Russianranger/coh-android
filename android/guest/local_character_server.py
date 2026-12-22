@@ -2844,6 +2844,8 @@ class LocalCharacterServer(login.LocalLoginServer):
                     # the stale one was dropped) must hold the Primalist.
                     import single_player_content
                     row['single_player_class_compiled'] = single_player_content.class_compiled(Path(runtime) / 'data')
+                    row['single_player_bins_kept'] = self.keep_single_player_bins(
+                        Path(runtime) / 'data', row['single_player_class_compiled'])
                 row['server_fx_provider']['post_native_ready'] = observe_ready_fx_provider(
                     runtime, row['private_runtime_identity'], row['server_fx_provider']['actual_payload'])
                 changed = True
@@ -3680,9 +3682,46 @@ class LocalCharacterServer(login.LocalLoginServer):
         import single_player_content
         installed = prepared_caches.get('installed_paths', ()) if isinstance(prepared_caches, dict) else ()
         record = single_player_content.drop_stale_bins(content, data, installed)
+        if record.get('pass') == 'every_bin' and record.get('dropped'):
+            # 14.0.18: a fresh tree gets the bins an earlier tree's server compiled for this content
+            # (57 to 77 s of the first zone start otherwise). Never this preparation's failure.
+            try:
+                record['kept_bins'] = single_player_content.seed_kept_bins(
+                    content, data, self.owner.root, self.ctx.report.get('import_identity'), record['dropped'],
+                    self.single_player_server_program())
+            except (OSError, ValueError, AttributeError, TypeError) as failure:
+                record['kept_bins'] = {'format': 1, 'status': 'failed', 'seeded': [],
+                                       'error': (type(failure).__name__ + ': ' + str(failure))[:160]}
         if report is not None:
             report['single_player_stale_bins'] = record
         return record
+
+    def keep_single_player_bins(self, data, class_compiled):
+        """A zone server is ready in this tree: keep the bins it compiled for the content (14.0.18)."""
+        content = getattr(self, 'single_player_content', None)
+        if content is None or class_compiled is not True:
+            return None
+        import single_player_content
+        try:
+            return single_player_content.keep_compiled_bins(
+                content, data, self.owner.root, self.ctx.report.get('import_identity'),
+                single_player_content.dropped_bins(data), self.single_player_server_program())
+        except (OSError, ValueError, AttributeError, TypeError) as failure:
+            return {'format': 1, 'status': 'failed', 'error': (type(failure).__name__ + ': ' + str(failure))[:160]}
+
+    def single_player_server_program(self):
+        """SHA-256 of the zone server program of this session's payload (it compiles the bins), or None.
+
+        From the payload's own contract (set when the payload is verified, before any data tree
+        is prepared); the session's report carries the same record.
+        """
+        contract, report = getattr(self, 'map_contract', None), getattr(self, 'creation_report', None)
+        for producer in (contract.get('producer') if isinstance(contract, dict) else None,
+                         report.get('mapserver_producer') if isinstance(report, dict) else None):
+            value = producer.get('mapserver_sha256') if isinstance(producer, dict) else None
+            if isinstance(value, str) and re.fullmatch('[0-9a-f]{64}', value):
+                return value
+        return None
 
     def copy_private_data(self, source, target):
         return self.stage_map_data(source, target, force_private=True)

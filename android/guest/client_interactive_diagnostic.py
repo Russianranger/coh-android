@@ -454,6 +454,9 @@ class ClientInteractiveDiagnostic(startup.ClientStartupDiagnostic):
                             require(shot and shot['distinct_colors_capped'] >= 8, 'Actual client desktop capture is blank')
                             self.ctx.event('client_startup_observed', session_id=self.args.session_id,
                                            client_pid=launch['pid'], menu_visual_validated=False)
+                            # 14.0.18: the game's own window is drawn (not blank) and its renderer line is
+                            # read: a GPU check that passed for this launch is kept for the next one.
+                            startup.client_gpu_profile.remember_pass(self)
                             self.ctx.passed(**evidence, startup_elapsed_seconds=round(client_ready_at-started, 3),
                                 startup_dependencies_join_elapsed_seconds=round(ready_at-started, 3))
                             self.ctx.stage('actual_client_interaction')

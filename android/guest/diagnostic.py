@@ -86,6 +86,7 @@ REPORT_TARGET_BYTES = REPORT_LIMIT_BYTES - 64 * 1024
 REPORT_SQL_OUTPUT_TAIL = 256
 REPORT_PROCESS_OUTPUT_TAIL = 2048
 REPORT_OPTIONAL_SECTIONS = (('character_zoning', 'thread_waits'), ('character_zoning', 'memory_trace'),
+                            ('character_zoning', 'program_cpu'),            # 14.0.18: up to 240 samples
                             ('character_zoning', 'wine_priorities'), ('character_zoning', 'launch_history'),
                             ('character_zoning', 'console_scan_work'), ('zone_tree_preparation',))
 REPORT_MINIMAL_KEYS = ('format', 'session_id', 'status', 'passed', 'failures', 'cleanup', 'cleanup_complete',
@@ -538,18 +539,18 @@ class WineProcessOwner:
                 self.receipt["scanned_tasks"] += 1
                 try:
                     identity = self.process_stat(task)
-                except FileNotFoundError:
+                except (FileNotFoundError, ProcessLookupError):
                     continue
                 observed = True
                 require(identity["pid"] == int(task.name), "Wine cleanup task identity changed")
                 if identity["state"] != "Z":
                     yield task, identity
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
             unavailable = True
         if not observed or unavailable:
             try:
                 self.process_stat(path)
-            except FileNotFoundError:
+            except (FileNotFoundError, ProcessLookupError):
                 return
             raise DiagnosticError("Cannot inspect existing Wine group tasks")
 
@@ -587,7 +588,7 @@ class WineProcessOwner:
                 require(current_group["pid"] == identity["pid"]
                         and current_group["starttime"] == identity["starttime"],
                         "Wine cleanup group identity changed")
-            except FileNotFoundError:
+            except (FileNotFoundError, ProcessLookupError):      # 14.0.18: gone between open and read
                 continue
             worker_key = (*group_key, worker["pid"], worker["starttime"])
             require(len(self.owned_workers) < 4096 or worker_key in self.owned_workers,
@@ -601,7 +602,11 @@ class WineProcessOwner:
         path = self.proc_root / str(proc_pid)
         try:
             status = self.status(path)
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
+            # 14.0.18: a process that ends between the open and the read of its status file
+            # answers the read with "no such process" (ESRCH), not "no such file". It is gone
+            # either way; before, this ended the whole scan ("Cannot verify Wine descendant
+            # ownership") whenever any unrelated process of the app ended at that moment.
             return None
         if status["uid"] != self.real_uid or proc_pid in self.excluded:
             return None
@@ -645,7 +650,7 @@ class WineProcessOwner:
                     self.receipt["leader_exit_retries"] += 1
                     if not self.inspect_dead_leader(path, changed, deadline):
                         return None
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
             return None
         pid = proc_pid if self.direct_pid_view else status["namespace_pids"][-1]
         require(pid > 0 and pid != os.getpid(), "Invalid owned Wine PID")
@@ -667,7 +672,7 @@ class WineProcessOwner:
                 # from status. A known same-UID unreadable environment is unsafe.
                 try:
                     same_uid = self.status(path)["uid"] == self.real_uid
-                except (FileNotFoundError, PermissionError):
+                except (FileNotFoundError, ProcessLookupError, PermissionError):
                     same_uid = False
                 if same_uid:
                     self.receipt["inspection_failures"] += 1
@@ -696,13 +701,13 @@ class WineProcessOwner:
                 # A vanished process is benign; a still-live replaced PID is not.
                 try:
                     changed = self.process_stat(self.proc_root / str(identity["proc_pid"]))
-                except FileNotFoundError:
+                except (FileNotFoundError, ProcessLookupError):
                     return
                 if changed["starttime"] == identity["starttime"] and changed["state"] == "Z":
                     try:
                         if next(self.live_tasks(self.proc_root / str(identity["proc_pid"]), deadline), None) is None:
                             return
-                    except FileNotFoundError:
+                    except (FileNotFoundError, ProcessLookupError):
                         return
                 raise DiagnosticError("Owned Wine process identity changed before signal")
             require(current == identity, "Owned Wine process identity changed before signal")

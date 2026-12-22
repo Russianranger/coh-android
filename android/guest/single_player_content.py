@@ -18,8 +18,10 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import stat
 import struct
+import time
 import zipfile
 
 ARCHIVE = 'single-player-content.zip'
@@ -273,6 +275,180 @@ def drop_stale_bins(content, data_root, installed=()):
         pending.replace(marker)
     return {'format': 1, 'pass': 'every_bin' if first else 'seeded_bins_only', 'checked': checked,
             'dropped': dropped}
+
+
+# 14.0.18: the bins the server compiled again are kept --------------------------------------------
+# Thor, nine launches from 0.13.85 to 14.0.16 (2026-12-20 the last): the first zone server in a
+# freshly prepared data tree found powers.bin and classes.bin gone (drop_stale_bins) and compiled
+# them from the text again, 57 to 77 s of its start (definitions 75 to 97 s; 19 to 24 s in a tree
+# that had them). The compiled files are the same for every tree of the same content and game
+# data, so the first ones made are kept beside the trees and put into a fresh tree right after
+# its stale ones are dropped. They are kept for one content, one imported game data and one zone
+# server program: any of them changing means one more compile. The server also checks a bin's
+# signature and parse-table CRC itself before it uses it, and compiles from text when they differ.
+KEPT_BINS_PREFIX = 'single-player-bins-'
+KEPT_BINS_MANIFEST = 'kept-bins.json'
+KEPT_BINS_POLICY = 'bins_the_server_compiled_from_the_content_kept_for_fresh_trees_v1'
+KEPT_BINS_MAX_FILES = 16
+KEPT_BINS_MAX_BYTES = 512 * 1024 * 1024
+KEPT_BIN_NAME = re.compile(r'server/bin/[A-Za-z0-9_.-]{1,64}\.bin')
+
+
+def kept_bins_identity(content, import_identity, server_sha256):
+    """What the compiled bins depend on, or None when any of it is unknown.
+
+    The content, the imported game data, and the zone server program that compiled them: another
+    build of the server may fill a bin differently while its parse tables stay the same, so its
+    bins are compiled once more and kept in their own folder.
+    """
+    contract = import_identity.get('contract_sha256') if isinstance(import_identity, dict) else None
+    if not all(isinstance(value, str) and re.fullmatch('[0-9a-f]{64}', value) for value in (contract, server_sha256)):
+        return None
+    return {'format': 2, 'policy': KEPT_BINS_POLICY, 'content': content.identity,
+            'game_data_contract_sha256': contract, 'mapserver_sha256': server_sha256}
+
+
+def _kept_bins_folder(store_root, identity):
+    key = hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(',', ':')).encode()).hexdigest()[:24]
+    return Path(store_root) / (KEPT_BINS_PREFIX + key)
+
+
+def _file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _kept_manifest(folder, identity):
+    """The folder's manifest when it is this identity's and well formed; else None."""
+    try:
+        info = (folder / KEPT_BINS_MANIFEST).lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 64 * 1024:
+            return None
+        manifest = json.loads((folder / KEPT_BINS_MANIFEST).read_text())
+    except (OSError, ValueError):
+        return None
+    files = manifest.get('files') if isinstance(manifest, dict) else None
+    if (not isinstance(files, dict) or manifest.get('format') != 1 or manifest.get('identity') != identity
+            or not 0 < len(files) <= KEPT_BINS_MAX_FILES
+            or not all(isinstance(name, str) and KEPT_BIN_NAME.fullmatch(name) and isinstance(row, dict)
+                       and type(row.get('bytes')) is int and row['bytes'] > 0
+                       and isinstance(row.get('sha256'), str) and re.fullmatch('[0-9a-f]{64}', row['sha256'])
+                       for name, row in files.items())):
+        return None
+    return manifest
+
+
+def keep_compiled_bins(content, data_root, store_root, import_identity, names, server_sha256):
+    """After a zone server is ready in a tree: keep the bins it compiled for the content.
+
+    `names` are the tree's dropped bins ('server/bin/x.bin'); `server_sha256` is the zone server
+    program that compiled them. Only regular files of the tree's own are copied; the folder
+    appears complete or not at all (rename), and folders kept for another content, game data or
+    server program are removed. Returns a record; never raises for a full disk or a missing
+    file (the next fresh tree then compiles as before).
+    """
+    identity = kept_bins_identity(content, import_identity, server_sha256)
+    if identity is None:
+        return {'format': 1, 'status': 'identity_unknown'}
+    data_root, store_root = Path(data_root), Path(store_root)
+    folder = _kept_bins_folder(store_root, identity)
+    wanted = sorted({name for name in names if isinstance(name, str) and KEPT_BIN_NAME.fullmatch(name)})[:KEPT_BINS_MAX_FILES]
+    present = []
+    for name in wanted:
+        try:
+            info = (data_root / name).lstat()
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size > 0:
+            present.append((name, info.st_size))
+    if not present:
+        return {'format': 1, 'status': 'nothing_compiled_to_keep', 'folder': folder.name}
+    if sum(size for _, size in present) > KEPT_BINS_MAX_BYTES:
+        return {'format': 1, 'status': 'larger_than_the_bound', 'folder': folder.name}
+    existing = _kept_manifest(folder, identity)
+    if existing is not None and all(existing['files'].get(name, {}).get('bytes') == size for name, size in present):
+        return {'format': 1, 'status': 'already_kept', 'folder': folder.name, 'files': sorted(existing['files'])}
+    pending = folder.with_name(folder.name + '.pending-' + str(os.getpid()))
+    try:
+        shutil.rmtree(pending, ignore_errors=True)
+        pending.mkdir(mode=0o700)
+        files = {}
+        for name, _ in present:
+            target = pending / name.rsplit('/', 1)[-1]
+            shutil.copyfile(data_root / name, target, follow_symlinks=False)
+            target.chmod(0o600)
+            files[name] = {'bytes': target.stat().st_size, 'sha256': _file_sha256(target)}
+        (pending / KEPT_BINS_MANIFEST).write_text(json.dumps(
+            {'format': 1, 'identity': identity, 'files': files, 'kept_utc': int(time.time())}, sort_keys=True))
+        shutil.rmtree(folder, ignore_errors=True)
+        pending.rename(folder)
+    except OSError as failure:
+        shutil.rmtree(pending, ignore_errors=True)
+        return {'format': 1, 'status': 'not_kept', 'error': (type(failure).__name__ + ': ' + str(failure))[:160]}
+    removed = 0
+    try:
+        for entry in os.scandir(store_root):
+            if (entry.name.startswith(KEPT_BINS_PREFIX) and entry.name != folder.name
+                    and entry.is_dir(follow_symlinks=False)):
+                shutil.rmtree(entry.path, ignore_errors=True)
+                removed += 1
+    except OSError:
+        pass
+    return {'format': 1, 'status': 'kept', 'folder': folder.name, 'files': sorted(files),
+            'bytes': sum(row['bytes'] for row in files.values()), 'older_folders_removed': removed}
+
+
+def seed_kept_bins(content, data_root, store_root, import_identity, names, server_sha256):
+    """Into a fresh tree, right after its stale bins were dropped: the kept compiled ones.
+
+    Only those the same zone server program compiled for the same content and game data. A kept
+    file is copied only when its size and SHA-256 are the manifest's and nothing is at the
+    target (the bin was just dropped). Returns which were put there and which were not kept.
+    """
+    identity = kept_bins_identity(content, import_identity, server_sha256)
+    if identity is None:
+        return {'format': 1, 'status': 'identity_unknown', 'seeded': []}
+    data_root = Path(data_root)
+    folder = _kept_bins_folder(store_root, identity)
+    manifest = _kept_manifest(folder, identity)
+    if manifest is None:
+        return {'format': 1, 'status': 'none_kept', 'seeded': [], 'folder': folder.name}
+    seeded, missing = [], []
+    for name in sorted({name for name in names if isinstance(name, str) and KEPT_BIN_NAME.fullmatch(name)}):
+        row, source, target = manifest['files'].get(name), folder / name.rsplit('/', 1)[-1], data_root / name
+        try:
+            usable = (row is not None and not os.path.lexists(target) and stat.S_ISREG(source.lstat().st_mode)
+                      and source.stat().st_size == row['bytes'] and _file_sha256(source) == row['sha256'])
+        except OSError:
+            usable = False
+        if not usable:
+            missing.append(name)
+            continue
+        pending = target.with_name('.' + target.name + PENDING_SUFFIX)
+        try:
+            pending.unlink(missing_ok=True)
+            shutil.copyfile(source, pending, follow_symlinks=False)
+            pending.chmod(0o600)
+            os.replace(pending, target)
+            seeded.append(name)
+        except OSError:
+            pending.unlink(missing_ok=True)
+            missing.append(name)
+    return {'format': 1, 'status': 'seeded' if seeded else 'none_usable', 'seeded': seeded, 'not_kept': missing,
+            'folder': folder.name, 'kept_utc': manifest.get('kept_utc')}
+
+
+def dropped_bins(data_root):
+    """The bins this content's first pass dropped in a tree (its marker), or [] when there is none."""
+    try:
+        record = json.loads((Path(data_root) / MARKER).read_text())
+    except (OSError, ValueError):
+        return []
+    names = record.get('dropped') if isinstance(record, dict) else None
+    return [name for name in names if isinstance(name, str)] if isinstance(names, list) else []
 
 
 def class_compiled(data_root):

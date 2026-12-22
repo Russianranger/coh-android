@@ -203,6 +203,48 @@ ZONE_DISPLAY_NAMES = {
 # Thor test drew Atlas at 30-60 FPS through a 9-minute King's Row preparation.
 STATION_FPS_CAP = 10
 STATION_FPS_CAP_PHASES = ('baseline', 'map_ready')
+# 14.0.18: one writer keeps the lowest cap any reason asks for (scheduler.FrameCap).
+# Thor 14.0.16: the client drew its waiting screen at 60 FPS while the zone it waited for loaded
+# beside it (the map load took 25 s; alone it takes 12 to 15), and went on drawing 60 frames a
+# second with the app in the background. COH_FRAME_CAP is the player's own choice (40).
+# Both holds use 10, the rate the game itself keeps in its menus and for a window that is not in
+# front (and the station wait's since 0.13.x): a rate this client has run at for hours on the Thor.
+TRIP_FPS_CAP = 10
+TRIP_FPS_CAP_SECONDS = 120          # a wait that never ends does not hold the cap for ever
+BACKGROUND_FPS_CAP = 10
+FRAME_CAP_ENV = 'COH_FRAME_CAP'
+PROGRAM_CPU_INTERVAL_SECONDS = 30
+PROGRAM_CPU_SAMPLES = 240
+# 14.0.18: the definitions a zone server compiled are kept this long after its zone is ready (the
+# copy takes about a second; the player is arriving in the zone just then).
+KEEP_COMPILED_BINS_AFTER_SECONDS = 20
+KEEP_COMPILED_BINS_TREES = 8
+
+
+def program_cpu_sample(instance, now):
+    """Every 30 s: CPU ticks so far of every program the app can see, into the report (read-only).
+
+    A function of the instance, not a method: the memory trace is also run on plain test objects.
+    """
+    report = (getattr(instance, 'zoning_report', None) or {}).get('program_cpu')
+    if not isinstance(report, dict) or now < getattr(instance, 'program_cpu_next', 0.0):
+        return None
+    instance.program_cpu_next = now + PROGRAM_CPU_INTERVAL_SECONDS
+    try:
+        programs = scheduler.program_cpu()
+    except (OSError, ValueError):
+        programs = None
+    if programs is None:
+        return None
+    sample = {'utc_ms': int(time.time() * 1000), 'programs': programs}
+    if len(report['samples']) < PROGRAM_CPU_SAMPLES:
+        report['samples'].append(sample)
+    else:
+        # Two hours are listed; after that the newest is kept, so the whole session's use is
+        # still the difference between the first sample and this one.
+        report['truncated'] = True
+        report['latest'] = sample
+    return sample
 # Read-only tick timing of the occupied MapServer (shipping binaries report no
 # tick durations). NPCs and cars are simulated and sent only every 15th tick
 # (2 per second) and drawn 0.6 s in the past; a long tick there, or any tick
@@ -1001,6 +1043,12 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         self.station_fps_cap = {'format': 1, 'policy': 'client_cap_while_trip_is_prepared_v1',
             'cap': STATION_FPS_CAP, 'client_supported': False, 'applied': 0, 'removed': 0, 'error': None}
         self.zoning_report['station_fps_cap'] = self.station_fps_cap
+        self.frame_cap = None
+        self.frame_cap_trip = None
+        self.compiled_bins_trees = {}
+        self.zoning_report['program_cpu'] = {'format': 1, 'policy': 'read_only_cpu_ticks_by_program_v1',
+            'interval_seconds': PROGRAM_CPU_INTERVAL_SECONDS, 'limit': PROGRAM_CPU_SAMPLES, 'samples': [],
+            'is_success_proof': False}
         self.tick_probe = None
         self.active_since_monotonic = None
         self.zoning_report['tick_probe'] = {'format': 1,
@@ -1214,6 +1262,9 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                 line = {key: line[key] for key in (*MEMORY_WINDOW_LINE_KEYS, 'busy') if key in line}
             else:
                 line['temperatures'] = scheduler.cpu_temperatures()      # None when Android hides them
+                cpu = program_cpu_sample(self, now)                      # 14.0.18: every 30 s
+                if cpu is not None:
+                    line['program_cpu'] = cpu['programs']
             line['sample_ms'] = round((time.monotonic() - began) * 1000, 1)
             if window:
                 self.memory_window_interval = (MEMORY_WINDOW_INTERVAL_SECONDS * 2 if line['sample_ms'] > MEMORY_WINDOW_SLOW_MS
@@ -1551,6 +1602,8 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         self.stop_tick_probe()
         self.stop_wait_sampler()
         path = getattr(self.owner, 'armport_fps_cap_file', None)
+        if getattr(self, 'frame_cap', None) is not None:
+            self.frame_cap.close()
         if getattr(self, 'station_fps_cap', None) is not None and path is not None:
             try:
                 path.unlink(missing_ok=True)
@@ -2474,6 +2527,9 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                           requested_after_seconds=round(now - record['started_monotonic'], 3))
             if owned.get('ready') is not True:
                 self.initial_zone_event('starting', map_id)
+                # 14.0.18: the game waits for this zone from now (2026-12-20: 41 s beside its
+                # compiling server); its waiting screen is held at 10 FPS until the zone is ready.
+                self.frame_cap_trip = {'map_id': map_id, 'since': now}
         if owned.get('ready') is True:
             if self.initial_zone_pending() is not True:
                 record['ended'] = True
@@ -2966,6 +3022,9 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         if now < getattr(self, 'ready_peek_next', 0):
             return False
         self.ready_peek_next = now + READY_PEEK_SECONDS
+        self.tick_frame_cap()                 # 14.0.18: never raises but for a cancelled session
+        self.tick_compiled_bins(now)
+        self.tick_dbserver_acknowledgement()
         if now < getattr(self, 'memory_window_until', 0.0):
             # 14.0.17: this half-second hook is the only caller often enough for a one-second window.
             try:
@@ -3432,6 +3491,7 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         The client polls the file once a second (patch 0121) and restores its
         previous cap when the file is gone, unless /maxfps changed it meanwhile.
         A failure here never affects zoning; it is reported and the cap is lifted.
+        14.0.18: the file has one writer (frame_cap_writer); this is one of its reasons.
         """
         path = getattr(self.owner, 'armport_fps_cap_file', None)
         record = getattr(self, 'station_fps_cap', None)
@@ -3444,23 +3504,167 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         pending = self.pending
         want = (record['error'] is None and pending is not None
                 and pending.get('phase') in STATION_FPS_CAP_PHASES and not pending.get('transfer_requested'))
+        writer = self.frame_cap_writer()
+        if writer is None:
+            return
+        held = 'station' in writer.wants
+        writer.want('station', STATION_FPS_CAP if want else None)
+        self.tick_frame_cap()
+        if writer.record['error'] is not None and record['error'] is None:
+            record['error'] = writer.record['error']         # reported; the station's cap is not asked for again
+            writer.want('station', None)
+        elif want and not held:
+            record['applied'] += 1
+        elif held and not want:
+            record['removed'] += 1
+
+    # ---- the client's frame cap: one writer, several reasons (14.0.18) ------------------------
+    def frame_cap_writer(self):
+        """The session's scheduler.FrameCap, made when the ARM64 client's cap file is known; else None."""
+        writer = getattr(self, 'frame_cap', None)
+        if writer is not None:
+            return writer
+        path = getattr(self.owner, 'armport_fps_cap_file', None)
+        if path is None:
+            return None
+        work = getattr(self.owner, 'armport_work', None)
+        gameplay = getattr(self.ctx, 'report', {}).get('armport_gameplay_fps') or {}
+        writer = scheduler.FrameCap(path, None if work is None else Path(work) / 'armport_stdio.txt',
+                                    gameplay.get('requested_cap'))
+        self.frame_cap = writer
+        report = getattr(self, 'zoning_report', None)
+        if isinstance(report, dict):
+            report['frame_cap'] = writer.record
+        choice = os.environ.get(FRAME_CAP_ENV, '')
+        if choice.isdecimal() and scheduler.FRAME_CAP_MIN <= int(choice) < scheduler.FRAME_CAP_MAX:
+            writer.want('choice', int(choice))
+        writer.record['choice'] = writer.wants.get('choice')
+        return writer
+
+    def tick_dbserver_acknowledgement(self):
+        """The DbServer's own line that its idle wait is on, read again while it has not been seen.
+
+        It is read once when the DbServer is ready (local_login_server); the line is printed at
+        the first pass of the main loop, so a few later looks (at most 20, half a second apart)
+        make the record independent of which came first. Evidence only.
+        """
         try:
-            present = path.exists() or path.is_symlink()
-            if want and not present:
-                staged = path.with_name(path.name + '.tmp')
-                staged.unlink(missing_ok=True)
-                staged.write_text(str(STATION_FPS_CAP) + '\n')
-                os.replace(staged, path)
-                record['applied'] += 1
-            elif present and not want:
-                path.unlink()
-                record['removed'] += 1
-        except OSError as failure:
-            record['error'] = type(failure).__name__ + ': ' + str(failure)[:160]
-            try:
-                path.unlink(missing_ok=True)
-            except OSError:
-                pass
+            record = (getattr(self, 'creation_report', None) or {}).get('dbserver_idle_wait')
+            tries = getattr(self, 'dbserver_ack_tries', 0)
+            if (not isinstance(record, dict) or record.get('milliseconds') is None
+                    or record.get('acknowledged') is True or tries >= 20):
+                return None
+            self.dbserver_ack_tries = tries + 1
+            self.note_dbserver_acknowledgements(self.process.text())
+            return record.get('acknowledged')
+        except base.Cancelled:
+            raise
+        except Exception:
+            return None
+
+    def tick_compiled_bins(self, now=None):
+        """Once for each data tree with a ready zone server: keep the bins it compiled (14.0.18).
+
+        The Thor's reports hold no startup observation rows for the zone servers the game itself
+        asks for (2026-12-20: none), which is where the base class keeps them, so every way a zone
+        becomes ready is covered here: 20 s after any zone of a tree is seen ready, that tree's
+        compiled definitions are copied beside the trees (keep_single_player_bins). A tree taken
+        again from an earlier session is kept from as well. Never the session's failure.
+        """
+        if getattr(self, 'single_player_content', None) is None:
+            return None
+        try:
+            now = time.monotonic() if now is None else now
+            trees = getattr(self, 'compiled_bins_trees', None)
+            if trees is None:
+                trees = self.compiled_bins_trees = {}
+            done = None
+            for map_id, owned in list(self.maps.items()):
+                runtime = owned.get('runtime') if isinstance(owned, dict) else None
+                if runtime is None or owned.get('ready') is not True:
+                    continue
+                key = Path(runtime).name
+                state = trees.get(key)
+                if state is None:
+                    if len(trees) >= KEEP_COMPILED_BINS_TREES:
+                        continue
+                    state = trees[key] = {'map_id': map_id, 'ready_seen': now, 'kept': None}
+                if state['kept'] is not None or now - state['ready_seen'] < KEEP_COMPILED_BINS_AFTER_SECONDS:
+                    continue
+                import single_player_content
+                data = Path(runtime) / 'data'
+                compiled = single_player_content.class_compiled(data)
+                started = time.monotonic()
+                record = self.keep_single_player_bins(data, compiled)
+                state['kept'] = record if record is not None else {'format': 1, 'status': 'class_not_compiled'}
+                row = {'map_id': map_id, 'class_compiled': compiled, 'seconds': round(time.monotonic() - started, 3),
+                       'record': state['kept']}
+                report = getattr(self, 'zoning_report', None)
+                if isinstance(report, dict):
+                    report.setdefault('compiled_bins_kept', {})[key] = row
+                done = row
+            return done
+        except base.Cancelled:
+            raise
+        except Exception:
+            return None
+
+    def read_app_visibility(self):
+        """False when the app has said it is not on screen (app-visibility.json); True otherwise.
+
+        The app writes the file from its own stop and start (ClientRuntime.setUiVisible), as it
+        writes memory-pressure.json. A missing, foreign or unreadable file means visible.
+        """
+        try:
+            path = self.owner.args.state / 'app-visibility.json'
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > 1024:
+                return True
+            data = json.loads(path.read_text())
+            if (type(data) is dict and data.get('format') == 1 and data.get('session_id') == self.owner.args.session_id
+                    and data.get('visible') is False):
+                return False
+        except (OSError, ValueError, AttributeError):
+            pass
+        return True
+
+    def trip_cap_wanted(self, now):
+        """Whether the client waits for a zone server that is still loading (a request the game made)."""
+        trip = getattr(self, 'frame_cap_trip', None)
+        if trip is None:
+            return False
+        owned = self.maps.get(trip['map_id'])
+        # Not launched yet (the start first makes room for it): the client waits already. A start
+        # that fails takes the trip away itself (serve_external_maps).
+        if (now - trip['since'] > TRIP_FPS_CAP_SECONDS
+                or (owned is not None and (owned.get('ready') is True or owned['process'].process.poll() is not None))):
+            self.frame_cap_trip = None
+            return False
+        return True
+
+    def tick_frame_cap(self):
+        """Every half second: the lowest cap any reason asks for goes to the client's cap file.
+
+        Reasons: the player's own choice (COH_FRAME_CAP), a trip that is being prepared at a
+        station, a zone the game asked for that is still loading, and the app being in the
+        background. Never the session's failure.
+        """
+        try:
+            writer = self.frame_cap_writer()
+            if writer is None:
+                return None
+            now = time.monotonic()
+            writer.want('trip', TRIP_FPS_CAP if self.trip_cap_wanted(now) else None)
+            writer.want('background', None if self.read_app_visibility() else BACKGROUND_FPS_CAP)
+            before = writer.file_value
+            value = writer.sync()
+            if value != before:
+                self.ctx.event('frame_cap', format=1, session_id=self.owner.args.session_id, is_success_proof=False,
+                               cap=value, reasons=sorted(writer.wants), client_cap=writer.base)
+            return value
+        except base.Cancelled:
+            raise
+        except Exception:
+            return None
 
     # The game's own zone travel (COH_STOCK_TRAVEL=1) -------------------------
     def external_maps_options(self):
@@ -3879,6 +4083,9 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                 supervisor.start_failed(entry, failure)
                 self._stock_row(entry)['failure'] = str(failure)[:200]
                 self.initial_zone_start_failed(entry, failure)
+                trip = getattr(self, 'frame_cap_trip', None)
+                if trip is not None and trip.get('map_id') == entry.get('map_id'):
+                    self.frame_cap_trip = None          # 14.0.18: no zone is coming; the game is told so
             entry = supervisor.next_start()
         self._tick_stock_starts(supervisor)
         self._tick_missions()
@@ -4317,6 +4524,12 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         self.stock_start_began = None
         received = time.monotonic()
         self.memory_mark('zone_request_%d' % map_id)
+        # 14.0.18: the client's waiting screen at 10 FPS from now until this zone is ready. The file
+        # is written here when no other cap is in it (nothing below looks at it until the launch);
+        # with the player's own cap held, the change begins at the next half-second look.
+        self.frame_cap_trip = {'map_id': map_id, 'since': received}
+        if getattr(getattr(self, 'frame_cap', None), 'file_value', None) is None:
+            self.tick_frame_cap()
         # 14.0.13 (review of 14.0.12): the idle zone is asked to stop first, so it goes while King's
         # Row's graph is checked; and what happens before the launch is timed, not hidden: the
         # start's `ready_seconds` began after the check and the wait (5.0 reported for 58.3 elapsed).

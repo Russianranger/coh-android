@@ -514,6 +514,202 @@ def process_detail(rows, proc_root=Path('/proc'), limit=4):
     return result
 
 
+# 14.0.18: CPU by program ------------------------------------------------------------------------
+# Thor 14.0.16: the client, the Wine server and the game servers were sampled (2.3 cores between
+# them), the display server twice a minute in two-second bursts, and nothing else: not this
+# supervisor, PRoot, PostgreSQL or the app's own process, which decodes and draws every frame.
+# Android shows an app all of its own processes, so one pass over /proc covers them.
+PROGRAM_CPU_EXE = (('cityofheroes.exe', 'client'), ('mapserver.exe', 'zone_server'), ('dbserver.exe', 'dbserver'))
+PROGRAM_CPU_NATIVE = (('python', 'supervisor'), ('wineserver', 'wine_server'), ('xtigervnc', 'display'),
+                      ('postgres', 'postgres'))
+PROGRAM_CPU_APP = ('cohclientinteractive', 'russianranger')
+PROGRAM_CPU_LIMIT = 512
+
+
+def program_label(command):
+    """Which part of the game a process is, from its command line (bytes with NUL between words)."""
+    words = [word.decode('ascii', 'replace') for word in command.split(b'\0') if word][:12]
+    if not words:
+        return 'other'
+    names = [word.replace('\\', '/').rsplit('/', 1)[-1].lower() for word in words]
+    # The program itself comes first: this supervisor's own arguments name wineserver and Xtigervnc.
+    # PRoot before the app: the app starts it from its own library folder (.../<package>/lib/arm64/libproot.so).
+    if 'proot' in names[0]:
+        return 'proot'
+    if any(mark in words[0] for mark in PROGRAM_CPU_APP):
+        return 'app'                                    # the Android app's own process
+    for mark, label in PROGRAM_CPU_NATIVE:
+        if names[0].startswith(mark):
+            return label
+    programs = [name for name in names if name.endswith('.exe')]
+    if programs:
+        return next((label for mark, label in PROGRAM_CPU_EXE if mark in programs), 'wine_other')
+    return 'other'
+
+
+def program_cpu(proc_root=Path('/proc')):
+    """{program: [processes, CPU ticks so far, resident MiB]} for every process this app can see.
+
+    Ticks are utime + stime of /proc/<pid>/stat (the difference of two samples over their time
+    apart is the CPU used); `ticks_per_second` says how long one is. Two short reads a process,
+    at most PROGRAM_CPU_LIMIT processes. Read-only; None when /proc cannot be listed.
+    """
+    try:
+        names = [name for name in os.listdir(proc_root) if name.isdigit()][:PROGRAM_CPU_LIMIT]
+    except OSError:
+        return None
+    result = {}
+    for name in names:
+        try:
+            with open(Path(proc_root) / name / 'cmdline', 'rb') as handle:
+                command = handle.read(1024)
+            with open(Path(proc_root) / name / 'stat') as handle:
+                fields = handle.read(1024).rsplit(')', 1)[1].split()
+            ticks, resident = int(fields[11]) + int(fields[12]), int(fields[21]) * PAGE_KIB // 1024
+        except (OSError, ValueError, IndexError):
+            continue
+        row = result.setdefault(program_label(command), [0, 0, 0])
+        row[0], row[1], row[2] = row[0] + 1, row[1] + ticks, row[2] + resident
+    try:
+        result['ticks_per_second'] = os.sysconf('SC_CLK_TCK')
+    except (ValueError, OSError, AttributeError):
+        result['ticks_per_second'] = 100
+    return result
+
+
+# 14.0.18: one writer for the client's frame cap file (client patch 0121) ---------------------------
+# The client reads the file once a second. A value below its own cap is applied and remembered
+# ("applied"); only when the file is gone at a later look does it go back ("restored"). A value that
+# changes while one is applied is not followed. So a different value may only be written after the
+# client has said it went back, or when it never applied the one before; the client prints both
+# events to its output file, which is read here. The same value may be written again at once.
+FRAME_CAP_MIN, FRAME_CAP_MAX = 5, 60
+FRAME_CAP_LOG_PREFIX = 'ARMPORT_FPS_CAP_V1 '
+FRAME_CAP_LOG_READ = 256 * 1024
+FRAME_CAP_SETTLE_SECONDS = 0.4          # between taking the file away and writing another value
+FRAME_CAP_BLIND_SECONDS = 3.0           # the same, when the client's output cannot be read
+
+
+class FrameCap:
+    """The lowest cap any reason asks for, written to the client's cap file; never fatal."""
+
+    def __init__(self, path, log_path, base_cap, clock=time.monotonic):
+        self.path, self.log_path, self.clock = Path(path), (Path(log_path) if log_path is not None else None), clock
+        self.base = base_cap if type(base_cap) is int and base_cap > 0 else FRAME_CAP_MAX
+        self.wants, self.file_value = {}, None
+        self.client_value = None            # what the client says it holds (its own lines)
+        self.unconfirmed = None             # a value taken away that the client may still hold
+        self.removed_at, self.log_offset, self.log_seen = None, 0, False
+        self.record = {'format': 1, 'policy': 'lowest_cap_of_all_reasons_one_writer_v1', 'client_cap': self.base,
+                       'written': 0, 'removed': 0, 'client_applied': 0, 'client_restored': 0,
+                       'waited_for_client': 0, 'reasons': {}, 'current': None, 'error': None}
+
+    def want(self, reason, cap):
+        """A reason asks for `cap` frames a second (5 to 60), or with None stops asking."""
+        if cap is None:
+            self.wants.pop(reason, None)
+            return
+        cap = max(FRAME_CAP_MIN, min(FRAME_CAP_MAX, int(cap)))
+        if self.wants.get(reason) != cap:
+            self.wants[reason] = cap
+            self.record['reasons'][reason] = self.record['reasons'].get(reason, 0) + 1
+
+    def desired(self):
+        value = min(self.wants.values()) if self.wants else None
+        # A cap at or above the client's own changes nothing there; no file for it.
+        return value if value is not None and value < self.base else None
+
+    def _read_log(self):
+        if self.log_path is None:
+            return
+        try:
+            size = self.log_path.stat().st_size
+        except OSError:
+            return
+        if size < self.log_offset:
+            # A new client process began the file again: it holds no cap.
+            self.log_offset, self.client_value, self.unconfirmed = 0, None, None
+        if size == self.log_offset:
+            self.log_seen = True
+            return
+        try:
+            with open(self.log_path, 'rb') as handle:
+                start = max(self.log_offset, size - FRAME_CAP_LOG_READ)
+                handle.seek(start)
+                data = handle.read(FRAME_CAP_LOG_READ)
+        except OSError:
+            return
+        end = data.rfind(b'\n')
+        if end < 0:
+            return
+        skipped = start > self.log_offset
+        self.log_offset, self.log_seen = start + end + 1, True
+        for text in data[:end].decode('utf-8', 'replace').splitlines():
+            if not text.startswith(FRAME_CAP_LOG_PREFIX):
+                continue
+            fields = dict(part.split('=', 1) for part in text[len(FRAME_CAP_LOG_PREFIX):].split() if '=' in part)
+            if fields.get('event') == 'applied' and fields.get('cap', '').isdigit():
+                self.client_value = int(fields['cap'])
+                self.record['client_applied'] += 1
+            elif fields.get('event') in ('restored', 'kept_user_change'):
+                self.client_value, self.unconfirmed = None, None
+                self.record['client_restored'] += 1
+        if skipped:
+            self.log_seen = False           # lines were passed over: trust the clock, not the lines
+
+    def sync(self):
+        """One step towards the wanted cap; call it every half second or so. Returns the file's value."""
+        try:
+            self._read_log()
+            now, target = self.clock(), self.desired()
+            if self.file_value is not None and not self.path.exists():
+                # Each client start removes the file (armport_interactive): a second attempt's
+                # process would otherwise run without the cap this writer believes is there.
+                self.file_value = None
+            if target == self.file_value:
+                self.record['current'] = self.file_value
+                return self.file_value
+            if self.file_value is not None:
+                # The client may hold this value: whether it does is known at the next step.
+                self.unconfirmed, self.removed_at = self.file_value, now
+                self.path.unlink(missing_ok=True)
+                self.file_value = None
+                self.record['removed'] += 1
+            elif target is not None:
+                holds = self.client_value if self.client_value is not None else None
+                since = now - self.removed_at if self.removed_at is not None else float('inf')
+                if self.unconfirmed is not None and self.unconfirmed != target:
+                    if self.log_seen and holds is None and since >= FRAME_CAP_SETTLE_SECONDS:
+                        self.unconfirmed = None        # it printed no "applied" for it, or went back
+                    elif not self.log_seen and since >= FRAME_CAP_BLIND_SECONDS:
+                        self.unconfirmed = None
+                if (holds is not None and holds != target) or (self.unconfirmed is not None and self.unconfirmed != target):
+                    self.record['waited_for_client'] += 1
+                else:
+                    staged = self.path.with_name(self.path.name + '.tmp')
+                    staged.unlink(missing_ok=True)
+                    staged.write_text(str(target) + '\n')
+                    os.replace(staged, self.path)
+                    self.file_value = target
+                    self.record['written'] += 1
+            self.record['current'] = self.file_value
+        except OSError as failure:
+            self.record['error'] = (type(failure).__name__ + ': ' + str(failure))[:160]
+            try:
+                self.path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            self.file_value = None
+        return self.file_value
+
+    def close(self):
+        try:
+            self.path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        self.file_value = None
+
+
 def cpu_temperatures(root=Path('/sys/class/thermal'), limit=6):
     """14.0.17: the device's own temperature sensors in tenths of a degree, when an app may read them.
 

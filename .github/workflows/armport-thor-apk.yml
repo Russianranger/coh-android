@@ -1,7 +1,7 @@
 name: ArmPort Thor APK (M5 candidate)
 
 # User-authorized M5 development: build and sign COH Atlas
-# Gameplay 14.0.17, the 0.13.36 app plus the ARM64 client option, for the M5
+# Gameplay 14.0.18, the 0.13.36 app plus the ARM64 client option, for the M5
 # Thor play test. Uploads a workflow artifact; publish_release=true (only for a
 # user-approved candidate) also publishes it as a GitHub pre-release.
 on:
@@ -246,7 +246,7 @@ jobs:
               'target', 'status', 'source_commit', 'ndk_version', 'compiler', 'files', 'patches',
               'ioctl_command_filter_patch', 'corresponding_sources')}))
           EOF
-      - name: Build and sign COH Atlas Gameplay 14.0.17
+      - name: Build and sign COH Atlas Gameplay 14.0.18
         env: {COH_INTERACTIVE_KEYSTORE_PASSWORD: android}
         run: |
           mkdir -p out/thor
@@ -273,7 +273,7 @@ jobs:
             --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
             --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --keystore "$RUNNER_TEMP/coh-retained-signing/coh-client-interactive.jks" \
-            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-14.0.17.apk "${server_args[@]}"
+            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-14.0.18.apk "${server_args[@]}"
       - name: Remove retained signing material
         if: always()
         run: rm -rf "$RUNNER_TEMP/coh-retained-signing"
@@ -301,7 +301,7 @@ jobs:
           EOF
       - uses: actions/upload-artifact@v4
         with:
-          name: coh-atlas-gameplay-14.0.17-apk
+          name: coh-atlas-gameplay-14.0.18-apk
           path: out/thor/
           retention-days: 30
           if-no-files-found: error
@@ -316,25 +316,68 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: coh-atlas-gameplay-14.0.17-apk
+          name: coh-atlas-gameplay-14.0.18-apk
           path: apk
-      - name: Publish the 14.0.17 release
+      - name: Publish the 14.0.18 release
         env: {GH_TOKEN: '${{ github.token }}'}
         run: |
           set -euo pipefail
           cd apk
-          test -f COH-Atlas-Gameplay-14.0.17.apk
-          sha256sum COH-Atlas-Gameplay-14.0.17.apk > COH-Atlas-Gameplay-14.0.17.apk.sha256
+          test -f COH-Atlas-Gameplay-14.0.18.apk
+          sha256sum COH-Atlas-Gameplay-14.0.18.apk > COH-Atlas-Gameplay-14.0.18.apk.sha256
           # The pack this APK pins (its build report's record names the pack's release).
           pack=$(python3 -c "import json, sys; r = json.load(open('thor-apk-build-report.json')).get('navigation_map_pack'); print('https://github.com/' + sys.argv[1] + '/releases/tag/' + r['release_tag'] if r else 'its release (see the test sheet)')" "$GITHUB_REPOSITORY")
           cat > notes.md <<EOF
-          COH Atlas Gameplay 14.0.17 for the AYN Thor: single-player City of Heroes, client and servers on the device.
+          COH Atlas Gameplay 14.0.18 for the AYN Thor: single-player City of Heroes, client and servers on the device.
 
           Source ${GITHUB_SHA} on ${GITHUB_REF_NAME}; APK run ${GITHUB_RUN_ID}; qualified app runtime ${M4_RUN_ID}.
           In-place update over the installed app; it keeps app data, the saved hero and imported assets.
-          The next release after 14.0.3 (Android version code 119 after 118), published as a full release like it.
+          The next release after 14.0.17 (Android version code 133 after 132), published as a full release like it.
 
-          New in 14.0.17 (owner on the Thor, 2026-12-19 and -20, on 14.0.16: "entered the supergroup
+          New in 14.0.18 (owner, 2026-12-21: "ways to optimize the current server and client to reduce
+          overhead and power draw" and shorter load times; a review of the 14.0.16 session of
+          2026-12-20, in the world at 60 FPS: the client 156 to 166 % of a processor core, the
+          display server 27 to 32, the Wine server 23, the DbServer 20 with nothing to do, about
+          three of the Thor's eight cores in all):
+          - New option "Hold 40 FPS in the world" (off): each frame stays for three refreshes of
+            the 120 Hz upper screen, and the game, the display server and the app do two thirds
+            of the work of 60. Needs the 60 FPS option.
+          - The game is held at 10 FPS, its own menu rate, while it shows its waiting screen for a
+            zone that is still loading (the zone loaded in 25 s beside a client drawing 60 frames;
+            12 to 15 s alone) and while the app is not on screen (it drew 60 a second there).
+          - The DbServer waits for the network while nothing is pending instead of looking 900
+            times a second (option "Servers rest while idle", on). A packet still ends the wait at
+            once. Rebuilt DbServer (run 50944397153).
+          - The display server sends whole frames instead of comparing each with the one before
+            (it cut a frame into 1,025 rectangles on average). Option "Send only changed screen
+            areas" goes back to the earlier path.
+          - The app tells Android the game's frame rate (60, 40 or 30), so the screen may follow it.
+          - A GPU check that passed is remembered for the next start (option, on): 30 to 36 s less
+            at every start after the first. Used once; kept again only after the game itself drew
+            through the same driver; a change to Android's kernel, the driver, the Wine runtime or
+            the game's program, or 30 days, means the whole check runs again.
+          - With the Primalist on, the power definitions a zone server compiled are kept and put
+            into a zone data folder that has to be prepared anew (after an update, or after a
+            session that ended badly): 57 to 77 s less at such a start. Kept for one zone server
+            program, one imported game data and one content.
+          - CPU time of every program the app runs (client, zone servers, DbServer, Wine server,
+            display server, PostgreSQL, PRoot, the supervisor and the app itself) is recorded every
+            30 s, so the next export shows what each change saved.
+          - Fixed: a process ending at the wrong instant ended a whole ownership scan ("Cannot
+            verify Wine descendant ownership"); it is now counted as gone.
+          - The build's ten fixed inputs were workflow artifacts that GitHub deletes after 90 days
+            (the first on 2026-12-27, the runtime stage's on 2026-12-30). They are now release
+            files (pipeline-inputs-v1), fetched and checked by SHA-256.
+          - Not in this release: empty zone servers still tick 30 times a second; frames over
+            shared memory and Wine waits without its server need a rebuilt runtime. Preparing the
+            zone earlier was dropped: on a normal day the zone server is ready 38 to 45 s after
+            its start, before the game asks for it (the earlier figure was read from the wrong
+            record). The auction house waits for the next release.
+          - Not shown in CI: any saving on the Thor; the remembered GPU check (CI draws in
+            software); the 40 FPS hold, the background hold and the frame-rate hint (CI has no
+            Android app); the kept definitions across two launches.
+
+          From 14.0.17 (owner on the Thor, 2026-12-19 and -20, on 14.0.16: "entered the supergroup
           base and shortly after the game crashed"; CPU "high 60s, low 70s, especially in Mercy
           Island"; and a review of the first session):
           - The crash was Android closing the app for low memory, 5 s after the arrival in the base.
@@ -960,7 +1003,7 @@ jobs:
           Unchanged: any character name the game accepts, one hero per saved game; every zone can
           start; at most two zone servers (three with the optional one); supergroup bases are not served; the full-window view, gear button
           and controller.
-          Test sheet: THOR-TEST-14.0.17.md.
+          Test sheet: THOR-TEST-14.0.18.md.
           EOF
           if [ "$SERVER_OPTION" = true ]; then
             echo "Servers: the CI-built MapServer with trusted prepared data by default (device-run in 0.13.69); unticking Fast server runs the 0.13.36 MapServer." >> notes.md
@@ -969,7 +1012,7 @@ jobs:
           else
             echo "Servers: shipping MapServer, so the prepared server caches still load. The Fast server option has no effect in this build." >> notes.md
           fi
-          gh release create "coh-atlas-gameplay-v14.0.17" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --latest --title "COH Atlas Gameplay 14.0.17" --notes-file notes.md \
-            COH-Atlas-Gameplay-14.0.17.apk COH-Atlas-Gameplay-14.0.17.apk.sha256
-          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v14.0.17"
+          gh release create "coh-atlas-gameplay-v14.0.18" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --latest --title "COH Atlas Gameplay 14.0.18" --notes-file notes.md \
+            COH-Atlas-Gameplay-14.0.18.apk COH-Atlas-Gameplay-14.0.18.apk.sha256
+          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v14.0.18"

@@ -2053,6 +2053,62 @@ def single_player_summary(report):
     return result or None
 
 
+def power_summary(report):
+    """14.0.18: bounded view of what the session did to use less: the DbServer's idle wait, the
+    frame cap file, the display server's frames, CPU by program, the kept compiled bins."""
+    result = {}
+    for key in ('dbserver_idle_wait', 'display_frame_comparison'):
+        if isinstance(report.get(key), dict):
+            result[key] = report[key]
+    zoning = report.get('character_zoning')
+    if isinstance(zoning, dict):
+        cap = zoning.get('frame_cap')
+        if isinstance(cap, dict):
+            result['frame_cap'] = {key: cap.get(key) for key in ('client_cap', 'choice', 'written', 'removed',
+                'client_applied', 'client_restored', 'waited_for_client', 'reasons', 'error')}
+        if isinstance(zoning.get('compiled_bins_kept'), dict):
+            result['compiled_bins_kept_by_tree'] = {str(key)[-24:]: row for key, row in
+                                                    list(zoning['compiled_bins_kept'].items())[:8]}
+        samples = (zoning.get('program_cpu') or {}).get('samples')
+        if isinstance(samples, list) and len(samples) >= 2:
+            latest = (zoning.get('program_cpu') or {}).get('latest')
+            first, last = samples[0], latest if isinstance(latest, dict) else samples[-1]
+            seconds = (last.get('utc_ms', 0) - first.get('utc_ms', 0)) / 1000
+            ticks = (last.get('programs') or {}).get('ticks_per_second') or 100
+            if seconds > 0:
+                percent = {}
+                for name, row in (last.get('programs') or {}).items():
+                    before = (first.get('programs') or {}).get(name)
+                    if isinstance(row, list) and isinstance(before, list):
+                        percent[name] = round((row[1] - before[1]) / ticks / seconds * 100, 1)
+                result['program_cpu'] = {'seconds': round(seconds, 1), 'samples': len(samples),
+                                         'percent_of_one_core': percent, 'processes': {
+                                             name: row[0] for name, row in (last.get('programs') or {}).items()
+                                             if isinstance(row, list)}}
+    for key in ('character_creation', 'character_reopen'):
+        section = report.get(key)
+        observation = (section or {}).get('map_startup_observation') if isinstance(section, dict) else None
+        if isinstance(observation, dict):
+            kept = {str(map_id): row.get('single_player_bins_kept') for map_id, row in observation.items()
+                    if isinstance(row, dict) and row.get('single_player_bins_kept') is not None}
+            if kept:
+                result['compiled_bins_kept'] = kept
+    return result or None
+
+
+def require_idle_wait_acknowledged(report):
+    """A DbServer that was given its idle wait must have printed that it is on (its own line)."""
+    record = report.get('dbserver_idle_wait') if isinstance(report, dict) else None
+    if record is None and isinstance(report, dict):
+        record = next((section['dbserver_idle_wait'] for section in
+                       (report.get('character_creation'), report.get('character_reopen'))
+                       if isinstance(section, dict) and isinstance(section.get('dbserver_idle_wait'), dict)), None)
+    if isinstance(record, dict) and record.get('milliseconds') is not None:
+        require(record.get('acknowledged') is True,
+                'The DbServer was given COH_WINE_DB_IDLE_WAIT_MS and did not acknowledge it')
+    return record
+
+
 def serverdata_probe_requested():
     """CI-only probe level: 1 serves scripts.loc, 2 every folder no guest proof reads,
     through a linked shared read-only runtime/serverdata tree. 0 is off."""
@@ -2213,6 +2269,7 @@ def guest_timing_summary(evidence):
                 if isinstance(section, dict) and section.get('external_maps') is not None), None)
             result['stock_travel'] = stock_travel_summary(report)
             result['single_player'] = single_player_summary(report)
+            result['power'] = power_summary(report)
             for key in ('character_creation', 'character_reopen'):
                 section = report.get(key)
                 if not isinstance(section, dict):
@@ -2268,10 +2325,11 @@ def timing_notices(timings, proot_seccomp, trusted_bins):
         servers = {key: original[key] for key in ('shared_heap', 'external_maps', 'stock_travel')
                    if original.get(key)}
         single_player = original.get('single_player')
+        power = original.get('power')
         loads = original.get('client_zone_loads')
         zone_loads = original.get('zone_server_loads')
         for key, value in original.items():
-            if key in detail or key in servers or key in ('client_zone_loads', 'zone_server_loads', 'single_player'):
+            if key in detail or key in servers or key in ('client_zone_loads', 'zone_server_loads', 'single_player', 'power'):
                 continue
             if key in ('character_creation', 'character_reopen') and isinstance(value, dict):
                 value = dict(value)
@@ -2292,6 +2350,9 @@ def timing_notices(timings, proot_seccomp, trusted_bins):
             # Its own notice: beside the zone server fields it was cut off at the 4 KiB limit.
             lines.append(ci_notice({'session': name, 'single_player': single_player})
                          .replace('interactive result', 'single player ' + name, 1))
+        if power:
+            lines.append(ci_notice({'session': name, 'power': power})
+                         .replace('interactive result', 'power ' + name, 1))
         if loads:
             lines.append(ci_notice({'session': name, 'client_zone_loads': loads})
                          .replace('interactive result', 'client zone loads ' + name, 1))
@@ -2572,6 +2633,10 @@ def main():
             command.insert(command.index('/usr/bin/python3'), 'COH_HERO_SWITCH=1')
             # 14.0.7: the server tries the VIP Vendor's take and give back at a hero's first login.
             command.insert(command.index('/usr/bin/python3'), 'COH_VENDOR_SELFTEST=1')
+            # 14.0.18: as the app by default: the DbServer waits for the network while nothing is
+            # pending (only a DbServer whose layer names the variable is given it; see
+            # require_idle_wait_acknowledged). Every trip of this session runs with it.
+            command.insert(command.index('/usr/bin/python3'), 'COH_SERVER_IDLE_REST=1')
         if early_zone_requested():
             require(stock_travel_requested(), "The early zone start needs the game's own zone travel")
             command.insert(command.index('/usr/bin/python3'), 'COH_EARLY_ZONE=1')
@@ -2627,6 +2692,7 @@ def main():
                     and len(exchanged) <= 8, 'Update probe: the staged folders differ in other files than the content')
         created = run_session(first_command, args.work, args.evidence / 'creation', args.proot,
                               first, first_manifests[0], first_manifests[1], deadline)
+        idle_wait = {'creation': require_idle_wait_acknowledged(created)}       # 14.0.18
         if earlier_assets is not None:
             require(exchange_staged_files(assets, earlier_assets) == exchanged,
                     'Update probe: the staged folders changed during the first session')
@@ -2654,6 +2720,9 @@ def main():
             next_command.insert(next_command.index('/opt/coh/character_reopen_diagnostic.py') + 1, '--zoning')
         reopened = run_session(next_command, args.work, args.evidence / 'reopen', args.proot,
                                second, runtime_manifest, client_manifest, deadline, reopening=True)
+        idle_wait['reopen'] = require_idle_wait_acknowledged(reopened)
+        if any(idle_wait.values()):
+            result['dbserver_idle_wait'] = idle_wait
         after = reopen.persistent_profile_identity(args.work)
         reopen.validate_continuity(created, reopened, before, after)
         if update_identities is not None:

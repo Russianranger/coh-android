@@ -132,7 +132,7 @@ public final class ClientService extends Service {
     @Override public IBinder onBind(Intent intent){return binder;}
     public void addListener(Listener listener){listeners.add(listener);listener.onState(snapshot());deliverFrame(listener);}
     public void removeListener(Listener listener){listeners.remove(listener);}
-    public void setUiVisible(boolean visible){uiVisible=visible;ClientRuntime active=runtime;if(active!=null)active.setUiVisible(visible);if(!visible)discardPendingInputs();lifecycle("activity_visible="+visible);}
+    public void setUiVisible(boolean visible){uiVisible=visible;ClientRuntime active=runtime;if(active!=null){active.setUiVisible(visible);active.noteAppVisibility(visible);}if(!visible)discardPendingInputs();lifecycle("activity_visible="+visible);}
     private void discardPendingInputs(){ClientRuntime active=runtime;if(active!=null)active.discardPendingInputs(session);}
     public boolean sendKey(String selectedSession,int keysym,boolean down){
         ClientRuntime active=runtime;return busy&&uiVisible&&inputReady&&active!=null&&session.equals(selectedSession)
@@ -916,7 +916,7 @@ public final class ClientService extends Service {
         if(setup)instance.attachSetupReservation(setupOwner);
         if(RUN.equals(action)||creating)instance.attachStartupTiming(serviceReceiptElapsedRealtime,
                 intent.getLongExtra(EXTRA_STARTUP_UI_ACTION_ELAPSED_REALTIME,-1),serviceThermal);
-        runtime=instance;instance.setUiVisible(uiVisible);instance.recordLifecycle("operation_requested setup="+setup+" activity_visible="+uiVisible);
+        runtime=instance;instance.setUiVisible(uiVisible);instance.noteAppVisibility(uiVisible);instance.recordLifecycle("operation_requested setup="+setup+" activity_visible="+uiVisible);
         worker.execute(()->{
             ClientRuntime.Result result=null;Exception failure=null;
             try{result=setup?executeSetup(instance):importing?instance.importAssets(importUri):(resuming?instance.runResumeCreation(selectedSession):creating?instance.runFreshCreation(selectedSession):instance.run(selectedSession));}catch(Exception e){failure=e;}

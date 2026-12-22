@@ -265,6 +265,8 @@ public final class ClientRuntime {
     private boolean spareZoneRequested=false;
     private boolean trustedBinsRequested=false;
     private boolean gameplay60Requested=false, gameplay60Queued=false;
+    /** 14.0.18: 40 FPS in the world, the display server's frame comparison (the earlier display path), the remembered GPU check, servers that rest while idle. */
+    private boolean frameCap40Requested=false, displayCompareRequested=false, gpuCheckMemoryRequested=false, serverIdleRestRequested=false;
     private boolean idleResidentMapsRequested=false;
     private boolean sharedServerDataRequested=false;
     private boolean clientSkipServerFoldersRequested=false;
@@ -331,6 +333,8 @@ public final class ClientRuntime {
             {"client-folder-index",clientFolderIndexEnabled(context),true},{"client-audio",clientAudioEnabled(context),true},
             {"stock-zone-travel",stockTravelEnabled(context),true},{"early-saved-zone",earlyZoneEnabled(context),true},
             {"fast-server",trustedBinsEnabled(context),true},{"gameplay-60fps",gameplay60FpsEnabled(context),true},
+            {"gpu-check-memory",gpuCheckMemoryEnabled(context),true},{"server-idle-rest",serverIdleRestEnabled(context),true},
+            {"frame-cap-40",frameCap40Enabled(context),false},{"display-compare",displayCompareEnabled(context),false},
             {"proot-call-filter",prootIoctlFilterEnabled(context),true},{"proot-socket-filter",prootSocketFilterEnabled(context),true},
             {"proot-casefold",prootCasefoldEnabled(context),true},{"server-quick-start",serverQuickStartEnabled(context),true},
             {"wineserver-path-cache",wineserverPathCacheEnabled(context),true},{"physx-cooked-cache",physxCacheEnabled(context),true},
@@ -775,6 +779,56 @@ public final class ClientRuntime {
         if(operationInProgress())return;
         context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
                 .edit().putBoolean("primalist", enabled).apply();
+    }
+    /** 14.0.18: hold the world at 40 frames a second (the guest writes the client's cap file, patch 0121).
+     *  The Thor's upper screen refreshes 120 times a second, so each frame stays for exactly three
+     *  refreshes; the client, the display server and this app then do two thirds of the work of 60.
+     *  Off by default. Only with the 60 FPS option on (without it the cap is 30 already). */
+    public static boolean frameCap40Enabled(Context context) {
+        return context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
+                .getBoolean("frame-cap-40", false);
+    }
+    public static synchronized void setFrameCap40Enabled(Context context, boolean enabled) {
+        if(operationInProgress())return;
+        context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
+                .edit().putBoolean("frame-cap-40", enabled).apply();
+    }
+    /** The frame rate the game is asked to hold in the world with the present options: 60, 40 or 30. */
+    public static int worldFrameRate(Context context) {
+        return gameplay60FpsEnabled(context) ? (frameCap40Enabled(context) ? 40 : 60) : 30;
+    }
+    /** 14.0.18: the display server compares every frame with the one before, as up to 14.0.17
+     *  (1,025 rectangles a frame on the Thor). Off by default: whole frames are sent. */
+    public static boolean displayCompareEnabled(Context context) {
+        return context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
+                .getBoolean("display-compare", false);
+    }
+    public static synchronized void setDisplayCompareEnabled(Context context, boolean enabled) {
+        if(operationInProgress())return;
+        context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
+                .edit().putBoolean("display-compare", enabled).apply();
+    }
+    /** 14.0.18: a GPU check that passed is remembered for the next launch (30 to 36 s of every start
+     *  on the Thor). Used once; kept again only after the game itself drew. On by default. */
+    public static boolean gpuCheckMemoryEnabled(Context context) {
+        return context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
+                .getBoolean("gpu-check-memory", true);
+    }
+    public static synchronized void setGpuCheckMemoryEnabled(Context context, boolean enabled) {
+        if(operationInProgress())return;
+        context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
+                .edit().putBoolean("gpu-check-memory", enabled).apply();
+    }
+    /** 14.0.18: the DbServer waits for the network while nothing is pending (it used 20 % of a
+     *  processor core all session with nothing to do). On by default. */
+    public static boolean serverIdleRestEnabled(Context context) {
+        return context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
+                .getBoolean("server-idle-rest", true);
+    }
+    public static synchronized void setServerIdleRestEnabled(Context context, boolean enabled) {
+        if(operationInProgress())return;
+        context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
+                .edit().putBoolean("server-idle-rest", enabled).apply();
     }
     public static boolean keepPreviousZoneEnabled(Context context) {
         return context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
@@ -1441,6 +1495,7 @@ public final class ClientRuntime {
         spareZoneRequested=spareZoneEnabled(context);
         trustedBinsRequested=trustedBinsEnabled(context);
         gameplay60Requested=gameplay60FpsEnabled(context);gameplay60Queued=false;
+        frameCap40Requested=frameCap40Enabled(context);displayCompareRequested=displayCompareEnabled(context);gpuCheckMemoryRequested=gpuCheckMemoryEnabled(context);serverIdleRestRequested=serverIdleRestEnabled(context);
         idleResidentMapsRequested=idleResidentMapsEnabled(context);
         sharedServerDataRequested=sharedServerDataEnabled(context);
         clientSkipServerFoldersRequested=clientSkipServerFoldersEnabled(context);
@@ -1533,6 +1588,13 @@ public final class ClientRuntime {
                     // 0.13.67: the client starts gameplay at the 60 cap (patch 0128); 0.13.66 typed
                     // /maxfps 60 only 75 s after the world was drawn, when the connection was confirmed.
                     "COH_CLIENT_GAMEPLAY_60="+(gameplay60Requested?"1":"0"),
+                    // 14.0.18: the player's own cap in the world (the guest holds it in the client's cap
+                    // file), whole frames from the display server unless the earlier path is asked for,
+                    // a passed GPU check remembered for one launch, and servers that rest while idle.
+                    "COH_FRAME_CAP="+(frameCap40Requested&&gameplay60Requested?"40":"0"),
+                    "COH_DISPLAY_COMPARE="+(displayCompareRequested?"1":"0"),
+                    "COH_GPU_CHECK_MEMORY="+(gpuCheckMemoryRequested?"1":"0"),
+                    "COH_SERVER_IDLE_REST="+(serverIdleRestRequested?"1":"0"),
                     "COH_CLIENT_GL_DIRECT="+(glDirectRequested?"1":"0"),
                     "COH_IDLE_RESIDENT_MAPS="+(idleResidentMapsRequested?"1":"0"),
                     "COH_SHARED_SERVER_DATA="+(sharedServerDataRequested?"1":"0"),
@@ -1959,6 +2021,30 @@ public final class ClientRuntime {
         return !zoningEnabled() || (zoning.enabled() && zoning.epoch()==0 && zoning.currentMap()==1);
     }
     public int zoningCurrentMap(){return zoning.currentMap();}
+    /** 14.0.18: the guest holds the game at 10 frames a second while the app is not on screen
+     *  (it drew 60 a second in the background). A small file in the session's state folder, as
+     *  the memory warning, written off the calling thread at every change the service passes on
+     *  (beside setUiVisible). Two changes close together each have a writer: only the one that
+     *  carries the newest answer writes, so the file never ends on an older answer than the
+     *  screen. Before the session has a name nothing is written, and the guest reads a missing
+     *  file as "on screen". */
+    private final java.util.concurrent.atomic.AtomicLong visibilityNoted = new java.util.concurrent.atomic.AtomicLong();
+    private final Object visibilityFileLock = new Object();
+    public void noteAppVisibility(final boolean visible) {
+        final String selected = session;
+        if (selected == null) return;
+        final long mine = visibilityNoted.incrementAndGet(), now = System.currentTimeMillis();
+        Thread writer = new Thread(() -> {
+            synchronized (visibilityFileLock) {
+                if (mine != visibilityNoted.get()) return;          // a newer answer has its own writer
+                try {
+                    write(new File(state, "app-visibility.json"), new JSONObject().put("format", 1).put("session_id", selected)
+                            .put("visible", visible).put("utc_ms", now).toString().getBytes(StandardCharsets.UTF_8));
+                } catch (Exception ignored) { /* A hint only: without it the game keeps its frame rate. */ }
+            }
+        }, "app-visibility");
+        writer.setDaemon(true); writer.start();
+    }
     public synchronized void setUiVisible(boolean visible) {
         uiVisible=visible;
         if(!visible && automaticTravel){automaticTravel=false;if(!zoningTimings.isEmpty())zoningTimings.get(zoningTimings.size()-1).put("automatic_travel_cancelled_background",true);recordLifecycle("zoning_automatic_travel_cancelled_background");}
@@ -3327,7 +3413,7 @@ public final class ClientRuntime {
         if (parent == null || parent.kind != StorageAudit.Kind.DIRECTORY)
             throw new IOException("Private guest output directory is unavailable");
         Map<String,StorageAudit.Stat> previous = new LinkedHashMap<>();
-        for (String name : new String[]{"stop-request", "interaction-finish.json", "character-logout.json", "memory-pressure.json", "character-relocation.json", "latest-report.json", "report.zip", ClientReports.SET_ASIDE_RECORD, "character-task-contact.json", "character-task-completion.json", "character-zoning-request.json", "character-zoning-delivery.json"}) {
+        for (String name : new String[]{"stop-request", "interaction-finish.json", "character-logout.json", "memory-pressure.json", "app-visibility.json", "character-relocation.json", "latest-report.json", "report.zip", ClientReports.SET_ASIDE_RECORD, "character-task-contact.json", "character-task-completion.json", "character-zoning-request.json", "character-zoning-delivery.json"}) {
             String path = "client/state/" + name;
             StorageAudit.Stat entry = files.stat(path);
             if (entry == null) continue;
@@ -3363,10 +3449,14 @@ public final class ClientRuntime {
         }
         JSONObject nativeProbe=profile.optJSONObject("vulkan_probe"),wineProbe=profile.optJSONObject("wine_gl_probe");
         JSONObject pin=manifest.getJSONObject("files").getJSONObject("hardware-renderer.zip");
-        return "turnip".equals(selected)&&"selected_after_probes".equals(state)
+        // 14.0.18: "selected_after_remembered_probes" is the same selection with the Wine GL result of the
+        // launch before (its record says remembered; the native Vulkan check ran in this launch).
+        boolean remembered="selected_after_remembered_probes".equals(state);
+        return "turnip".equals(selected)&&("selected_after_probes".equals(state)||remembered)
                 &&profile.isNull("fallback_reason")&&pin.getString("sha256").equals(profile.optString("archive_sha256"))
                 &&nativeProbe!=null&&wineProbe!=null&&"passed".equals(nativeProbe.optString("status"))
-                &&"passed".equals(wineProbe.optString("status"))&&Boolean.TRUE.equals(wineProbe.opt("passed"));
+                &&"passed".equals(wineProbe.optString("status"))&&Boolean.TRUE.equals(wineProbe.opt("passed"))
+                &&remembered==Boolean.TRUE.equals(wineProbe.opt("remembered"))&&(!remembered||gpuCheckMemoryRequested);
     }
 
     private boolean guestAccepted(JSONObject report) throws Exception {
@@ -3639,7 +3729,7 @@ public final class ClientRuntime {
                     .put("character_connected_event", characterConnectedEvent == null ? JSONObject.NULL : characterConnectedEvent)
                     .put("character_relocated_event", characterRelocatedEvent == null ? JSONObject.NULL : characterRelocatedEvent)
                     .put("stuck_requested", stuckRequested)
-                    .put("gameplay_60fps_requested", gameplay60Requested).put("shared_server_data_requested", sharedServerDataRequested).put("client_skip_server_folders_requested", clientSkipServerFoldersRequested).put("client_folder_index_requested", clientFolderIndexRequested)
+                    .put("gameplay_60fps_requested", gameplay60Requested).put("frame_cap_40_requested", frameCap40Requested).put("display_compare_requested", displayCompareRequested).put("gpu_check_memory_requested", gpuCheckMemoryRequested).put("server_idle_rest_requested", serverIdleRestRequested).put("shared_server_data_requested", sharedServerDataRequested).put("client_skip_server_folders_requested", clientSkipServerFoldersRequested).put("client_folder_index_requested", clientFolderIndexRequested)
                     .put("client_audio_requested", clientAudioRequested).put("client_audio_bridge", clientAudioReport == null ? JSONObject.NULL : clientAudioReport)
                     .put("navigation_map_pack", navigationMapReport == null ? JSONObject.NULL : navigationMapReport)
                     .put("shared_heap_requested", sharedHeapRequested).put("stock_travel_requested", stockTravelRequested).put("early_zone_requested", earlyZoneRequested).put("client_gl_direct_requested", glDirectRequested).put("proot_ioctl_filter_requested", prootIoctlFilterRequested).put("proot_ioctl_filter_used", prootIoctlFilterUsed).put("proot_socket_filter_requested", prootSocketFilterRequested).put("proot_socket_filter_used", prootSocketFilterUsed).put("proot_casefold_requested", prootCasefoldRequested).put("proot_casefold_used", prootCasefoldUsed).put("server_quick_start_requested", serverQuickStartRequested).put("wineserver_path_cache_requested", wineserverPathCacheRequested).put("physx_cache_requested", physxCacheRequested).put("server_x87_requested", serverX87Requested).put("defer_zone_loads_requested", deferZoneLoadsRequested).put("keep_previous_zone_requested", keepPreviousZoneRequested).put("mission_maps_requested", missionMapsRequested).put("unlock_all_requested", unlockAllRequested).put("primalist_requested", primalistRequested).put("supergroup_bases_requested", supergroupBasesRequested).put("quick_login_requested", quickLoginRequested).put("launcher_login_set", !loginNameRequested.isEmpty()).put("client_group_bins_requested", clientGroupBinsRequested).put("options_off_recommended", optionsOffRecommended).put("proot_stop_counts", prootStopCountsText()).put("spare_zone_requested", spareZoneRequested)

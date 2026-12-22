@@ -28,7 +28,10 @@ GETTERS = {
     'deferZoneLoads': 'deferZoneLoadsEnabled', 'clientGroupBins': 'clientGroupBinsEnabled',
     'keepPreviousZone': 'keepPreviousZoneEnabled', 'missionMaps': 'missionMapsEnabled',
     'unlockAll': 'unlockAllEnabled', 'primalist': 'primalistEnabled',
-    'supergroupBases': 'supergroupBasesEnabled'}
+    'supergroupBases': 'supergroupBasesEnabled',
+    # 14.0.18: power and start-up.
+    'frameCap40': 'frameCap40Enabled', 'displayCompare': 'displayCompareEnabled',
+    'gpuCheckMemory': 'gpuCheckMemoryEnabled', 'serverIdleRest': 'serverIdleRestEnabled'}
 
 
 class RecommendedOptions(unittest.TestCase):
@@ -61,24 +64,35 @@ class RecommendedOptions(unittest.TestCase):
         boxes = re.findall(r'(\w+)\.setOnCheckedChangeListener\(\(button,checked\)->\{ClientRuntime\.set\w+Enabled\(this,checked\);'
                            r'recommendedChanged\(\);\}\);', self.activity)
         ticked, unticked = self.screen_lists()
-        self.assertEqual(len(boxes), 29)
+        self.assertEqual(len(boxes), 33)
         self.assertEqual(sorted(boxes), sorted(ticked + unticked))
         self.assertEqual(sorted(boxes), sorted(GETTERS))
-        self.assertEqual(len(set(ticked + unticked)), 29)
+        self.assertEqual(len(set(ticked + unticked)), 33)
         # No option box changes without the line being read again.
         self.assertNotRegex(self.activity, r'->ClientRuntime\.set\w+Enabled\(this,checked\)\);')
 
     def test_the_lists_are_the_stored_defaults(self):
         stored, table = self.stored_defaults(), self.report_table()
         ticked, unticked = self.screen_lists()
-        self.assertEqual(len(table), 29)
+        self.assertEqual(len(table), 33)
         for box, getter in GETTERS.items():
             with self.subTest(box):
                 self.assertIn(getter, stored)
                 self.assertEqual(table[getter], stored[getter])
                 self.assertEqual(box in ticked, stored[getter][1])
                 self.assertEqual(box in unticked, not stored[getter][1])
-        self.assertEqual((len(ticked), len(unticked)), (19, 10))
+        self.assertEqual((len(ticked), len(unticked)), (21, 12))
+        # 14.0.18: two recommended (a remembered GPU check, a DbServer that waits for work) and two
+        # that are off in a new install (40 FPS is the owner's choice; the comparing display path is
+        # the way back from the new one).
+        self.assertEqual(stored['gpuCheckMemoryEnabled'], ('gpu-check-memory', True))
+        self.assertEqual(stored['serverIdleRestEnabled'], ('server-idle-rest', True))
+        self.assertEqual(stored['frameCap40Enabled'], ('frame-cap-40', False))
+        self.assertEqual(stored['displayCompareEnabled'], ('display-compare', False))
+        self.assertIn('"COH_FRAME_CAP="+(frameCap40Requested&&gameplay60Requested?"40":"0")', self.runtime)
+        self.assertIn('"COH_DISPLAY_COMPARE="+(displayCompareRequested?"1":"0")', self.runtime)
+        self.assertIn('"COH_GPU_CHECK_MEMORY="+(gpuCheckMemoryRequested?"1":"0")', self.runtime)
+        self.assertIn('"COH_SERVER_IDLE_REST="+(serverIdleRestRequested?"1":"0")', self.runtime)
         # 0.13.79: the spare zone server is recommended (owner's policy, the current zone and one
         # spare; Thor 0.13.78 launch B: trips 33.9 s and 27.7 s against 65.8 s, 60 FPS).
         self.assertIn('spareZone', ticked)
@@ -143,10 +157,11 @@ class OptionCategories(unittest.TestCase):
     CATEGORIES = (
         ('Recommended', ['performanceGraphics', 'prootFastMode', 'sharedServerData', 'clientSkipServerFolders',
                          'clientFolderIndex', 'clientAudio', 'stockTravel', 'earlyZone', 'spareZone', 'trustedBins',
-                         'gameplay60', 'prootIoctlFilter', 'prootSocketFilter', 'prootCasefold', 'serverQuickStart',
-                         'wineserverPathCache', 'physxCache', 'serverX87', 'deferZoneLoads']),
-        ('Optional', ['keepPreviousZone']),
-        ('Test', ['missionMaps', 'unlockAll', 'primalist', 'supergroupBases']),
+                         'gameplay60', 'gpuCheckMemory', 'serverIdleRest', 'prootIoctlFilter', 'prootSocketFilter',
+                         'prootCasefold', 'serverQuickStart', 'wineserverPathCache', 'physxCache', 'serverX87',
+                         'deferZoneLoads']),
+        ('Optional', ['keepPreviousZone', 'frameCap40']),
+        ('Test', ['missionMaps', 'unlockAll', 'primalist', 'supergroupBases', 'displayCompare']),
         ('Experimental', ['prestartNextZone', 'idleResidentMaps', 'sharedHeap', 'glDirect', 'clientGroupBins']))
 
     @classmethod
@@ -178,11 +193,14 @@ class OptionCategories(unittest.TestCase):
         self.assertEqual(sorted(groups['Optional'] + groups['Test'] + groups['Experimental']), sorted(unticked))
         # 0.13.84: mission maps are under test (off by default, restored to off like the experiments).
         # 0.13.95: supergroup bases join them.
-        self.assertEqual(groups['Test'], ['missionMaps', 'unlockAll', 'primalist', 'supergroupBases'])
+        # 14.0.18: the display server's comparing path (the way back from whole frames) is here too:
+        # "Restore recommended options" unticks it, and a test sheet says when to tick it.
+        self.assertEqual(groups['Test'], ['missionMaps', 'unlockAll', 'primalist', 'supergroupBases', 'displayCompare'])
         self.assertNotIn('Nothing is under test in this version.', self.page)
         # The third zone server (Thor 0.13.82 launch B: lowest free memory 3.5 GB for 4.9 GB) is the owner's choice.
-        self.assertEqual(groups['Optional'], ['keepPreviousZone'])
-        self.assertIn('private CheckBox[] optionalOptions(){return new CheckBox[]{keepPreviousZone};}', self.activity)
+        # 14.0.18: 40 FPS in the world is the owner's choice as well ("Works, at a cost").
+        self.assertEqual(groups['Optional'], ['keepPreviousZone', 'frameCap40'])
+        self.assertIn('private CheckBox[] optionalOptions(){return new CheckBox[]{keepPreviousZone,frameCap40};}', self.activity)
         # Optional is the owner's choice either way: named on the line, never counted as a difference, and
         # left alone by "Restore recommended options".
         self.assertIn('if(optionalOption(box)){chosen.append(chosen.length()==0?" Optional, on: ":"; ").append(optionName(box));continue;}',

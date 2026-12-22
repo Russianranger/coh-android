@@ -1246,6 +1246,7 @@ public final class GPUProfileHost {
  }
  static boolean active; static boolean operationInProgress(){return active;}
  String session="owned",gpuProfileRequested="software"; JSONObject manifest=new JSONObject();
+ boolean gpuCheckMemoryRequested=true;
  ACTUAL_METHODS
  static void require(boolean ok){if(!ok)throw new AssertionError();}
  static JSONObject receipt(String requested,String selected,String state){
@@ -1274,6 +1275,14 @@ public final class GPUProfileHost {
   report.putValue("client_gpu_profile",r);require(owner.gpuProfileReportMatches(report));
   r.putValue("archive_sha256","other");require(!owner.gpuProfileReportMatches(report));r.putValue("archive_sha256","pin");
   r.putValue("session_id","foreign");require(!owner.gpuProfileReportMatches(report));
+  // 14.0.18: the Wine GL result of the launch before counts only under its own state, marked as
+  // remembered, and with the option on; a fresh result may not be marked.
+  r.putValue("session_id","owned");require(owner.gpuProfileReportMatches(report));
+  r.putValue("state","selected_after_remembered_probes");require(!owner.gpuProfileReportMatches(report));
+  r.getJSONObject("wine_gl_probe").putValue("remembered",true);require(owner.gpuProfileReportMatches(report));
+  owner.gpuCheckMemoryRequested=false;require(!owner.gpuProfileReportMatches(report));owner.gpuCheckMemoryRequested=true;
+  r.putValue("state","selected_after_probes");require(!owner.gpuProfileReportMatches(report));
+  r.getJSONObject("wine_gl_probe").putValue("remembered",false);require(owner.gpuProfileReportMatches(report));
   System.out.println("GPU actual Android selection and receipt gates passed");
  }
 }'''.replace('ACTUAL_METHODS', methods)

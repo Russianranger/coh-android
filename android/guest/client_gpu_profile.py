@@ -1038,6 +1038,119 @@ def current_game_producer(owner):
             'client_executable_sha256': GAME_SHA256}
 
 
+# 14.0.18: a passed Wine GL check is remembered ----------------------------------------------------
+# Thor 14.0.13 to 14.0.16: the check started a second Wine environment to draw a test pattern,
+# 30 to 36 s of every launch (18 s before the saved zone began loading beside it), and it has
+# passed at every launch. The pass is now kept, with everything it depends on, and used once:
+# reading it removes it, and it is written again only after the game itself has drawn through
+# the same driver in that launch (its own "OpenGL Renderer" line). So a launch that does not get
+# that far runs the whole check next time. The half-second native Vulkan check runs every time.
+PASS_MEMORY_ENV = 'COH_GPU_CHECK_MEMORY'
+PASS_MEMORY_FILE = 'gpu-check-pass.json'
+PASS_MEMORY_POLICY = 'wine_gl_pass_remembered_until_used_rewritten_after_the_game_drew_v1'
+PASS_MEMORY_SECONDS = 30 * 24 * 3600
+PASS_MEMORY_LIMIT = 64 * 1024
+REMEMBERED_STATE = 'selected_after_remembered_probes'
+
+
+def pass_memory_identity(owner, receipt, environment, vulkan):
+    """Everything a remembered pass depends on; any difference means the whole check runs."""
+    import diagnostic as base
+    report = owner.ctx.report
+    runtime = report.get('asset_sha256', {}).get('runtime-lock.json')
+    require(re.fullmatch('[0-9a-f]{64}', str(runtime)) is not None
+            and report.get('wine_initialization', {}).get('runtime_lock_sha256') == runtime,
+            'No authenticated Wine runtime to remember a GPU check for')
+    require(all(re.fullmatch('[0-9a-f]{64}', str(receipt.get(key))) for key in ('archive_sha256', 'manifest_sha256')),
+            'No exact GPU driver archive to remember a GPU check for')
+    return {'runtime_lock_sha256': runtime, 'gpu_archive_sha256': receipt['archive_sha256'],
+            'gpu_manifest_sha256': receipt['manifest_sha256'], 'kernel': list(os.uname()),
+            'fex_rootfs': environment.get('FEX_ROOTFS'), 'game_producer': receipt.get('game_producer'),
+            'wine_commands': {str(path): base.file_hash(path) for path in (owner.args.wine, owner.args.wineserver)},
+            'driver_environment': {key: environment.get(key) for key in ('MESA_LOADER_DRIVER_OVERRIDE', 'MESA_VK_WSI_DEBUG')},
+            'vulkan': {key: vulkan[key] for key in ('vendor_id', 'device_id', 'device_type', 'api_version',
+                                                   'driver_version', 'driver_id', 'kgsl_chip_id')}}
+
+
+def take_remembered_pass(owner, identity, now=None):
+    """The remembered Wine GL result for exactly this identity, removed from disk; None otherwise."""
+    path = owner.root / PASS_MEMORY_FILE
+    try:
+        if not os.path.lexists(path):
+            return None, 'none_remembered'
+        info = checked_regular(path, PASS_MEMORY_LIMIT)
+        require(info.st_uid == os.geteuid() and info.st_nlink == 1 and stat.S_IMODE(info.st_mode) == 0o600,
+                'Unowned remembered GPU check')
+        saved = unique_json(path.read_bytes())
+    except (GPUProfileError, OSError, ValueError) as failure:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        return None, 'unreadable_' + type(failure).__name__
+    # Used once: whatever follows, the next launch finds none unless this one writes it again.
+    os.unlink(path)
+    now = time.time() if now is None else now
+    if not (isinstance(saved, dict) and saved.get('format') == 1 and saved.get('policy') == PASS_MEMORY_POLICY
+            and isinstance(saved.get('wine_gl_probe'), dict) and type(saved.get('checked_utc')) in (int, float)
+            and type(saved.get('proved_utc')) in (int, float)):
+        return None, 'unrecognized'
+    if saved.get('identity') != identity:
+        return None, 'something_it_depends_on_changed'
+    if not 0 <= now - saved['checked_utc'] <= PASS_MEMORY_SECONDS:
+        return None, 'older_than_30_days'
+    probe = saved['wine_gl_probe']
+    if not (probe.get('status') == 'passed' and probe.get('passed') is True):
+        return None, 'not_a_pass'
+    return saved, 'used'
+
+
+def remember_pass(owner, now=None):
+    """Called when the game's own window is drawn: keep this launch's GPU check for the next launch.
+
+    Only when the GPU was selected in this launch (after the whole check, or after a remembered
+    one) and the game's own renderer line names the same driver the check saw. Never fatal.
+    """
+    try:
+        receipt = owner.ctx.report.get('client_gpu_profile') or {}
+        memory = receipt.get('pass_memory')
+        pending = getattr(owner, 'gpu_pass_pending', None)
+        if (not isinstance(memory, dict) or memory.get('enabled') is not True or pending is None
+                or receipt.get('selected') != 'turnip' or memory.get('recorded') is True):
+            return False
+        seen = owner.ctx.report.get('graphics_observation') or {}
+        renderer, expected = str(seen.get('renderer', '')), str(pending['wine_gl_probe'].get('gl_renderer', ''))
+        if (seen.get('renderer_classification') == 'software' or not renderer or renderer != expected
+                or owner.ctx.report.get('renderer_initialized') is not True):
+            memory['not_recorded'] = 'the_game_did_not_report_the_checked_renderer'
+            return False
+        now = time.time() if now is None else now
+        record = {'format': 1, 'policy': PASS_MEMORY_POLICY, 'identity': pending['identity'],
+                  'wine_gl_probe': pending['wine_gl_probe'], 'checked_utc': pending['checked_utc'],
+                  'proved_utc': now, 'proved_by_session': owner.args.session_id, 'game_renderer': renderer,
+                  'launches_since_check': pending['launches_since_check']}
+        data = json.dumps(record, sort_keys=True).encode()
+        require(len(data) <= PASS_MEMORY_LIMIT, 'Remembered GPU check is too large')
+        path = owner.root / PASS_MEMORY_FILE
+        staged = path.with_name(path.name + '.' + owner.args.session_id + '.tmp')
+        fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            os.write(fd, data)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(staged, path)
+        memory.update(recorded=True, launches_since_check=pending['launches_since_check'])
+        return True
+    except (GPUProfileError, OSError, ValueError, KeyError, TypeError, AttributeError) as failure:
+        try:
+            owner.ctx.report.get('client_gpu_profile', {}).setdefault('pass_memory', {})['record_error'] = (
+                type(failure).__name__ + ': ' + str(failure))[:200]
+        except (AttributeError, TypeError):
+            pass
+        return False
+
+
 def apply_profile(owner, baseline, label):
     """Called immediately before each owned initial/retry Game launch."""
     requested = baseline.get('COH_CLIENT_GPU_PROFILE', 'software')
@@ -1094,7 +1207,33 @@ def apply_profile(owner, baseline, label):
         receipt['vulkan_probe'] = validate_vulkan_probe(run_probe(owner, 'gpu-native-vulkan-prerequisites',
             [directory / 'coh-vulkan-gpu-probe'], environment, 30))
         receipt['vulkan_process_and_verification_seconds'] = round(time.monotonic() - vulkan_started, 3)
+        # 14.0.18: a Wine GL pass remembered from the launch before (see PASS_MEMORY_POLICY).
+        memory = receipt['pass_memory'] = {'format': 1, 'policy': PASS_MEMORY_POLICY,
+            'environment_variable': PASS_MEMORY_ENV, 'enabled': os.environ.get(PASS_MEMORY_ENV) == '1',
+            'used': False, 'reason': 'not_enabled', 'recorded': False}
+        owner.gpu_pass_pending = None
+        remembered = identity = None
+        if memory['enabled']:
+            try:
+                identity = pass_memory_identity(owner, receipt, environment, receipt['vulkan_probe'])
+                remembered, memory['reason'] = take_remembered_pass(owner, identity)
+            except (GPUProfileError, OSError, ValueError, KeyError, TypeError) as failure:
+                identity, memory['reason'] = None, ('no_identity_' + type(failure).__name__)[:80]
+        if remembered is not None:
+            receipt['wine_gl_probe'] = dict(remembered['wine_gl_probe'], remembered=True)
+            memory.update(used=True, checked_utc=remembered['checked_utc'], proved_utc=remembered['proved_utc'],
+                          launches_since_check=remembered.get('launches_since_check', 0) + 1,
+                          age_seconds=round(time.time() - remembered['checked_utc'], 1))
+            owner.gpu_pass_pending = {'identity': identity, 'wine_gl_probe': remembered['wine_gl_probe'],
+                'checked_utc': remembered['checked_utc'], 'launches_since_check': memory['launches_since_check']}
+            receipt.update(selected='turnip', state=REMEMBERED_STATE)
+            owner.ctx.event('stage', status='running',
+                            message='GPU check passed at the last launch and nothing it depends on changed; starting Game with the GPU candidate')
+            return environment
         receipt['wine_gl_probe'] = private_wgl_probe(owner, environment, directory / 'coh-gpu-probe.exe', directory, receipt)
+        if identity is not None:
+            owner.gpu_pass_pending = {'identity': identity, 'wine_gl_probe': dict(receipt['wine_gl_probe']),
+                                      'checked_utc': time.time(), 'launches_since_check': 0}
         receipt.update(selected='turnip', state='selected_after_probes')
         owner.ctx.event('stage', status='running', message='GPU test prerequisites passed; starting Game with the GPU candidate')
         return environment
