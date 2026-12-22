@@ -241,6 +241,26 @@ def relog_probe_actions(switch=False):
                       ('optional_ocr_click', None, 'dismiss_reentry_help')]
 
 
+def market_probe_requested():
+    """14.0.19: CI's single-player probe runs with "Unlock all content" (unless it is narrowed to the
+    Primalist) and, with it, the app's "Auction house" option: the hero may then use /ah anywhere."""
+    return (os.environ.get('COH_SINGLE_PLAYER_PROBE') == '1'
+            and (os.environ.get('COH_SINGLE_PLAYER_PROBE_PART') or 'both') in ('both', 'unlock'))
+
+
+def market_probe_actions():
+    """The auction house as far as typed commands reach it: the hero's slots asked for by command,
+    then the window opened (the client asks the DbServer for the slots and the item counts) and
+    closed again. A bid or a listing needs the window's own buttons; CI places none."""
+    return [('key', 0xff0d, 'open_market_slots_chat'), ('command', '/auc_getinv', 'type_market_slots'),
+            ('key', 0xff0d, 'submit_market_slots'), ('pause', 3, 'settle_market_slots'),
+            ('key', 0xff0d, 'open_auction_house_chat'), ('command', '/ah', 'type_open_auction_house'),
+            ('key', 0xff0d, 'submit_open_auction_house'), ('pause', 8, 'settle_auction_house_open'),
+            ('key', 0xff0d, 'open_close_auction_house_chat'), ('command', '/ah', 'type_close_auction_house'),
+            ('key', 0xff0d, 'submit_close_auction_house'), ('pause', 3, 'settle_auction_house_closed'),
+            ('move', (600, 100), 'pointer_back_after_auction_house')]
+
+
 def travel_trips():
     """(expected map id or MISSION, label, typed command) for each CI trip."""
     if os.environ.get(MISSION_PROBE_ENV) == '1':
@@ -260,6 +280,9 @@ def trip_arrived(trip, event):
 
 def stock_travel_actions():
     actions = []
+    if market_probe_requested():
+        # In Atlas Park, before the first trip (the window does not open on a mission map).
+        actions += market_probe_actions()
     if os.environ.get(BASE_PROBE_ENV) == '1' and os.environ.get(MISSION_PROBE_ENV) != '1':
         # The hero's own supergroup first; the game answers in the chat window only.
         actions += [('key', 0xff0d, 'open_supergroup_chat'),

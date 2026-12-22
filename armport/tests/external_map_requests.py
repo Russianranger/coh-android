@@ -200,7 +200,8 @@ def main():
         # The patch applies to the staged DbServer sources it was written against.
         staged = work / 'staged'
         upstream = ROOT / 'upstream/ouroboros'
-        files = ('DBServer/CMakeLists.txt', 'DBServer/src/dbinit.c', 'DBServer/src/launchercomm.c', 'DBServer/src/mapxfer.c')
+        files = ('DBServer/CMakeLists.txt', 'DBServer/src/clientcomm.c', 'DBServer/src/dbdispatch.c', 'DBServer/src/dbinit.c',
+                 'DBServer/src/launchercomm.c', 'DBServer/src/mapxfer.c')
         for name in files:
             (staged / name).parent.mkdir(parents=True, exist_ok=True)
             (staged / name).write_bytes((upstream / name).read_bytes())
@@ -213,9 +214,25 @@ def main():
         subprocess.run(git + ['-'], input=lf(PATCH), cwd=staged, check=True)
         loop = (staged / 'DBServer/src/dbinit.c').read_text()
         assert loop.count('NMMonitor(idle_wait);') == 1 and 'cohDbIdleWaitConfigured() ?' in loop, 'idle wait is not in the main loop'
+        # 14.0.19: the local market is offered every auction packet first, ticks with the auction monitor,
+        # hears of a hero's record before it is queued and of a deleted character.
+        dispatch = (staged / 'DBServer/src/dbdispatch.c').read_text()
+        for ours, stock in (('cohDbLocalMarketReqInv', 'handleAuctionClientReqInv(pak,link)'),
+                            ('cohDbLocalMarketReqHistInfo', 'handleAuctionClientReqHistInfo(pak, link)'),
+                            ('cohDbLocalMarketXactReq', 'handleAuctionXactReq(pak,link)'),
+                            ('cohDbLocalMarketXactUpdate', 'handleAuctionXactUpdate(pak,link)'),
+                            ('cohDbLocalMarketPurgeFake', 'handleAuctionPurgeFake(pak,link)'),
+                            ('cohDbLocalMarketXactMultiReq', 'handleAuctionXactMultiReq(pak,link)'),
+                            ('cohDbLocalMarketSlashCmd', 'handleSendAuctionCmd(pak,link)')):
+            assert dispatch.count('            if (!%s(pak,link))\n                %s;\n' % (ours, stock)) == 1, ours
+        assert dispatch.count('            cohDbLocalMarketHeroSaving(list_id, id);\n            container = handleContainerUpdate(list_id,id,notdiff,str);\n') == 1
+        assert loop.count('    auctionMonitorTick();\n    cohDbLocalMarketTick();\n') == 1
+        assert (staged / 'DBServer/src/clientcomm.c').read_text().count(
+            '    cohDbLocalMarketHeroDeleted(db_id);\n    playerNameDelete(container->ent_name, db_id);\n    containerDelete(container);\n') == 1
+        assert 'src/wine_external_maps.c src/wine_local_market.c src/wine_local_market_db.c)' in (staged / 'DBServer/CMakeLists.txt').read_text()
         print('PASS: external map requests (' + ('MSVC, Win32' if os.name == 'nt' else 'POSIX stand-in')
               + '): 5 modes, escaped JSON records, overflow refused, idle wait (off, 2..50, held while busy), '
-              + 'patch applies to the staged sources')
+              + 'patch applies to the staged sources with the local market\'s 11 hooks')
 
 
 if __name__ == '__main__':

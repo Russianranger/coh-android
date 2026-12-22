@@ -267,6 +267,7 @@ public final class ClientRuntime {
     private boolean gameplay60Requested=false, gameplay60Queued=false;
     /** 14.0.18: 40 FPS in the world, the display server's frame comparison (the earlier display path), the remembered GPU check, servers that rest while idle. */
     private boolean frameCap40Requested=false, displayCompareRequested=false, gpuCheckMemoryRequested=false, serverIdleRestRequested=false;
+    private boolean localMarketRequested=false;
     private boolean idleResidentMapsRequested=false;
     private boolean sharedServerDataRequested=false;
     private boolean clientSkipServerFoldersRequested=false;
@@ -339,7 +340,7 @@ public final class ClientRuntime {
             {"proot-casefold",prootCasefoldEnabled(context),true},{"server-quick-start",serverQuickStartEnabled(context),true},
             {"wineserver-path-cache",wineserverPathCacheEnabled(context),true},{"physx-cooked-cache",physxCacheEnabled(context),true},
             {"spare-zone-server",spareZoneEnabled(context),true},{"server-x87-64bit",serverX87Enabled(context),true},
-            {"zone-load-after-ready",deferZoneLoadsEnabled(context),true},{"keep-previous-zone",keepPreviousZoneEnabled(context),false},{"mission-maps",missionMapsEnabled(context),false},{"unlock-all",unlockAllEnabled(context),false},{"primalist",primalistEnabled(context),false},{"supergroup-bases",supergroupBasesEnabled(context),false},
+            {"zone-load-after-ready",deferZoneLoadsEnabled(context),true},{"keep-previous-zone",keepPreviousZoneEnabled(context),false},{"mission-maps",missionMapsEnabled(context),false},{"unlock-all",unlockAllEnabled(context),false},{"primalist",primalistEnabled(context),false},{"supergroup-bases",supergroupBasesEnabled(context),false},{"local-market",localMarketEnabled(context),false},
             {"prestart-next-zone",prestartNextZoneEnabled(context),false},{"idle-resident-maps",idleResidentMapsEnabled(context),false},
             {"shared-server-memory",sharedHeapEnabled(context),false},
             {"client-group-bins",clientGroupBinsEnabled(context),false},
@@ -696,6 +697,21 @@ public final class ClientRuntime {
         if(operationInProgress())return;
         context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
                 .edit().putBoolean("supergroup-bases", enabled).apply();
+    }
+    /**
+     * 14.0.19, test option (off by default): the auction house. The device runs no auction server,
+     * so the database server answers the game's auction requests itself and two NPC traders stand
+     * in for other players (COH_LOCAL_MARKET; prices from the app's table, slots kept beside the
+     * saved game). The game lets an account trade only with "Unlock all content".
+     */
+    public static boolean localMarketEnabled(Context context) {
+        return context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
+                .getBoolean("local-market", false);
+    }
+    public static synchronized void setLocalMarketEnabled(Context context, boolean enabled) {
+        if(operationInProgress())return;
+        context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
+                .edit().putBoolean("local-market", enabled).apply();
     }
     /**
      * 0.13.94, the owner's choice (off by default): the game's login screen submits by itself and the
@@ -1489,6 +1505,7 @@ public final class ClientRuntime {
         prootIoctlFilterRequested=prootIoctlFilterEnabled(context);prootIoctlFilterUsed=false;
         prootSocketFilterRequested=prootSocketFilterEnabled(context);prootSocketFilterUsed=false;
         serverQuickStartRequested=serverQuickStartEnabled(context);wineserverPathCacheRequested=wineserverPathCacheEnabled(context);physxCacheRequested=physxCacheEnabled(context);serverX87Requested=serverX87Enabled(context);deferZoneLoadsRequested=deferZoneLoadsEnabled(context);clientGroupBinsRequested=clientGroupBinsEnabled(context);keepPreviousZoneRequested=keepPreviousZoneEnabled(context);missionMapsRequested=missionMapsEnabled(context);unlockAllRequested=unlockAllEnabled(context);primalistRequested=primalistEnabled(context);
+        localMarketRequested=localMarketEnabled(context);
         supergroupBasesRequested=supergroupBasesEnabled(context);quickLoginRequested=quickLoginEnabled(context);loginNameRequested=loginName(context);loginEnvironmentRequested=loginEnvironment(context);
         prootCasefoldRequested=prootCasefoldEnabled(context);prootCasefoldUsed=false;
         optionsOffRecommended=optionsOffRecommended(context);
@@ -1595,6 +1612,8 @@ public final class ClientRuntime {
                     "COH_DISPLAY_COMPARE="+(displayCompareRequested?"1":"0"),
                     "COH_GPU_CHECK_MEMORY="+(gpuCheckMemoryRequested?"1":"0"),
                     "COH_SERVER_IDLE_REST="+(serverIdleRestRequested?"1":"0"),
+                    // 14.0.19: the database server answers the auction house itself.
+                    "COH_LOCAL_MARKET="+(localMarketRequested?"1":"0"),
                     "COH_CLIENT_GL_DIRECT="+(glDirectRequested?"1":"0"),
                     "COH_IDLE_RESIDENT_MAPS="+(idleResidentMapsRequested?"1":"0"),
                     "COH_SHARED_SERVER_DATA="+(sharedServerDataRequested?"1":"0"),
@@ -3733,7 +3752,7 @@ public final class ClientRuntime {
                     .put("gameplay_60fps_requested", gameplay60Requested).put("frame_cap_40_requested", frameCap40Requested).put("display_compare_requested", displayCompareRequested).put("gpu_check_memory_requested", gpuCheckMemoryRequested).put("server_idle_rest_requested", serverIdleRestRequested).put("shared_server_data_requested", sharedServerDataRequested).put("client_skip_server_folders_requested", clientSkipServerFoldersRequested).put("client_folder_index_requested", clientFolderIndexRequested)
                     .put("client_audio_requested", clientAudioRequested).put("client_audio_bridge", clientAudioReport == null ? JSONObject.NULL : clientAudioReport)
                     .put("navigation_map_pack", navigationMapReport == null ? JSONObject.NULL : navigationMapReport)
-                    .put("shared_heap_requested", sharedHeapRequested).put("stock_travel_requested", stockTravelRequested).put("early_zone_requested", earlyZoneRequested).put("client_gl_direct_requested", glDirectRequested).put("proot_ioctl_filter_requested", prootIoctlFilterRequested).put("proot_ioctl_filter_used", prootIoctlFilterUsed).put("proot_socket_filter_requested", prootSocketFilterRequested).put("proot_socket_filter_used", prootSocketFilterUsed).put("proot_casefold_requested", prootCasefoldRequested).put("proot_casefold_used", prootCasefoldUsed).put("server_quick_start_requested", serverQuickStartRequested).put("wineserver_path_cache_requested", wineserverPathCacheRequested).put("physx_cache_requested", physxCacheRequested).put("server_x87_requested", serverX87Requested).put("defer_zone_loads_requested", deferZoneLoadsRequested).put("keep_previous_zone_requested", keepPreviousZoneRequested).put("mission_maps_requested", missionMapsRequested).put("unlock_all_requested", unlockAllRequested).put("primalist_requested", primalistRequested).put("supergroup_bases_requested", supergroupBasesRequested).put("quick_login_requested", quickLoginRequested).put("launcher_login_set", !loginNameRequested.isEmpty()).put("client_group_bins_requested", clientGroupBinsRequested).put("options_off_recommended", optionsOffRecommended).put("proot_stop_counts", prootStopCountsText()).put("spare_zone_requested", spareZoneRequested)
+                    .put("shared_heap_requested", sharedHeapRequested).put("stock_travel_requested", stockTravelRequested).put("early_zone_requested", earlyZoneRequested).put("client_gl_direct_requested", glDirectRequested).put("proot_ioctl_filter_requested", prootIoctlFilterRequested).put("proot_ioctl_filter_used", prootIoctlFilterUsed).put("proot_socket_filter_requested", prootSocketFilterRequested).put("proot_socket_filter_used", prootSocketFilterUsed).put("proot_casefold_requested", prootCasefoldRequested).put("proot_casefold_used", prootCasefoldUsed).put("server_quick_start_requested", serverQuickStartRequested).put("wineserver_path_cache_requested", wineserverPathCacheRequested).put("physx_cache_requested", physxCacheRequested).put("server_x87_requested", serverX87Requested).put("defer_zone_loads_requested", deferZoneLoadsRequested).put("keep_previous_zone_requested", keepPreviousZoneRequested).put("mission_maps_requested", missionMapsRequested).put("unlock_all_requested", unlockAllRequested).put("primalist_requested", primalistRequested).put("supergroup_bases_requested", supergroupBasesRequested).put("local_market_requested", localMarketRequested).put("quick_login_requested", quickLoginRequested).put("launcher_login_set", !loginNameRequested.isEmpty()).put("client_group_bins_requested", clientGroupBinsRequested).put("options_off_recommended", optionsOffRecommended).put("proot_stop_counts", prootStopCountsText()).put("spare_zone_requested", spareZoneRequested)
                     .put("character_relocated_observed_uptime_ms", relocatedObservedUptime)
                     .put("character_relocated_frame_watermark", relocatedFrameWatermark)
                     .put("save_logout_requested", saveLogoutRequested)

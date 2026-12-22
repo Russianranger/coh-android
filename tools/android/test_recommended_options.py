@@ -31,7 +31,9 @@ GETTERS = {
     'supergroupBases': 'supergroupBasesEnabled',
     # 14.0.18: power and start-up.
     'frameCap40': 'frameCap40Enabled', 'displayCompare': 'displayCompareEnabled',
-    'gpuCheckMemory': 'gpuCheckMemoryEnabled', 'serverIdleRest': 'serverIdleRestEnabled'}
+    'gpuCheckMemory': 'gpuCheckMemoryEnabled', 'serverIdleRest': 'serverIdleRestEnabled',
+    # 14.0.19: the auction house, answered by the database server.
+    'localMarket': 'localMarketEnabled'}
 
 
 class RecommendedOptions(unittest.TestCase):
@@ -64,24 +66,29 @@ class RecommendedOptions(unittest.TestCase):
         boxes = re.findall(r'(\w+)\.setOnCheckedChangeListener\(\(button,checked\)->\{ClientRuntime\.set\w+Enabled\(this,checked\);'
                            r'recommendedChanged\(\);\}\);', self.activity)
         ticked, unticked = self.screen_lists()
-        self.assertEqual(len(boxes), 33)
+        self.assertEqual(len(boxes), 34)
         self.assertEqual(sorted(boxes), sorted(ticked + unticked))
         self.assertEqual(sorted(boxes), sorted(GETTERS))
-        self.assertEqual(len(set(ticked + unticked)), 33)
+        self.assertEqual(len(set(ticked + unticked)), 34)
         # No option box changes without the line being read again.
         self.assertNotRegex(self.activity, r'->ClientRuntime\.set\w+Enabled\(this,checked\)\);')
 
     def test_the_lists_are_the_stored_defaults(self):
         stored, table = self.stored_defaults(), self.report_table()
         ticked, unticked = self.screen_lists()
-        self.assertEqual(len(table), 33)
+        self.assertEqual(len(table), 34)
         for box, getter in GETTERS.items():
             with self.subTest(box):
                 self.assertIn(getter, stored)
                 self.assertEqual(table[getter], stored[getter])
                 self.assertEqual(box in ticked, stored[getter][1])
                 self.assertEqual(box in unticked, not stored[getter][1])
-        self.assertEqual((len(ticked), len(unticked)), (21, 12))
+        self.assertEqual((len(ticked), len(unticked)), (21, 13))
+        # 14.0.19: the auction house is under test: off in a new install, and the guest is told.
+        self.assertEqual(stored['localMarketEnabled'], ('local-market', False))
+        self.assertIn('"COH_LOCAL_MARKET="+(localMarketRequested?"1":"0")', self.runtime)
+        self.assertIn('localMarketRequested=localMarketEnabled(context);', self.runtime)
+        self.assertIn('.put("local_market_requested", localMarketRequested)', self.runtime)
         # 14.0.18: two recommended (a remembered GPU check, a DbServer that waits for work) and two
         # that are off in a new install (40 FPS is the owner's choice; the comparing display path is
         # the way back from the new one).
@@ -161,7 +168,7 @@ class OptionCategories(unittest.TestCase):
                          'prootCasefold', 'serverQuickStart', 'wineserverPathCache', 'physxCache', 'serverX87',
                          'deferZoneLoads']),
         ('Optional', ['keepPreviousZone', 'frameCap40']),
-        ('Test', ['missionMaps', 'unlockAll', 'primalist', 'supergroupBases', 'displayCompare']),
+        ('Test', ['missionMaps', 'unlockAll', 'primalist', 'supergroupBases', 'localMarket', 'displayCompare']),
         ('Experimental', ['prestartNextZone', 'idleResidentMaps', 'sharedHeap', 'glDirect', 'clientGroupBins']))
 
     @classmethod
@@ -195,7 +202,10 @@ class OptionCategories(unittest.TestCase):
         # 0.13.95: supergroup bases join them.
         # 14.0.18: the display server's comparing path (the way back from whole frames) is here too:
         # "Restore recommended options" unticks it, and a test sheet says when to tick it.
-        self.assertEqual(groups['Test'], ['missionMaps', 'unlockAll', 'primalist', 'supergroupBases', 'displayCompare'])
+        # 14.0.19: the auction house joins them, with a line that says what it needs to trade.
+        self.assertEqual(groups['Test'], ['missionMaps', 'unlockAll', 'primalist', 'supergroupBases', 'localMarket', 'displayCompare'])
+        self.assertIn('marketUnlockNote.setVisibility(localMarket!=null&&localMarket.isChecked()', self.activity)
+        self.assertIn('&&unlockAll!=null&&!unlockAll.isChecked()?View.VISIBLE:View.GONE);', self.activity)
         self.assertNotIn('Nothing is under test in this version.', self.page)
         # The third zone server (Thor 0.13.82 launch B: lowest free memory 3.5 GB for 4.9 GB) is the owner's choice.
         # 14.0.18: 40 FPS in the world is the owner's choice as well ("Works, at a cost").

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build COH Atlas Gameplay 14.0.18 with the ARM64 client option.
+"""Build COH Atlas Gameplay 14.0.19 with the ARM64 client option.
 
 User approval (2026-10-26, Claude lead session): build and sign this APK for the
 M5 Thor play test. It is an in-place update of the installed 0.13.36 app: same
@@ -16,7 +16,7 @@ Inputs are pinned:
 Changes against the donor:
 - classes.dex is recompiled from this repository's app sources (0.13.36
   sources plus the reviewed M4 ARM64-option diff);
-- version metadata becomes 14.0.18 / 133, and the binary manifest is checked
+- version metadata becomes 14.0.19 / 134, and the binary manifest is checked
   to differ only in its version fields;
 - stage_app_assets adds the ARM64 client, its guest helpers and the manifest
   entries and the explicitly listed guest helpers;
@@ -46,8 +46,8 @@ import server_pipeline
 ROOT = Path(__file__).resolve().parents[2]
 APP_ID = 'io.github.russianranger.cohclientinteractive'
 ANDROID = '{http://schemas.android.com/apk/res/android}'
-VERSION_NAME, VERSION_CODE = '14.0.18', 133
-APK_NAME = 'COH-Atlas-Gameplay-14.0.18.apk'
+VERSION_NAME, VERSION_CODE = '14.0.19', 134
+APK_NAME = 'COH-Atlas-Gameplay-14.0.19.apk'
 DONOR_NAME = 'COH-Atlas-Gameplay-0.13.36.apk'
 DONOR_RELEASE = 'coh-atlas-gameplay-v0.13.36'
 DONOR_ASSET_ID = 635975286
@@ -80,7 +80,10 @@ ADDED_RUNTIME = frozenset({'armport-client.zip', 'armport_client_package.py', 'a
                            # (inert without COH_MISSION_MAPS=1 and the pack's mission parts).
                            'mission_beacon_package.py',
                            # 0.13.67: launch receipts (an unchanged install step is not re-checked leaf by leaf).
-                           'launch_receipts.py'})
+                           'launch_receipts.py',
+                           # 14.0.19: the local market's price table (read by the DbServer only with
+                           # COH_LOCAL_MARKET=1; armport/server/local_market_prices.py).
+                           'market-prices.txt'})
 CHANGED_RUNTIME = frozenset({'diagnostic.py', 'character_server_data_cache.py', 'client_login_diagnostic.py', 'character_creation_diagnostic.py', 'local_login_server.py', 'local_character_server.py', 'character_zoning.py',
                              'character_zoning_scheduler.py', 'client_visual_assets.py', 'zone_asset_package.py',
                              'native_training_save.py',

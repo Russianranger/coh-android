@@ -1076,7 +1076,20 @@ DBSERVER_IDLE_WAIT_MS = 15
 EXTERNAL_MAPS_BASE_EXECUTABLE = {'bytes': 1664512, 'sha256': 'ea1d43d7a1ed61559376563bd8bad68987fbf47a4ec41f0d6fe8fe16cfe933ba'}
 EXTERNAL_MAPS_BASE_LEVELUP_SHA256 = '034734e976f55ad1cddb360126b4455a204b58f329a3ea5f364ce7f62bd849cc'
 # 14.0.18: the layer also holds the main loop's idle wait (dbinit.c; COH_WINE_DB_IDLE_WAIT_MS, off without it).
-EXTERNAL_MAPS_BUILD_INPUT_SHA256 = 'd7a8c49112f832dd7c36717d3389afa6488968a260c611fc71fa0b3b3ad24bf8'
+# 14.0.19: and the local market (wine_local_market.c; COH_WINE_DB_LOCAL_MARKET, off without it).
+EXTERNAL_MAPS_BUILD_INPUT_SHA256 = '2ccd585c3c8d51d68228267ef61586e7ba6fc051be4e15b70f5c870e3a52e817'
+# 14.0.19: the app's "Auction house" option; the DbServer layer's three variables for it; the price
+# table the app carries (armport/server/local_market_prices.py) and the saved game's slots file.
+LOCAL_MARKET_ENV = 'COH_LOCAL_MARKET'
+DBSERVER_MARKET_ENVIRONMENT = 'COH_WINE_DB_LOCAL_MARKET'
+DBSERVER_MARKET_PRICES_ENVIRONMENT = 'COH_WINE_DB_LOCAL_MARKET_PRICES'
+DBSERVER_MARKET_STATE_ENVIRONMENT = 'COH_WINE_DB_LOCAL_MARKET_STATE'
+DBSERVER_MARKET_ACK = 'COH_WINE_DB_LOCAL_MARKET=1 active: this DbServer answers the auction house itself'
+DBSERVER_MARKET_LINE = 'COH_LOCAL_MARKET_V1 '
+LOCAL_MARKET_PRICES = {'name': 'market-prices.txt', 'bytes': 2299233,
+                       'sha256': '87af7839d7f0852daba915eb91e8ad56e34c6564446f0bbab805524916628745'}
+LOCAL_MARKET_SLOTS_NAME = 'local-market.txt'
+LOCAL_MARKET_PATH_LIMIT = 199           # the DbServer refuses a path of 200 characters or more
 
 
 def external_maps_build_input(build_input, bundle, levelup, external):
@@ -1216,6 +1229,8 @@ def install_manual_atlas_dbserver(assets, runtime, package):
                                       'request_contract': value['external_maps_build_input']['request_contract'],
                                       # 14.0.18: the layer's wait for the network while nothing is pending.
                                       'idle_wait_contract': value['external_maps_build_input'].get('idle_wait_contract'),
+                                      # 14.0.19: the layer's own auction house.
+                                      'local_market_contract': value['external_maps_build_input'].get('local_market_contract'),
                                       'enabled': False}
     if value['role'] in reading:
         installed['levelup_ui_repair_save'] = value['levelup_ui_repair_build_input']['save_contract']
@@ -2860,7 +2875,108 @@ class LocalCharacterServer(login.LocalLoginServer):
             environment[MANUAL_ATLAS_ENVIRONMENT] = '1'
             self.external_maps_environment(environment)
         self.dbserver_idle_wait_environment(environment)
+        self.dbserver_local_market_environment(environment)
         return environment
+
+    def dbserver_local_market_environment(self, environment):
+        """14.0.19: the DbServer answers the auction house itself (the device runs no AuctionServer).
+
+        Only with the app's "Auction house" option (COH_LOCAL_MARKET=1), a DbServer whose layer
+        says it knows the three variables, and the app's price table as pinned. The slots of the
+        saved game are one file in its own folder, beside its database: the app moves, keeps and
+        replaces the two together. Without all of that the DbServer is given nothing and answers
+        "auctionhouse not connected" as before.
+        """
+        for name in (DBSERVER_MARKET_ENVIRONMENT, DBSERVER_MARKET_PRICES_ENVIRONMENT, DBSERVER_MARKET_STATE_ENVIRONMENT):
+            environment.pop(name, None)
+        requested = os.environ.get(LOCAL_MARKET_ENV) == '1'
+        contract = ((self.manual_atlas_startup or {}).get('external_maps') or {}).get('local_market_contract')
+        supported = (isinstance(contract, dict) and contract.get('environment_variable') == DBSERVER_MARKET_ENVIRONMENT
+                     and contract.get('price_table_variable') == DBSERVER_MARKET_PRICES_ENVIRONMENT
+                     and contract.get('slots_file_variable') == DBSERVER_MARKET_STATE_ENVIRONMENT
+                     and contract.get('acknowledgement') == DBSERVER_MARKET_ACK)
+        record = {'format': 1, 'requested': requested, 'supported_by_the_dbserver': supported, 'enabled': False,
+                  'reason': None, 'price_table': None, 'slots_file': None, 'acknowledged': None, 'ready': None,
+                  'off': None, 'lines': {}, 'unlock_all_requested': os.environ.get('COH_UNLOCK_ALL') == '1'}
+        if requested and supported:
+            try:
+                table = self.owner.args.assets / LOCAL_MARKET_PRICES['name']
+                slots = self.profile / LOCAL_MARKET_SLOTS_NAME
+                paths = (base.windows_path(table), base.windows_path(slots))
+                if not (table.is_file() and not table.is_symlink()
+                        and table.stat().st_size == LOCAL_MARKET_PRICES['bytes']
+                        and base.file_hash(table) == LOCAL_MARKET_PRICES['sha256']):
+                    record['reason'] = 'price_table_missing_or_different'
+                elif slots.is_symlink() or (slots.exists() and not slots.is_file()) or not self.profile.is_dir():
+                    record['reason'] = 'slots_file_is_not_a_private_file'
+                elif any(len(path) > LOCAL_MARKET_PATH_LIMIT or '"' in path for path in paths):
+                    record['reason'] = 'path_too_long'
+                else:
+                    environment[DBSERVER_MARKET_ENVIRONMENT] = '1'
+                    environment[DBSERVER_MARKET_PRICES_ENVIRONMENT], environment[DBSERVER_MARKET_STATE_ENVIRONMENT] = paths
+                    record.update(enabled=True, price_table=dict(LOCAL_MARKET_PRICES),
+                                  slots_file={'name': LOCAL_MARKET_SLOTS_NAME, 'present_at_start': slots.is_file(),
+                                              'bytes_at_start': slots.stat().st_size if slots.is_file() else 0})
+            except (OSError, AttributeError, TypeError) as error:
+                record['reason'] = 'not_checked: ' + type(error).__name__
+        else:
+            record['reason'] = 'not_requested' if not requested else 'dbserver_without_the_market'
+        report = getattr(self, 'creation_report', None)
+        if isinstance(report, dict):
+            report['local_market'] = record
+        try:
+            self.ctx.report['local_market'] = record
+        except (AttributeError, TypeError):
+            pass
+        self.market_scanned = 0
+        return record
+
+    def tick_local_market(self, now=False):
+        """Every ten seconds of the session, and when asked: the market's new console lines."""
+        try:
+            moment = time.monotonic()
+            if not now and moment < getattr(self, 'market_look_next', 0):
+                return None
+            self.market_look_next = moment + 10
+            return self.note_local_market(self.process.output)
+        except base.Cancelled:
+            raise
+        except Exception:
+            return None
+
+    def note_local_market(self, output):
+        """What the DbServer's market said on its console since the last look (bytes; read in place).
+
+        The acknowledgement, what it loaded, why it is off if it is, and how many lines of each kind
+        it printed (login, inventory, run, commit, abort, npc_sold, npc_bought, hero_saved, ...).
+        Evidence for the report only; nothing is decided here.
+        """
+        record = (getattr(self, 'creation_report', None) or {}).get('local_market')
+        if not isinstance(record, dict) or not record.get('enabled'):
+            return record
+        if record.get('acknowledged') is not True:
+            record['acknowledged'] = output.find(DBSERVER_MARKET_ACK.encode()) >= 0
+        prefix, start = DBSERVER_MARKET_LINE.encode(), getattr(self, 'market_scanned', 0)
+        for _ in range(4096):
+            at = output.find(prefix, start)
+            end = output.find(b'\n', at) if at >= 0 else -1
+            if end < 0:
+                break                   # none, or a line still being written: next time
+            words = bytes(output[at + len(prefix):min(end, at + len(prefix) + 240)]).decode('ascii', 'replace').split()
+            start = end + 1
+            if not words:
+                continue
+            kind = words[0][:32]
+            record['lines'][kind] = record['lines'].get(kind, 0) + 1
+            fields = dict(word.split('=', 1) for word in words[1:] if '=' in word)
+            if kind == 'ready':
+                record['ready'] = {key: fields.get(key) for key in ('heroes', 'slots', 'put_back')}
+            elif kind == 'off':
+                record['off'] = ' '.join(words[1:])[:120]
+            elif kind in ('prices', 'inventory') and len(record['lines']) <= 64:
+                record['last_' + kind] = {key: value[:24] for key, value in list(fields.items())[:6]}
+        self.market_scanned = start
+        return record
 
     def dbserver_idle_wait_environment(self, environment):
         """14.0.18: the DbServer's main loop waits for the network while nothing is pending.
@@ -2897,6 +3013,8 @@ class LocalCharacterServer(login.LocalLoginServer):
         if isinstance(record, dict) and record.get('milliseconds') is not None:
             record['acknowledged'] = (DBSERVER_IDLE_WAIT_ENVIRONMENT + ' active: the main loop waits for the network while '
                                       'nothing is pending, at most ms=' + str(record['milliseconds'])) in str(text)
+        # 14.0.19: and its market (the same console, read in place; the session looks again while it runs).
+        self.tick_local_market(now=True)
 
     def external_maps_environment(self, environment):
         """On-demand zone requests (launch option), only with the exact DbServer layer.

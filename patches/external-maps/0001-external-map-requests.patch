@@ -1,5 +1,5 @@
 diff --git a/DBServer/CMakeLists.txt b/DBServer/CMakeLists.txt
-index 1ef02ba..c636d91 100644
+index 1ef02ba..383201f 100644
 --- a/DBServer/CMakeLists.txt
 +++ b/DBServer/CMakeLists.txt
 @@ -164,7 +164,7 @@ set_source_files_properties(${DbServer_GENERATED} PROPERTIES
@@ -7,23 +7,101 @@ index 1ef02ba..c636d91 100644
  	${DbServer_SOURCES} ${DbServer_HEADERS} ${DbServer_GENERATED})
  # Isolated Wine variant: the stock PostgreSQL source preparation is unchanged.
 -target_sources(DbServer PRIVATE ../Common/sql/wine_odbc.c src/wine_dispatch_progress.c src/wine_fixed_inputs.c src/wine_loopback.c src/wine_manual_atlas.c)
-+target_sources(DbServer PRIVATE ../Common/sql/wine_odbc.c src/wine_dispatch_progress.c src/wine_fixed_inputs.c src/wine_loopback.c src/wine_manual_atlas.c src/wine_external_maps.c)
++target_sources(DbServer PRIVATE ../Common/sql/wine_odbc.c src/wine_dispatch_progress.c src/wine_fixed_inputs.c src/wine_loopback.c src/wine_manual_atlas.c src/wine_external_maps.c src/wine_local_market.c src/wine_local_market_db.c)
  target_compile_definitions(DbServer PRIVATE COH_WINE_ODBC=1)
  option(COH_PG_PERSISTENCE_TESTS "Enable disposable PostgreSQL fixture entry point" OFF)
  if(COH_PG_PERSISTENCE_TESTS)
+diff --git a/DBServer/src/clientcomm.c b/DBServer/src/clientcomm.c
+index f71cfdc..7473bdc 100644
+--- a/DBServer/src/clientcomm.c
++++ b/DBServer/src/clientcomm.c
+@@ -46,6 +46,7 @@
+ #include <utilitieslib/utils/log.h>
+ #include "turnstileDb.h"
+ #include "overloadProtection.h"
++#include "wine_local_market_db.h"
+ 
+ NetLinkList    gameclient_links;
+ 
+@@ -2285,6 +2286,7 @@ bool deletePlayer(int db_id, bool log, char *player_name, char *ipstr, char *acc
+     }
+     containerRemoveMember(dbListPtr(CONTAINER_LEAGUES), container->league_id, db_id, 0,CONTAINERADDREM_FLAG_NOTIFYSERVERS);
+ 
++    cohDbLocalMarketHeroDeleted(db_id);
+     playerNameDelete(container->ent_name, db_id);
+     containerDelete(container);
+ 
+diff --git a/DBServer/src/dbdispatch.c b/DBServer/src/dbdispatch.c
+index 12fc414..5573bd6 100644
+--- a/DBServer/src/dbdispatch.c
++++ b/DBServer/src/dbdispatch.c
+@@ -58,6 +58,7 @@
+ #include <utilitieslib/utils/ConvertUtf.h>
+ #include "overloadProtection.h"
+ #include "logserver.h"
++#include "wine_local_market_db.h"
+ 
+ static F32    curr_max_latency;
+ static int    curr_max_latency_cmd;
+@@ -700,6 +701,8 @@ void handleContainerSet(Packet *pak,NetLink *link)
+             }
+             if (!container && cmd == CONTAINER_CMD_CREATE_MODIFY)
+                 container = containerAlloc(dbListPtr(list_id),id);
++            /* The hero's slots in the local market are written before the hero that no longer holds them. */
++            cohDbLocalMarketHeroSaving(list_id, id);
+             container = handleContainerUpdate(list_id,id,notdiff,str);
+             if (new_character && container) {
+                 playerNameCreate(((EntCon*)container)->ent_name, container->id, ((EntCon*)container)->auth_id);
+@@ -3137,21 +3140,28 @@ int dbHandleClientMsg(Packet *pak,int cmd, NetLink *link)
+         xcase DBCLIENT_OVERRIDE_START_ZONE:
+             handleOverrrideStartZone(pak);
+         xcase DBCLIENT_AUCTION_REQ_INV:
+-            handleAuctionClientReqInv(pak,link);
++            if (!cohDbLocalMarketReqInv(pak,link))
++                handleAuctionClientReqInv(pak,link);
+         xcase DBCLIENT_AUCTION_REQ_HISTINFO:
+-            handleAuctionClientReqHistInfo(pak, link);
++            if (!cohDbLocalMarketReqHistInfo(pak,link))
++                handleAuctionClientReqHistInfo(pak, link);
+         xcase DBCLIENT_AUCTION_XACT_REQ:
+-            handleAuctionXactReq(pak,link);
++            if (!cohDbLocalMarketXactReq(pak,link))
++                handleAuctionXactReq(pak,link);
+         xcase DBCLIENT_AUCTION_XACT_UPDATE: 
+-            handleAuctionXactUpdate(pak,link);
++            if (!cohDbLocalMarketXactUpdate(pak,link))
++                handleAuctionXactUpdate(pak,link);
+         xcase DBCLIENT_AUCTION_PURGE_FAKE:
+-            handleAuctionPurgeFake(pak,link);
++            if (!cohDbLocalMarketPurgeFake(pak,link))
++                handleAuctionPurgeFake(pak,link);
+         xcase DBCLIENT_AUCTION_XACT_MULTI_REQ:
+-            handleAuctionXactMultiReq(pak,link);
++            if (!cohDbLocalMarketXactMultiReq(pak,link))
++                handleAuctionXactMultiReq(pak,link);
+         xcase DBCLIENT_MININGDATA_RELAY:
+             handleMiningDataRelay(pak);
+         xcase DBCLIENT_SEND_AUCTIONSERVER_CMD: 
+-            handleSendAuctionCmd(pak,link);
++            if (!cohDbLocalMarketSlashCmd(pak,link))
++                handleSendAuctionCmd(pak,link);
+         xcase DBCLIENT_ACCOUNTSERVER_CMD: 
+             handleSendAccountCmd(pak,link);
+         xcase DBCLIENT_ACCOUNTSERVER_SHARDXFER:
 diff --git a/DBServer/src/dbinit.c b/DBServer/src/dbinit.c
-index 8a260be..969833c 100644
+index 8a260be..1245a0f 100644
 --- a/DBServer/src/dbinit.c
 +++ b/DBServer/src/dbinit.c
-@@ -3,6 +3,7 @@
+@@ -3,6 +3,8 @@
  #include "wine_fixed_inputs.h"
  #include "wine_loopback.h"
  #include "wine_manual_atlas.h"
 +#include "wine_external_maps.h"
++#include "wine_local_market_db.h"
  #include <utilitieslib/stdtypes.h>
  #include "dbserver/auctionservercomm.h"
  #include "accountservercomm.h"
-@@ -386,7 +387,15 @@ void msgScan()
+@@ -386,7 +388,15 @@ void msgScan()
      cohDbProgressMark(COH_DB_STAGE_SQL_MEMORY_PRESSURE);
      sqlFifoDisableNMMonitorIfMemoryLow();
      cohDbProgressMark(COH_DB_STAGE_NM_MONITOR);
@@ -40,6 +118,14 @@ index 8a260be..969833c 100644
  
      cohDbProgressMark(COH_DB_STAGE_SVRMON_UPDATES);
      svrMonSendUpdates();
+@@ -423,6 +433,7 @@ void msgScan()
+     }
+     cohDbProgressMark(COH_DB_STAGE_AUCTION);
+     auctionMonitorTick();
++    cohDbLocalMarketTick();
+     cohDbProgressMark(COH_DB_STAGE_OVERLOAD);
+     launcherOverloadProtectionTick();
+ 
 diff --git a/DBServer/src/launchercomm.c b/DBServer/src/launchercomm.c
 index 17a893f..9529112 100644
 --- a/DBServer/src/launchercomm.c

@@ -531,6 +531,10 @@ class CharacterCreationDiagnostic(login.ClientLoginDiagnostic):
         tick = getattr(self.local_server, 'tick_travel_requests', None)
         if tick is not None:
             tick()
+        # 14.0.19: the local market's console lines, every ten seconds (evidence only).
+        look = getattr(self.local_server, 'tick_local_market', None)
+        if look is not None:
+            look()
         # 0.13.83: a zone server's own "the hero has resumed" line is acted on now, not at the
         # next inspection slot (up to 15 s later): the same inspection, run early.
         peek = getattr(self.local_server, 'ready_line_peek', None)

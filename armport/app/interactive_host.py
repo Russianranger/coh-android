@@ -2039,6 +2039,15 @@ def single_player_probe_options():
             if wanted]
 
 
+def local_market_requested():
+    """14.0.19: the sessions CI runs with the app's "Auction house" option (the DbServer answers the
+    auction house itself): the single-player probe's whenever it has "Unlock all content" (the game
+    lets an account trade only with it), and the mission probe's (the Test options together, as the
+    owner plays). The other stages run as a new install does, with the option off."""
+    return ((single_player_probe_requested() and 'COH_UNLOCK_ALL=1' in single_player_probe_options())
+            or mission_probe_requested())
+
+
 def single_player_summary(report):
     """Bounded view of the Primalist content and the account unlock in a session report."""
     result = {key: report.get(key) for key in ('primalist', 'unlock_all', 'client_account_unlock',
@@ -2082,6 +2091,57 @@ def single_player_summary(report):
             result['unlock_all_changes'] = changes if not isinstance(changes, (list, dict)) else (
                 list(changes)[:24] if isinstance(changes, list) else {str(k): v for k, v in list(changes.items())[:24]})
     return result or None
+
+
+def local_market_record(report):
+    """The guest's record of the DbServer's own auction house (14.0.19), wherever the session kept it."""
+    if not isinstance(report, dict):
+        return None
+    record = report.get('local_market')
+    if not isinstance(record, dict):
+        record = next((section['local_market'] for section in (report.get('character_creation'), report.get('character_reopen'))
+                       if isinstance(section, dict) and isinstance(section.get('local_market'), dict)), None)
+    return record
+
+
+def market_summary(report):
+    """Bounded view of that record for one notice: asked for, on, acknowledged, and its console lines by kind."""
+    record = local_market_record(report)
+    if not isinstance(record, dict) or not record.get('requested'):
+        return None
+    result = {key: record.get(key) for key in ('requested', 'supported_by_the_dbserver', 'enabled', 'reason', 'acknowledged',
+                                              'ready', 'off', 'unlock_all_requested', 'last_prices', 'last_inventory')
+              if record.get(key) is not None}
+    lines = record.get('lines')
+    if isinstance(lines, dict):
+        result['lines'] = {str(kind)[:24]: count for kind, count in list(sorted(lines.items()))[:24]}
+    for key in ('price_table', 'slots_file'):
+        value = record.get(key)
+        if isinstance(value, dict):
+            result[key] = {name: (item[:16] if isinstance(item, str) and len(item) == 64 else item)
+                           for name, item in value.items()}
+    return result
+
+
+def require_local_market(report, wanted=False):
+    """A DbServer that was given the market must say that it is on, and must have answered the
+    question every client asks at login (auc_loginupdate) at least once. A session CI runs with
+    the option (wanted) must have been given it: a guest that leaves it off for any reason (a
+    DbServer without the market, a price table that is not the pinned one) fails the stage."""
+    record = local_market_record(report)
+    if wanted:
+        require(isinstance(record, dict) and record.get('enabled') is True,
+                'This session was to run with the local market and the guest left it off: '
+                + json.dumps({key: (record or {}).get(key) for key in
+                              ('requested', 'supported_by_the_dbserver', 'enabled', 'reason')})[:300])
+    if isinstance(record, dict) and record.get('enabled'):
+        lines = record.get('lines') if isinstance(record.get('lines'), dict) else {}
+        require(record.get('acknowledged') is True and isinstance(record.get('ready'), dict) and not record.get('off'),
+                'The DbServer was given COH_WINE_DB_LOCAL_MARKET and did not come up with it: '
+                + json.dumps({key: record.get(key) for key in ('acknowledged', 'ready', 'off')})[:300])
+        require(lines.get('login', 0) >= 1,
+                'The local market did not see a login: ' + json.dumps(lines)[:300])
+    return record
 
 
 def power_summary(report):
@@ -2306,6 +2366,7 @@ def guest_timing_summary(evidence):
             result['stock_travel'] = stock_travel_summary(report)
             result['single_player'] = single_player_summary(report)
             result['power'] = power_summary(report)
+            result['market'] = market_summary(report)      # 14.0.19
             for key in ('character_creation', 'character_reopen'):
                 section = report.get(key)
                 if not isinstance(section, dict):
@@ -2363,12 +2424,13 @@ def timing_notices(timings, proot_seccomp, trusted_bins):
                    if original.get(key)}
         single_player = original.get('single_player')
         power = original.get('power')
+        market = original.get('market')
         frame_caps = original.get('client_frame_caps')
         loads = original.get('client_zone_loads')
         zone_loads = original.get('zone_server_loads')
         for key, value in original.items():
             if key in detail or key in servers or key in ('client_zone_loads', 'zone_server_loads', 'single_player', 'power',
-                                                          'client_frame_caps'):
+                                                          'client_frame_caps', 'market'):
                 continue
             if key in ('character_creation', 'character_reopen') and isinstance(value, dict):
                 value = dict(value)
@@ -2392,6 +2454,9 @@ def timing_notices(timings, proot_seccomp, trusted_bins):
         if power:
             lines.append(ci_notice({'session': name, 'power': power})
                          .replace('interactive result', 'power ' + name, 1))
+        if market:
+            lines.append(ci_notice({'session': name, 'market': market})
+                         .replace('interactive result', 'local market ' + name, 1))
         if frame_caps:
             # Its own notice (the power notice is near the 4 KiB limit with the writer's record).
             lines.append(ci_notice({'session': name, 'client_frame_caps': frame_caps})
@@ -2714,6 +2779,9 @@ def main():
         if single_player_probe_requested():
             for option in single_player_probe_options():
                 command.insert(command.index('/usr/bin/python3'), option)
+        if local_market_requested():
+            require(args.external_maps_dbserver is not None, 'The local market needs the external-maps DbServer')
+            command.insert(command.index('/usr/bin/python3'), 'COH_LOCAL_MARKET=1')
         if reopen.probe_requested(reopen.CONTROLLER_PROBE_ENV):
             # As the app's "ConsolePort-style controller" option: the client writes its state file.
             command.insert(command.index('/usr/bin/python3'), 'COH_CONSOLEPORT=1')
@@ -2742,6 +2810,7 @@ def main():
         created = run_session(first_command, args.work, args.evidence / 'creation', args.proot,
                               first, first_manifests[0], first_manifests[1], deadline)
         idle_wait = {'creation': require_idle_wait_acknowledged(created)}       # 14.0.18
+        require_local_market(created, local_market_requested())                 # 14.0.19
         if earlier_assets is not None:
             require(exchange_staged_files(assets, earlier_assets) == exchanged,
                     'Update probe: the staged folders changed during the first session')
@@ -2770,6 +2839,7 @@ def main():
         reopened = run_session(next_command, args.work, args.evidence / 'reopen', args.proot,
                                second, runtime_manifest, client_manifest, deadline, reopening=True)
         idle_wait['reopen'] = require_idle_wait_acknowledged(reopened)
+        require_local_market(reopened, local_market_requested())
         if any(idle_wait.values()):
             result['dbserver_idle_wait'] = idle_wait
         after = reopen.persistent_profile_identity(args.work)

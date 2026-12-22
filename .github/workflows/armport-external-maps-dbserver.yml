@@ -1,6 +1,8 @@
 name: ArmPort on-demand zone DbServer
 # The device DbServer (level-up layer, 0.13.36 donor) plus external map requests
-# (database/external-maps, patches/external-maps/0001), off by default. Builds
+# (database/external-maps, patches/external-maps/0001), off by default; since
+# 14.0.19 the same layer holds the local market (the auction house answered by
+# the DbServer itself; COH_WINE_DB_LOCAL_MARKET, off by default). Builds
 # and packages startup-dbserver.exe + startup-dbserver-manifest.json only; no
 # APK, no device change. Dispatch only, one CI chain at a time. The guest
 # reads its requests with android/guest/external_map_supervisor.py.
@@ -26,9 +28,11 @@ jobs:
         with:
           persist-credentials: false
           lfs: false
-      - name: Request records and patch fit (POSIX stand-in), expected layer receipt
+      - name: Request records, the local market and patch fit (POSIX stand-in), expected layer receipt
         run: |
           python3 armport/tests/external_map_requests.py
+          python3 armport/tests/local_market.py | tee "$RUNNER_TEMP/local-market.txt"
+          echo "::notice title=ArmPort local market (POSIX stand-in)::$(tail -n 1 "$RUNNER_TEMP/local-market.txt")"
           python3 armport/server/package_external_maps_dbserver.py receipt > "$RUNNER_TEMP/receipt.json"
           echo "::notice title=ArmPort external maps receipt::$(python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); print(json.dumps({k: v[k] for k in ("build_role","patch_sha256","source_sha256","patched_sha256","overlay_sha256")}))' "$RUNNER_TEMP/receipt.json")"
   dbserver:
@@ -76,6 +80,37 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Native contracts failed' }
           $pass = (Select-String -Path out/contracts/external-maps.txt -Pattern '^PASS: external map requests' | Select-Object -Last 1).Line
           Write-Output "::notice title=ArmPort external maps (MSVC)::$pass"
+      - name: The local market's scenarios under MSVC (14.0.19)
+        # Its own step, and one that does not stop the job: a run then shows both whether the
+        # scenarios pass with the real Win32 calls and whether the DbServer builds with the
+        # market. "The local market's scenarios must have passed" below fails the job before
+        # anything is uploaded as a DbServer.
+        id: market
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $installation = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $installation) { throw 'MSVC installation was not found' }
+          $batch = @"
+          @echo off
+          call "$installation\VC\Auxiliary\Build\vcvars32.bat"
+          if errorlevel 1 exit /b 1
+          python armport/tests/local_market.py
+          if errorlevel 1 exit /b 1
+          "@
+          Set-Content -Path out/contracts/local-market.cmd -Value $batch -Encoding ASCII
+          cmd /c .\out\contracts\local-market.cmd 2>&1 | Tee-Object out/contracts/local-market.txt
+          $status = $LASTEXITCODE
+          $market = (Select-String -Path out/contracts/local-market.txt -Pattern '^PASS: local market' | Select-Object -Last 1).Line
+          if ($status -ne 0 -or -not $market) {
+            # The last lines, where a compiler warning or a failed scenario stands.
+            $tail = (Get-Content out/contracts/local-market.txt -Tail 12) -join ' | '
+            Write-Output "::error title=ArmPort local market (MSVC)::$($tail.Substring(0, [Math]::Min(3000, $tail.Length)))"
+            throw 'The local market scenarios did not pass under MSVC'
+          }
+          Write-Output "::notice title=ArmPort local market (MSVC)::$market"
       - name: Build only the DbServer
         working-directory: out/external-maps-db-source
         shell: pwsh
@@ -91,6 +126,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'External map DbServer packaging failed' }
           $summary = python -c "import json; v=json.load(open('out/external-maps-dbserver/startup-dbserver-manifest.json')); print(json.dumps({'role': v['role'], 'DbServer.exe': v['files']['DbServer.exe']['sha256'], 'bytes': v['files']['DbServer.exe']['bytes'], 'unresolved': v['dependency_report']['unresolved']}))"
           Write-Output "::notice title=ArmPort external maps DbServer::$summary"
+      - name: The local market's scenarios must have passed
+        if: steps.market.outcome != 'success'
+        shell: pwsh
+        run: |
+          throw 'The local market scenarios did not pass under MSVC (see their step). No DbServer is uploaded.'
       - uses: actions/upload-artifact@v4
         with:
           name: armport-external-maps-dbserver

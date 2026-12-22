@@ -463,6 +463,10 @@ class LocalLoginServer:
 
     def collect(self, target):
         if self.process is not None:
+            # 14.0.19: the market's last console lines, for the report (evidence only).
+            look = getattr(self, 'tick_local_market', None)
+            if callable(look):
+                look(now=True)
             text = base.redact(self.process.text(), self.ctx.secrets)
             require(len(text.encode()) <= 2*1024*1024, 'Server console evidence exceeded bound')
             base.private_write(target / 'local-dbserver-console.txt', text)

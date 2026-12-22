@@ -94,6 +94,19 @@ def single_player_content(root=SINGLE_PLAYER_CONTENT):
             archive.writestr(info, data)
     return {SINGLE_PLAYER_ARCHIVE: buffer.getvalue()}
 
+# 14.0.19: the local market's price table (armport/server/local_market_prices.py). The file is
+# kept in the repository; the DbServer reads it only with the "Auction house" option.
+LOCAL_MARKET_TABLE = 'market-prices.txt'
+
+
+def local_market_table():
+    """The pinned table as one runtime payload (refused if the repository's file is another)."""
+    import sys
+    sys.path.insert(0, str(ROOT / 'armport/server'))
+    import local_market_prices
+    package.require(local_market_prices.TABLE_NAME == LOCAL_MARKET_TABLE, 'The price table changed its name')
+    return {LOCAL_MARKET_TABLE: local_market_prices.committed_table()}
+
 # The device's reopen runs the zoning flow (the Thor APK's runtime manifest sets
 # character_zoning_enabled). The CI guest's retained 0.10.0 donor predates it,
 # so a CI run of the game's own zone travel adds the flow's modules and sets the
@@ -422,6 +435,12 @@ def stage(source, armport, output, repository_commit, external=None, *,
     # The archive stays out of the bounded client inventory, as the zone graphs: the runtime
     # manifest pins it and its loader checks every file against the archive's own manifest.
     zone_payloads = zone_payloads + tuple(content_payload)
+    # 14.0.19: the local market's price table, pinned by the runtime manifest like the content.
+    market_payload = local_market_table()
+    package.require(not set(market_payload) & (set(runtime['files']) | set(generated)),
+                    'The donor already carries a market price table')
+    generated.update(market_payload)
+    zone_payloads = zone_payloads + tuple(market_payload)
     replacements = {'armport-client.zip': armport,
                     'armport_client_package.py': Path(__file__).with_name('armport_client_package.py'),
                     'armport_interactive.py': Path(__file__).with_name('armport_interactive.py'),

@@ -1,7 +1,7 @@
 name: ArmPort Thor APK (M5 candidate)
 
 # User-authorized M5 development: build and sign COH Atlas
-# Gameplay 14.0.18, the 0.13.36 app plus the ARM64 client option, for the M5
+# Gameplay 14.0.19, the 0.13.36 app plus the ARM64 client option, for the M5
 # Thor play test. Uploads a workflow artifact; publish_release=true (only for a
 # user-approved candidate) also publishes it as a GitHub pre-release.
 on:
@@ -249,7 +249,7 @@ jobs:
               'target', 'status', 'source_commit', 'ndk_version', 'compiler', 'files', 'patches',
               'ioctl_command_filter_patch', 'corresponding_sources')}))
           EOF
-      - name: Build and sign COH Atlas Gameplay 14.0.18
+      - name: Build and sign COH Atlas Gameplay 14.0.19
         env: {COH_INTERACTIVE_KEYSTORE_PASSWORD: android}
         run: |
           mkdir -p out/thor
@@ -276,7 +276,7 @@ jobs:
             --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
             --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --keystore "$RUNNER_TEMP/coh-retained-signing/coh-client-interactive.jks" \
-            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-14.0.18.apk "${server_args[@]}"
+            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-14.0.19.apk "${server_args[@]}"
       - name: Remove retained signing material
         if: always()
         run: rm -rf "$RUNNER_TEMP/coh-retained-signing"
@@ -304,7 +304,7 @@ jobs:
           EOF
       - uses: actions/upload-artifact@v4
         with:
-          name: coh-atlas-gameplay-14.0.18-apk
+          name: coh-atlas-gameplay-14.0.19-apk
           path: out/thor/
           retention-days: 30
           if-no-files-found: error
@@ -319,25 +319,59 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: coh-atlas-gameplay-14.0.18-apk
+          name: coh-atlas-gameplay-14.0.19-apk
           path: apk
-      - name: Publish the 14.0.18 release
+      - name: Publish the 14.0.19 release
         env: {GH_TOKEN: '${{ github.token }}'}
         run: |
           set -euo pipefail
           cd apk
-          test -f COH-Atlas-Gameplay-14.0.18.apk
-          sha256sum COH-Atlas-Gameplay-14.0.18.apk > COH-Atlas-Gameplay-14.0.18.apk.sha256
+          test -f COH-Atlas-Gameplay-14.0.19.apk
+          sha256sum COH-Atlas-Gameplay-14.0.19.apk > COH-Atlas-Gameplay-14.0.19.apk.sha256
           # The pack this APK pins (its build report's record names the pack's release).
           pack=$(python3 -c "import json, sys; r = json.load(open('thor-apk-build-report.json')).get('navigation_map_pack'); print('https://github.com/' + sys.argv[1] + '/releases/tag/' + r['release_tag'] if r else 'its release (see the test sheet)')" "$GITHUB_REPOSITORY")
           cat > notes.md <<EOF
-          COH Atlas Gameplay 14.0.18 for the AYN Thor: single-player City of Heroes, client and servers on the device.
+          COH Atlas Gameplay 14.0.19 for the AYN Thor: single-player City of Heroes, client and servers on the device.
 
           Source ${GITHUB_SHA} on ${GITHUB_REF_NAME}; APK run ${GITHUB_RUN_ID}; qualified app runtime ${M4_RUN_ID}.
           In-place update over the installed app; it keeps app data, the saved hero and imported assets.
-          The next release after 14.0.17 (Android version code 133 after 132), published as a full release like it.
+          The next release after 14.0.18 (Android version code 134 after 133), published as a full release like it.
 
-          New in 14.0.18 (owner, 2026-12-21: "ways to optimize the current server and client to reduce
+          New in 14.0.19 (owner, 2026-12-21: "a way to integrate an offline auction house that
+          players can buy or sell that won't add too much overhead"; go-ahead 2026-12-22):
+          - New option "Auction house" (under Test, off). The DbServer answers the game's own
+            auction house window itself: no new program, no change to the game client or to the
+            zone server, and nothing of it runs while the option is off. Open the window with /ah
+            or at an auctioneer. Trading needs "Unlock all content" (the game lets an account
+            trade only with it); looking at prices does not.
+          - NPC traders stand behind 40,044 items: invention salvage, recipes, crafted
+            enhancements and inspirations. Each has a reference price built from the game's own
+            data. The NPCs sell 15 % above it and buy 15 % below it, and both prices move by up
+            to 15 % each in-game day (30 minutes), the same way whenever that day is asked for.
+          - A bid at or above the day's selling price buys at once and costs the bid, as in the
+            game. A listing at or below the day's buying price sells at once for the NPC's price.
+            Anything else waits and is held against each later day's prices. In the item's price
+            history the first two lines are today's selling and buying price.
+          - The game's own fees apply: 5 % to list, 10 % of a sale less that listing fee, 5 inf at
+            least. No NPC sells below what a store pays or buys above what a store or a worktable
+            charges, and for each of the 20,175 recipes whose ingredients the NPCs sell, crafting
+            and selling the product back to them returns less than it cost (98.9 % at best).
+          - The slots are one small file beside the saved game (local-market.txt) and follow the
+            hero's own saves: after a crash, hero and slots are as at the hero's last save. Only
+            a stop in the moments of a save can double an item; nothing is lost.
+          - Memory while the window is used: about 2.5 MB in the DbServer and about 4 MB in a zone
+            server that showed it; the price table is read at first use and not before.
+            Rebuilt DbServer (run __DBSERVER_RUN__).
+          - Not traded by the NPCs: store-bought, attuned and special enhancements, base salvage,
+            tokens and whatever else is not in the table. Such items can be stored, listed and
+            bid for, and wait. Enhancement converters were not examined as a way around the
+            price guards.
+          - Not shown in CI: a hero's bid or listing. No typed command places one, so the first
+            real trade is on the Thor. CI runs the market's own code through 4,800 random steps
+            with stops (on Linux and under MSVC), and the real servers and game with the option
+            on up to the opened window.
+
+          From 14.0.18 (owner, 2026-12-21: "ways to optimize the current server and client to reduce
           overhead and power draw" and shorter load times; a review of the 14.0.16 session of
           2026-12-20, in the world at 60 FPS: the client 156 to 166 % of a processor core, the
           display server 27 to 32, the Wine server 23, the DbServer 20 with nothing to do, about
@@ -1006,10 +1040,10 @@ jobs:
           Other experiment, off by default: "Draw on the game's own thread (frame rate experiment)".
           The navigation map pack has a new part for the large mission maps (${pack}); the
           parts of pack 1.1.0 (zones and the first mission part) are unchanged and stay imported.
-          Unchanged: any character name the game accepts, one hero per saved game; every zone can
-          start; at most two zone servers (three with the optional one); supergroup bases are not served; the full-window view, gear button
-          and controller.
-          Test sheet: THOR-TEST-14.0.18.md.
+          Unchanged: any character name the game accepts; every zone can start; at most two zone
+          servers (three with the optional one); supergroup bases behind their Test option; the
+          full-window view, gear button and controller.
+          Test sheet: THOR-TEST-14.0.19.md.
           EOF
           if [ "$SERVER_OPTION" = true ]; then
             echo "Servers: the CI-built MapServer with trusted prepared data by default (device-run in 0.13.69); unticking Fast server runs the 0.13.36 MapServer." >> notes.md
@@ -1018,7 +1052,7 @@ jobs:
           else
             echo "Servers: shipping MapServer, so the prepared server caches still load. The Fast server option has no effect in this build." >> notes.md
           fi
-          gh release create "coh-atlas-gameplay-v14.0.18" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --latest --title "COH Atlas Gameplay 14.0.18" --notes-file notes.md \
-            COH-Atlas-Gameplay-14.0.18.apk COH-Atlas-Gameplay-14.0.18.apk.sha256
-          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v14.0.18"
+          gh release create "coh-atlas-gameplay-v14.0.19" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --latest --title "COH Atlas Gameplay 14.0.19" --notes-file notes.md \
+            COH-Atlas-Gameplay-14.0.19.apk COH-Atlas-Gameplay-14.0.19.apk.sha256
+          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v14.0.19"

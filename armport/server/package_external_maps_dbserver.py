@@ -9,6 +9,12 @@ patches/external-maps/0001 (CMakeLists.txt, launchercomm.c, mapxfer.c). It is
 off unless COH_WINE_DB_EXTERNAL_MAPS=1 (with manual Atlas mode and an existing
 request directory); otherwise launcherCommStartProcess and the static-map
 container handling behave exactly as in the level-up DbServer.
+
+14.0.19 adds the local market to the same layer (wine_local_market.c/.h, the
+market itself; wine_local_market_db.c/.h, its join to the DbServer's packets;
+hooks in dbdispatch.c, dbinit.c and clientcomm.c). It is off unless
+COH_WINE_DB_LOCAL_MARKET=1 with a price table and a slots file path; otherwise
+every auction packet takes the path it took before.
 """
 import argparse
 import hashlib
@@ -32,9 +38,12 @@ ROLE = 'manual_atlas_dbserver_external_maps'
 PATCH = 'patches/external-maps/0001-external-map-requests.patch'
 OVERLAY = 'database/external-maps/overlay'
 # 14.0.18: dbinit.c, the main loop's wait for the network (COH_WINE_DB_IDLE_WAIT_MS; off without it).
-PATCHED_FILES = ('DBServer/CMakeLists.txt', 'DBServer/src/dbinit.c', 'DBServer/src/launchercomm.c',
-                 'DBServer/src/mapxfer.c')
-OVERLAY_FILES = ('DBServer/src/wine_external_maps.c', 'DBServer/src/wine_external_maps.h')
+# 14.0.19: clientcomm.c and dbdispatch.c, the local market's hooks (COH_WINE_DB_LOCAL_MARKET; off without it).
+PATCHED_FILES = ('DBServer/CMakeLists.txt', 'DBServer/src/clientcomm.c', 'DBServer/src/dbdispatch.c',
+                 'DBServer/src/dbinit.c', 'DBServer/src/launchercomm.c', 'DBServer/src/mapxfer.c')
+OVERLAY_FILES = ('DBServer/src/wine_external_maps.c', 'DBServer/src/wine_external_maps.h',
+                 'DBServer/src/wine_local_market.c', 'DBServer/src/wine_local_market.h',
+                 'DBServer/src/wine_local_market_db.c', 'DBServer/src/wine_local_market_db.h')
 RECEIPT = 'external-maps-dbserver-build-input.json'
 MANIFEST = levelup.MANIFEST
 # The level-up DbServer the device runs today (0.13.36 donor, built at be955678).
@@ -87,6 +96,23 @@ def idle_wait_contract():
         'a_packet_ends_the_wait': True, 'startup_loops_changed': False, 'android_execution_validated': False}
 
 
+def local_market_contract():
+    """14.0.19: the auction house answered by the DbServer itself (wine_local_market.h)."""
+    return {'environment_variable': 'COH_WINE_DB_LOCAL_MARKET', 'enabled_value': '1',
+        'price_table_variable': 'COH_WINE_DB_LOCAL_MARKET_PRICES', 'slots_file_variable': 'COH_WINE_DB_LOCAL_MARKET_STATE',
+        'disabled_by_default': True, 'malformed_setting_or_untrusted_file': 'off_stock_replies_slots_file_untouched',
+        'acknowledgement': 'COH_WINE_DB_LOCAL_MARKET=1 active: this DbServer answers the auction house itself',
+        'console_line_prefix': 'COH_LOCAL_MARKET_V1', 'price_table_header': 'COH_LOCAL_MARKET_PRICES_V1',
+        'slots_file_header': 'COH_LOCAL_MARKET_STATE_V1',
+        'price_rules': {'spread_per_mille': 150, 'daily_swing_per_mille': 150, 'day_seconds': 1800, 'lookback_days': 336},
+        'slots_file_written': ['before_a_hero_record_is_queued_for_the_database', 'when_that_record_is_in_the_database',
+                               'when_a_character_is_deleted'],
+        'packets_answered': ['DBCLIENT_AUCTION_REQ_INV', 'DBCLIENT_AUCTION_REQ_HISTINFO', 'DBCLIENT_AUCTION_XACT_REQ',
+                             'DBCLIENT_AUCTION_XACT_UPDATE', 'DBCLIENT_AUCTION_XACT_MULTI_REQ', 'DBCLIENT_AUCTION_PURGE_FAKE',
+                             'DBCLIENT_SEND_AUCTIONSERVER_CMD'],
+        'map_server_and_client_changed': False, 'android_execution_validated': False}
+
+
 def reconstruct(root, base):
     """The three target files as the level-up DbServer source has them, plus ours applied."""
     pg = base['base_wine_build_input']['postgresql_build_input']
@@ -129,7 +155,8 @@ def expected_receipt(root=ROOT, base=None, bundle=None, layer=None):
         'source_sha256': inputs, 'patched_sha256': outputs, 'overlay_sha256': overlay_records(root),
         'built_target': 'DbServer', 'configuration': 'OptDebug', 'architecture': 'Win32',
         'postgresql_persistence_fixture': False, 'request_contract': request_contract(),
-        'idle_wait_contract': idle_wait_contract(), 'runtime_validation': 'unverified'}
+        'idle_wait_contract': idle_wait_contract(), 'local_market_contract': local_market_contract(),
+        'runtime_validation': 'unverified'}
 
 
 def receipts(source):
