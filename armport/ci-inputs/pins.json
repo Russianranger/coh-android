@@ -36,6 +36,23 @@
    "tree_sha256": "300dd843d056e108daa0da2f951ab222d0a00945fa46bbe18c47b5bdedd52a27"
   },
   {
+   "artifact": "armport-external-maps-dbserver",
+   "bytes": 1777487,
+   "files": 3,
+   "parts": [
+    {
+     "asset_id": 923716882,
+     "bytes": 1792000,
+     "name": "armport-external-maps-dbserver-51153610346.tar.000",
+     "sha256": "83f011ece78d959d030763c3ffcb9b9f145418012e703f88a94a604900de8174"
+    }
+   ],
+   "run_id": 51153610346,
+   "tar_bytes": 1792000,
+   "tar_sha256": "83f011ece78d959d030763c3ffcb9b9f145418012e703f88a94a604900de8174",
+   "tree_sha256": "88129523c5d98bf9624254b1600603c18ae16f5c86159d630129bdaf3dd84621"
+  },
+  {
    "artifact": "armport-server-donors",
    "bytes": 52230721,
    "files": 47,
