@@ -448,8 +448,30 @@ class WorktreeTests(unittest.TestCase):
         limited = guest.cache_inventory(private, guest.time.monotonic()+3, entry_limit=1)
         self.assertTrue(limited['truncated'])
         self.assertEqual(len(limited['files']), 1)
+        # 14.0.20: a link is named and never followed; it no longer ends the inventory. The ARM64
+        # client's tree links geobin and server to the imported game data (Thor, every session since
+        # 10-27: "Cache inventory: Linked private cache directory refused", and no inventory).
         (cache / 'linked.bin').symlink_to(cache / 'first.bin')
-        with self.assertRaises(guest.base.DiagnosticError): guest.cache_inventory(private, guest.time.monotonic()+3)
+        shared = self.root / 'imported'
+        (shared / 'geobin' / 'object_library').mkdir(parents=True)
+        (shared / 'geobin' / 'object_library' / 'huge.bin').write_bytes(b'x' * 100)
+        (shared / 'server' / 'bin').mkdir(parents=True)
+        (shared / 'server' / 'bin' / 'defs.bin').write_bytes(b'y' * 50)
+        (private / 'data' / 'geobin').symlink_to(shared / 'geobin')
+        (private / 'data' / 'server').symlink_to(shared / 'server')
+        (cache / 'folder').mkdir(); (cache / 'folder' / 'third.bin').write_bytes(b'12')
+        (cache / 'folder' / 'elsewhere').symlink_to(shared)
+        result = guest.cache_inventory(private, guest.time.monotonic()+3)
+        self.assertEqual({row['path'] for row in result['files']},
+                         {'data/bin/first.bin', 'data/bin/second.bin', 'data/bin/folder/third.bin'})
+        self.assertEqual(sorted(result['linked']),
+                         ['data/bin/folder/elsewhere', 'data/bin/linked.bin', 'data/geobin', 'data/server'])
+        self.assertEqual((result['linked_entries'], result['truncated'], result['format']), (4, False, 2))
+        self.assertNotIn('huge.bin', json.dumps(result)); self.assertNotIn('defs.bin', json.dumps(result))
+        # The whole data folder linked: every root is named once, nothing is entered.
+        other = self.root / 'other'; other.mkdir(); (other / 'data').symlink_to(private / 'data')
+        result = guest.cache_inventory(other, guest.time.monotonic()+3)
+        self.assertEqual((result['files'], result['linked'], result['linked_entries']), ([], ['data', 'data', 'data'], 3))
 
     def test_archive_traversal_server_and_wrong_donor_rejected(self):
         for name in ['../outside', 'MapServer.exe']:

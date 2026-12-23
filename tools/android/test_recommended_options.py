@@ -33,7 +33,10 @@ GETTERS = {
     'frameCap40': 'frameCap40Enabled', 'displayCompare': 'displayCompareEnabled',
     'gpuCheckMemory': 'gpuCheckMemoryEnabled', 'serverIdleRest': 'serverIdleRestEnabled',
     # 14.0.19: the auction house, answered by the database server.
-    'localMarket': 'localMarketEnabled'}
+    'localMarket': 'localMarketEnabled',
+    # 14.0.20: the zone server's patch 0005: two test options, and zone servers that survive their own checks.
+    'soloTaskForces': 'soloTaskForcesEnabled', 'teammates': 'teammatesEnabled',
+    'softServerChecks': 'softServerChecksEnabled'}
 
 
 class RecommendedOptions(unittest.TestCase):
@@ -66,26 +69,39 @@ class RecommendedOptions(unittest.TestCase):
         boxes = re.findall(r'(\w+)\.setOnCheckedChangeListener\(\(button,checked\)->\{ClientRuntime\.set\w+Enabled\(this,checked\);'
                            r'recommendedChanged\(\);\}\);', self.activity)
         ticked, unticked = self.screen_lists()
-        self.assertEqual(len(boxes), 34)
+        self.assertEqual(len(boxes), 37)
         self.assertEqual(sorted(boxes), sorted(ticked + unticked))
         self.assertEqual(sorted(boxes), sorted(GETTERS))
-        self.assertEqual(len(set(ticked + unticked)), 34)
+        self.assertEqual(len(set(ticked + unticked)), 37)
         # No option box changes without the line being read again.
         self.assertNotRegex(self.activity, r'->ClientRuntime\.set\w+Enabled\(this,checked\)\);')
 
     def test_the_lists_are_the_stored_defaults(self):
         stored, table = self.stored_defaults(), self.report_table()
         ticked, unticked = self.screen_lists()
-        self.assertEqual(len(table), 34)
+        self.assertEqual(len(table), 37)
         for box, getter in GETTERS.items():
             with self.subTest(box):
                 self.assertIn(getter, stored)
                 self.assertEqual(table[getter], stored[getter])
                 self.assertEqual(box in ticked, stored[getter][1])
                 self.assertEqual(box in unticked, not stored[getter][1])
-        self.assertEqual((len(ticked), len(unticked)), (21, 13))
-        # 14.0.19: the auction house is under test: off in a new install, and the guest is told.
-        self.assertEqual(stored['localMarketEnabled'], ('local-market', False))
+        self.assertEqual((len(ticked), len(unticked)), (23, 14))
+        # 14.0.19: the auction house, and the guest is told. 14.0.20: on in a new install (the owner
+        # went to the auction house on the Thor with the option still off and found it empty).
+        self.assertEqual(stored['localMarketEnabled'], ('local-market', True))
+        # 14.0.20: zone servers survive their own development checks (on: one such check ended Atlas
+        # Park's server on the Thor); solo task forces and teammates are under test (off).
+        self.assertEqual(stored['softServerChecksEnabled'], ('soft-server-checks', True))
+        self.assertEqual(stored['soloTaskForcesEnabled'], ('solo-task-forces', False))
+        self.assertEqual(stored['teammatesEnabled'], ('teammates', False))
+        for line in ('"COH_SOLO_TASK_FORCES="+(soloTaskForcesRequested?"1":"0")', '"COH_TEAMMATES="+(teammatesRequested?"1":"0")',
+                     '"COH_SOFT_SERVER_CHECKS="+(softServerChecksRequested?"1":"0")',
+                     'soloTaskForcesRequested=soloTaskForcesEnabled(context);teammatesRequested=teammatesEnabled(context);'
+                     'softServerChecksRequested=softServerChecksEnabled(context);',
+                     '.put("solo_task_forces_requested", soloTaskForcesRequested).put("teammates_requested", teammatesRequested)'
+                     '.put("soft_server_checks_requested", softServerChecksRequested)'):
+            self.assertIn(line, self.runtime)
         self.assertIn('"COH_LOCAL_MARKET="+(localMarketRequested?"1":"0")', self.runtime)
         self.assertIn('localMarketRequested=localMarketEnabled(context);', self.runtime)
         self.assertIn('.put("local_market_requested", localMarketRequested)', self.runtime)
@@ -166,9 +182,9 @@ class OptionCategories(unittest.TestCase):
                          'clientFolderIndex', 'clientAudio', 'stockTravel', 'earlyZone', 'spareZone', 'trustedBins',
                          'gameplay60', 'gpuCheckMemory', 'serverIdleRest', 'prootIoctlFilter', 'prootSocketFilter',
                          'prootCasefold', 'serverQuickStart', 'wineserverPathCache', 'physxCache', 'serverX87',
-                         'deferZoneLoads']),
+                         'deferZoneLoads', 'localMarket', 'softServerChecks']),
         ('Optional', ['keepPreviousZone', 'frameCap40']),
-        ('Test', ['missionMaps', 'unlockAll', 'primalist', 'supergroupBases', 'localMarket', 'displayCompare']),
+        ('Test', ['missionMaps', 'unlockAll', 'primalist', 'supergroupBases', 'soloTaskForces', 'teammates', 'displayCompare']),
         ('Experimental', ['prestartNextZone', 'idleResidentMaps', 'sharedHeap', 'glDirect', 'clientGroupBins']))
 
     @classmethod
@@ -203,7 +219,10 @@ class OptionCategories(unittest.TestCase):
         # 14.0.18: the display server's comparing path (the way back from whole frames) is here too:
         # "Restore recommended options" unticks it, and a test sheet says when to tick it.
         # 14.0.19: the auction house joins them, with a line that says what it needs to trade.
-        self.assertEqual(groups['Test'], ['missionMaps', 'unlockAll', 'primalist', 'supergroupBases', 'localMarket', 'displayCompare'])
+        # 14.0.20: the auction house is recommended now (its line stays under it); solo task forces and
+        # teammates are the new ones under test.
+        self.assertEqual(groups['Test'], ['missionMaps', 'unlockAll', 'primalist', 'supergroupBases', 'soloTaskForces', 'teammates', 'displayCompare'])
+        self.assertEqual(groups['Recommended'][-2:], ['localMarket', 'softServerChecks'])
         self.assertIn('marketUnlockNote.setVisibility(localMarket!=null&&localMarket.isChecked()', self.activity)
         self.assertIn('&&unlockAll!=null&&!unlockAll.isChecked()?View.VISIBLE:View.GONE);', self.activity)
         self.assertNotIn('Nothing is under test in this version.', self.page)

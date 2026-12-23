@@ -47,6 +47,7 @@ public final class ClientActivity extends Activity {
     private TextView recommendedStatus,optionsNotice;
     private CheckBox quickLogin,supergroupBases;private TextView basesServerNote;private TextView loginStatus;private EditText loginNameField,loginPasswordField;
     private CheckBox frameCap40,displayCompare,gpuCheckMemory,serverIdleRest,localMarket;private TextView marketUnlockNote;
+    private CheckBox soloTaskForces,teammates,softServerChecks;
     private CheckBox performanceGraphics,prootFastMode,prestartNextZone,trustedBins,gameplay60,idleResidentMaps,sharedServerData,clientSkipServerFolders,clientFolderIndex,clientAudio,sharedHeap,stockTravel,earlyZone,spareZone,glDirect,prootIoctlFilter,prootSocketFilter,prootCasefold,serverQuickStart,wineserverPathCache,physxCache,serverX87,deferZoneLoads,clientGroupBins,keepPreviousZone,missionMaps,unlockAll,primalist;
     private Spinner gpuProfile,clientArchitecture,clientScreen;
     private String screenShown; // 14.0.2: the saved game screen size the spinner shows; a session may change it (adoptGameScreen)
@@ -394,6 +395,20 @@ public final class ClientActivity extends Activity {
         deferZoneLoads.setChecked(ClientRuntime.deferZoneLoadsEnabled(this));
         deferZoneLoads.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setDeferZoneLoadsEnabled(this,checked);recommendedChanged();});
         controls.addView(deferZoneLoads);
+        // 14.0.19: the auction house, answered by the database server (two NPC traders). 14.0.20: recommended, on.
+        localMarket=new CheckBox(this);localMarket.setText("Auction house (NPC traders buy and sell at prices that move each in-game day; type /ah or visit an auctioneer; needs Unlock all content to trade)");
+        localMarket.setTextColor(Color.rgb(221,234,245));localMarket.setTextSize(13);
+        localMarket.setChecked(ClientRuntime.localMarketEnabled(this));
+        localMarket.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setLocalMarketEnabled(this,checked);recommendedChanged();});
+        controls.addView(localMarket);
+        marketUnlockNote=text("Auction house with Unlock all content unticked: you can look at prices, but the game will not let this account bid or sell. Tick Unlock all content.",12,false);
+        marketUnlockNote.setTextColor(Color.rgb(255,200,90));controls.addView(marketUnlockNote);
+        // 14.0.20: a zone server reports a failed development check and goes on (patch 0005; a server that knows the switch).
+        softServerChecks=new CheckBox(this);softServerChecks.setText("Zone servers survive their own checks (a zone server that fails one of its development checks reports it and goes on, as a live server did; unticked, it ends, and the session with it; needs Fast server)");
+        softServerChecks.setTextColor(Color.rgb(221,234,245));softServerChecks.setTextSize(13);
+        softServerChecks.setChecked(ClientRuntime.softServerChecksEnabled(this));
+        softServerChecks.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setSoftServerChecksEnabled(this,checked);recommendedChanged();});
+        controls.addView(softServerChecks);
         controls.addView(text("Performance graphics, ARM64 client: water effects, shadows, bloom and depth of field off; detail and resolution unchanged. x86 client: lower detail and a 600×450 world. Untick before launch to use the game's own graphics settings.",12,false));
         category(controls,"Optional","Works, at a cost. Your choice.");
         keepPreviousZone=new CheckBox(this);keepPreviousZone.setText("Keep the zone you just left loaded (about 1.2 GB more memory; needs the spare zone server)");
@@ -432,14 +447,17 @@ public final class ClientActivity extends Activity {
         // server keeps the game's ten-minute rule, and an added room can be lost when its server stops).
         basesServerNote=text("Supergroup bases with Fast server unticked: a room or item added to the base may not be saved. Tick Fast server.",12,false);
         basesServerNote.setTextColor(Color.rgb(255,200,90));controls.addView(basesServerNote);
-        // 14.0.19: the auction house, answered by the database server (two NPC traders).
-        localMarket=new CheckBox(this);localMarket.setText("Auction house (test; NPC traders buy and sell at prices that move each in-game day; type /ah or visit an auctioneer; needs Unlock all content to trade)");
-        localMarket.setTextColor(Color.rgb(221,234,245));localMarket.setTextSize(13);
-        localMarket.setChecked(ClientRuntime.localMarketEnabled(this));
-        localMarket.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setLocalMarketEnabled(this,checked);recommendedChanged();});
-        controls.addView(localMarket);
-        marketUnlockNote=text("Auction house with Unlock all content unticked: you can look at prices, but the game will not let this account bid or sell. Tick Unlock all content.",12,false);
-        marketUnlockNote.setTextColor(Color.rgb(255,200,90));controls.addView(marketUnlockNote);
+        // 14.0.20: two test options of the zone server (patch 0005): each only reaches a server that knows it.
+        soloTaskForces=new CheckBox(this);soloTaskForces.setText("Solo task forces (test; one hero may start a task force, strike force or trial that asks for a team, and its missions follow your difficulty settings; needs Fast server)");
+        soloTaskForces.setTextColor(Color.rgb(221,234,245));soloTaskForces.setTextSize(13);
+        soloTaskForces.setChecked(ClientRuntime.soloTaskForcesEnabled(this));
+        soloTaskForces.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setSoloTaskForcesEnabled(this,checked);recommendedChanged();});
+        controls.addView(soloTaskForces);
+        teammates=new CheckBox(this);teammates.setText("Teammates (test; the VIP Vendor in Atlas Park and Mercy Island has a Teammates page: a Tank, a Melee, a Ranged and a Support hero who fight at your side; needs Unlock all content)");
+        teammates.setTextColor(Color.rgb(221,234,245));teammates.setTextSize(13);
+        teammates.setChecked(ClientRuntime.teammatesEnabled(this));
+        teammates.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setTeammatesEnabled(this,checked);recommendedChanged();});
+        controls.addView(teammates);
         // 14.0.18: the display server sends whole frames; this box goes back to its comparing path.
         displayCompare=new CheckBox(this);displayCompare.setText("Send only changed screen areas (the display path up to 14.0.17; only if the picture misbehaves)");
         displayCompare.setTextColor(Color.rgb(221,234,245));displayCompare.setTextSize(13);
@@ -622,8 +640,8 @@ public final class ClientActivity extends Activity {
         controlsPreferences.edit().putInt(CONTROLS_PREFIX+"tab",index).apply();
     }
     /** The options as a new install has them: ticked, then unticked (ClientRuntime's defaults). */
-    private CheckBox[] recommendedTicked(){return new CheckBox[]{performanceGraphics,prootFastMode,sharedServerData,clientSkipServerFolders,clientFolderIndex,clientAudio,stockTravel,earlyZone,trustedBins,gameplay60,prootIoctlFilter,prootSocketFilter,prootCasefold,serverQuickStart,wineserverPathCache,physxCache,spareZone,serverX87,deferZoneLoads,gpuCheckMemory,serverIdleRest};}
-    private CheckBox[] recommendedUnticked(){return new CheckBox[]{prestartNextZone,idleResidentMaps,sharedHeap,glDirect,clientGroupBins,keepPreviousZone,frameCap40,missionMaps,unlockAll,primalist,supergroupBases,localMarket,displayCompare};}
+    private CheckBox[] recommendedTicked(){return new CheckBox[]{performanceGraphics,prootFastMode,sharedServerData,clientSkipServerFolders,clientFolderIndex,clientAudio,stockTravel,earlyZone,trustedBins,gameplay60,prootIoctlFilter,prootSocketFilter,prootCasefold,serverQuickStart,wineserverPathCache,physxCache,spareZone,serverX87,deferZoneLoads,gpuCheckMemory,serverIdleRest,localMarket,softServerChecks};}
+    private CheckBox[] recommendedUnticked(){return new CheckBox[]{prestartNextZone,idleResidentMaps,sharedHeap,glDirect,clientGroupBins,keepPreviousZone,frameCap40,missionMaps,unlockAll,primalist,supergroupBases,soloTaskForces,teammates,displayCompare};}
     private static String optionName(CheckBox box){String name=String.valueOf(box.getText());int cut=name.indexOf(" (");return cut>0?name.substring(0,cut):name;}
     /** The Optional category (owner, 2026-11-24): the owner's choice either way, so never "off recommended" on the screen. */
     private CheckBox[] optionalOptions(){return new CheckBox[]{keepPreviousZone,frameCap40};}

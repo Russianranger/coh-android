@@ -1077,7 +1077,8 @@ EXTERNAL_MAPS_BASE_EXECUTABLE = {'bytes': 1664512, 'sha256': 'ea1d43d7a1ed615593
 EXTERNAL_MAPS_BASE_LEVELUP_SHA256 = '034734e976f55ad1cddb360126b4455a204b58f329a3ea5f364ce7f62bd849cc'
 # 14.0.18: the layer also holds the main loop's idle wait (dbinit.c; COH_WINE_DB_IDLE_WAIT_MS, off without it).
 # 14.0.19: and the local market (wine_local_market.c; COH_WINE_DB_LOCAL_MARKET, off without it).
-EXTERNAL_MAPS_BUILD_INPUT_SHA256 = '2ccd585c3c8d51d68228267ef61586e7ba6fc051be4e15b70f5c870e3a52e817'
+# 14.0.20: and five database connections where the stock server opens 65 (Common/sql/sqlconn.h).
+EXTERNAL_MAPS_BUILD_INPUT_SHA256 = '677d5603b7cb27e9ee87b97bedf0e92abca51ec2f2c87df10a9af1d93507d40a'
 # 14.0.19: the app's "Auction house" option; the DbServer layer's three variables for it; the price
 # table the app carries (armport/server/local_market_prices.py) and the saved game's slots file.
 LOCAL_MARKET_ENV = 'COH_LOCAL_MARKET'
@@ -1090,6 +1091,54 @@ LOCAL_MARKET_PRICES = {'name': 'market-prices.txt', 'bytes': 2299233,
                        'sha256': '87af7839d7f0852daba915eb91e8ad56e34c6564446f0bbab805524916628745'}
 LOCAL_MARKET_SLOTS_NAME = 'local-market.txt'
 LOCAL_MARKET_PATH_LIMIT = 199           # the DbServer refuses a path of 200 characters or more
+# 14.0.20: the app's three test options for server patch 0005 (solo_play_environment).
+SOLO_TASK_FORCES_ENV = 'COH_SOLO_TASK_FORCES'
+TEAMMATES_ENV = 'COH_TEAMMATES'
+TEAMMATES_SELFTEST_ENV = 'COH_TEAMMATES_SELFTEST'          # CI only
+SOFT_SERVER_CHECKS_ENV = 'COH_SOFT_SERVER_CHECKS'
+
+
+def solo_play_environment(environment, map_package, *, vendor):
+    """14.0.20: the three test switches of server patch 0005, each only when its app option asks.
+
+    COH_SOLO_TASK_FORCES=1: one hero may start a task force and every task force scales.
+    COH_TEAMMATES=1: the VIP Vendor's Teammates page and the teammates' upkeep (only with the
+    vendor itself, where they are recruited). COH_SOFT_SERVER_CHECKS=1: a failed development
+    check is reported and survived. Only a zone server whose build says it knows the switches
+    is given any; another one runs as before. Never a reason to stop a start.
+    """
+    record = {'format': 1, 'scope': 'zone_servers', 'supported_by_the_server': False, 'applied': [], 'reason': None,
+              'solo_task_forces_requested': os.environ.get(SOLO_TASK_FORCES_ENV) == '1',
+              'teammates_requested': os.environ.get(TEAMMATES_ENV) == '1',
+              'soft_checks_requested': os.environ.get(SOFT_SERVER_CHECKS_ENV) == '1',
+              'teammates_selftest_requested': os.environ.get(TEAMMATES_SELFTEST_ENV) == '1'}
+    try:
+        import armport_server_metrics_contract as contract
+        if not isinstance(map_package, dict) or 'armport_server_metrics' not in map_package:
+            record['reason'] = 'no_metrics_mapserver'
+        elif not contract.solo_play_available():
+            record['reason'] = 'switches_not_in_admitted_build'
+        else:
+            record['supported_by_the_server'] = True
+            if record['solo_task_forces_requested']:
+                environment[contract.SOLO_TASK_FORCES_ENV] = '1'; record['applied'].append(contract.SOLO_TASK_FORCES_ENV)
+            if record['teammates_requested'] and vendor:
+                environment[contract.TEAMMATES_ENV] = '1'; record['applied'].append(contract.TEAMMATES_ENV)
+                if record['teammates_selftest_requested']:
+                    environment[contract.TEAMMATES_SELFTEST_ENV] = '1'; record['applied'].append(contract.TEAMMATES_SELFTEST_ENV)
+            elif record['teammates_requested']:
+                record['teammates_reason'] = 'the_vip_vendor_is_not_on'
+            if record['soft_checks_requested']:
+                environment[contract.SOFT_DEVASSERT_ENV] = '1'; record['applied'].append(contract.SOFT_DEVASSERT_ENV)
+            if not record['applied']:
+                record['reason'] = 'not_requested'
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, base.DiagnosticError) as error:
+        if isinstance(error, base.Cancelled):
+            raise
+        for name in ('ARMPORT_SOLO_TASK_FORCES', 'ARMPORT_TEAMMATES', 'ARMPORT_TEAMMATES_SELFTEST', 'ARMPORT_SOFT_DEVASSERT'):
+            environment.pop(name, None)
+        record.update(applied=[], reason='error', error_type=type(error).__name__)
+    return record
 
 
 def external_maps_build_input(build_input, bundle, levelup, external):
@@ -1231,6 +1280,8 @@ def install_manual_atlas_dbserver(assets, runtime, package):
                                       'idle_wait_contract': value['external_maps_build_input'].get('idle_wait_contract'),
                                       # 14.0.19: the layer's own auction house.
                                       'local_market_contract': value['external_maps_build_input'].get('local_market_contract'),
+                                      # 14.0.20: five database connections where the stock server opens 65.
+                                      'sql_connections_contract': value['external_maps_build_input'].get('sql_connections_contract'),
                                       'enabled': False}
     if value['role'] in reading:
         installed['levelup_ui_repair_save'] = value['levelup_ui_repair_build_input']['save_contract']
@@ -4303,7 +4354,8 @@ class LocalCharacterServer(login.LocalLoginServer):
         environment.pop('ARMPORT_TRUSTED_BINS', None)
         environment.pop(PHYSX_CACHE_VARIABLE, None)
         environment.pop(DEFER_ZONE_LOADS_VARIABLE, None)
-        for name in ('ARMPORT_UNLOCK_ALL', 'ARMPORT_PRIMALIST', 'ARMPORT_CREATION_SETS', 'ARMPORT_POWER_VENDOR', 'ARMPORT_VENDOR_SELFTEST', 'ARMPORT_LEVEL_COMMAND'):
+        for name in ('ARMPORT_UNLOCK_ALL', 'ARMPORT_PRIMALIST', 'ARMPORT_CREATION_SETS', 'ARMPORT_POWER_VENDOR', 'ARMPORT_VENDOR_SELFTEST', 'ARMPORT_LEVEL_COMMAND',
+                     'ARMPORT_SOLO_TASK_FORCES', 'ARMPORT_TEAMMATES', 'ARMPORT_TEAMMATES_SELFTEST', 'ARMPORT_SOFT_DEVASSERT'):
             environment.pop(name, None)
         unlock = {'format': 1, 'unlock_all_requested': os.environ.get('COH_UNLOCK_ALL') == '1',
                   'primalist_active': bool(getattr(self, 'primalist', False)),
@@ -4330,6 +4382,8 @@ class LocalCharacterServer(login.LocalLoginServer):
             if isinstance(error, base.Cancelled):
                 raise
             unlock['creation_sets_error'] = type(error).__name__
+        solo = solo_play_environment(environment, getattr(self, 'map_package', None),
+                                     vendor='ARMPORT_POWER_VENDOR' in unlock['applied'])
         emulation = apply_server_emulation(environment)
         deferred = {'format': 1, 'requested': defer_zone_loads_requested(), 'applied': False,
                     'environment_variable': DEFER_ZONE_LOADS_VARIABLE, 'scope': 'zone_servers_only',
@@ -4408,6 +4462,7 @@ class LocalCharacterServer(login.LocalLoginServer):
             report['server_emulation'] = emulation
             report['deferred_zone_load'] = deferred
             report['account_unlock'] = unlock
+            report['solo_play'] = solo
         return environment
 
     def start_map(self):

@@ -15,6 +15,12 @@ market itself; wine_local_market_db.c/.h, its join to the DbServer's packets;
 hooks in dbdispatch.c, dbinit.c and clientcomm.c). It is off unless
 COH_WINE_DB_LOCAL_MARKET=1 with a price table and a slots file path; otherwise
 every auction packet takes the path it took before.
+
+14.0.20 keeps four worker connections to the database and the foreground one
+(Common/sql/sqlconn.h, SQLCONN_MAX 4+1 for 64+1): the Thor's report of
+2026-12-22 shows 74 PostgreSQL processes and 67 DbServer threads for one hero.
+The workers are chosen by container id and wait on a semaphore; nothing else
+about them changes.
 """
 import argparse
 import hashlib
@@ -39,7 +45,8 @@ PATCH = 'patches/external-maps/0001-external-map-requests.patch'
 OVERLAY = 'database/external-maps/overlay'
 # 14.0.18: dbinit.c, the main loop's wait for the network (COH_WINE_DB_IDLE_WAIT_MS; off without it).
 # 14.0.19: clientcomm.c and dbdispatch.c, the local market's hooks (COH_WINE_DB_LOCAL_MARKET; off without it).
-PATCHED_FILES = ('DBServer/CMakeLists.txt', 'DBServer/src/clientcomm.c', 'DBServer/src/dbdispatch.c',
+# 14.0.20: Common/sql/sqlconn.h, four worker connections to the database where the stock server opens 64.
+PATCHED_FILES = ('Common/sql/sqlconn.h', 'DBServer/CMakeLists.txt', 'DBServer/src/clientcomm.c', 'DBServer/src/dbdispatch.c',
                  'DBServer/src/dbinit.c', 'DBServer/src/launchercomm.c', 'DBServer/src/mapxfer.c')
 OVERLAY_FILES = ('DBServer/src/wine_external_maps.c', 'DBServer/src/wine_external_maps.h',
                  'DBServer/src/wine_local_market.c', 'DBServer/src/wine_local_market.h',
@@ -94,6 +101,12 @@ def idle_wait_contract():
         'acknowledgement': 'COH_WINE_DB_IDLE_WAIT_MS active: the main loop waits for the network while nothing is pending, at most ms=',
         'one_millisecond_while': {'sql_in_flight_and_after_ms': 200, 'network_woke_the_loop_early_and_after_ms': 50},
         'a_packet_ends_the_wait': True, 'startup_loops_changed': False, 'android_execution_validated': False}
+
+
+def sql_connections_contract():
+    """14.0.20: how many connections this DbServer opens to the database (Common/sql/sqlconn.h)."""
+    return {'foreground': 1, 'workers': 4, 'stock_workers': 64, 'worker_chosen_by': 'container_id_modulo_workers',
+        'workers_wait_on': 'semaphore', 'switch': None, 'android_execution_validated': False}
 
 
 def local_market_contract():
@@ -156,6 +169,7 @@ def expected_receipt(root=ROOT, base=None, bundle=None, layer=None):
         'built_target': 'DbServer', 'configuration': 'OptDebug', 'architecture': 'Win32',
         'postgresql_persistence_fixture': False, 'request_contract': request_contract(),
         'idle_wait_contract': idle_wait_contract(), 'local_market_contract': local_market_contract(),
+        'sql_connections_contract': sql_connections_contract(),
         'runtime_validation': 'unverified'}
 
 

@@ -2043,9 +2043,99 @@ def local_market_requested():
     """14.0.19: the sessions CI runs with the app's "Auction house" option (the DbServer answers the
     auction house itself): the single-player probe's whenever it has "Unlock all content" (the game
     lets an account trade only with it), and the mission probe's (the Test options together, as the
-    owner plays). The other stages run as a new install does, with the option off."""
-    return ((single_player_probe_requested() and 'COH_UNLOCK_ALL=1' in single_player_probe_options())
+    owner plays).
+    14.0.20: the option is on by default in the app, so every session of the game's own zone travel
+    runs with it too, as a new install does."""
+    return (stock_travel_requested()
+            or (single_player_probe_requested() and 'COH_UNLOCK_ALL=1' in single_player_probe_options())
             or mission_probe_requested())
+
+
+SOLO_PLAY_OPTIONS = ('COH_SOLO_TASK_FORCES=1', 'COH_TEAMMATES=1', 'COH_TEAMMATES_SELFTEST=1')
+SOLO_PLAY_SWITCHES = ('ARMPORT_SOLO_TASK_FORCES', 'ARMPORT_TEAMMATES', 'ARMPORT_TEAMMATES_SELFTEST')
+SOFT_CHECKS_OPTION, SOFT_CHECKS_SWITCH = 'COH_SOFT_SERVER_CHECKS=1', 'ARMPORT_SOFT_DEVASSERT'
+TEAMMATE_ROLES = ('Tank', 'Melee', 'Ranged', 'Support')
+
+
+def solo_play_requested():
+    """14.0.20: the sessions CI runs with the app's two test options of server patch 0005 (solo task
+    forces, teammates) and the teammates' self-test: the single-player probe's, whose hero logs in
+    with the VIP Vendor on. The other stages run as a new install does: without the two, and with
+    the zone servers surviving their own checks (SOFT_CHECKS_OPTION, on by default in the app)."""
+    return single_player_probe_requested()
+
+
+def solo_play_record(report):
+    """The guest's record of those switches, wherever the session kept it."""
+    if not isinstance(report, dict):
+        return None
+    record = report.get('solo_play')
+    if not isinstance(record, dict):
+        record = next((section['solo_play'] for section in (report.get('character_creation'), report.get('character_reopen'))
+                       if isinstance(section, dict) and isinstance(section.get('solo_play'), dict)), None)
+    return record
+
+
+def solo_play_lines(report):
+    """What the session's zone servers said on their consoles, added up (None: this session kept no zone history)."""
+    history = ((report or {}).get('character_zoning') or {}).get('launch_history') if isinstance(report, dict) else None
+    rows = history.get('generations') if isinstance(history, dict) else None
+    if not isinstance(rows, list) or not rows:
+        return None
+    total = {'zone_servers': 0, 'teammates_made': 0, 'by_role': {}, 'selftests': [], 'auction_requests_refused': 0, 'last': []}
+    for row in rows:
+        lines = row.get('solo_play') if isinstance(row, dict) else None
+        if not isinstance(lines, dict) or type(lines.get('teammates_made')) is not int:
+            continue
+        total['zone_servers'] += 1
+        total['teammates_made'] += lines['teammates_made']
+        for role, count in (lines.get('teammates_made_by_role') or {}).items():
+            total['by_role'][role] = total['by_role'].get(role, 0) + count
+        total['selftests'] += [test for test in (lines.get('teammate_selftests') or []) if isinstance(test, dict)][:4]
+        total['auction_requests_refused'] += lines.get('auction_requests_refused') or 0
+        total['last'] = (lines.get('teammates_last') or [])[-4:] or total['last']
+    total['selftests'] = total['selftests'][:8]
+    return total
+
+
+def solo_play_summary(report):
+    """Bounded view for one notice: asked for, given, and what the zone servers made."""
+    record = solo_play_record(report)
+    if not isinstance(record, dict):
+        return None
+    result = {key: record.get(key) for key in ('supported_by_the_server', 'applied', 'reason', 'solo_task_forces_requested',
+                                               'teammates_requested', 'soft_checks_requested', 'teammates_reason', 'error_type')
+              if record.get(key) is not None}
+    lines = solo_play_lines(report)
+    if lines is not None:
+        result['zone_servers'] = lines
+    return result
+
+
+def require_solo_play(report, wanted=False, lines_required=False):
+    """A session CI runs with the three options must have given its zone servers all the switches,
+    and where it kept its zone servers' consoles (lines_required) the self-test must have recruited
+    all four roles for a hero and each must have been made: character_CreateArenaPet with a
+    definition of the game data, on the real server, for a real hero."""
+    record = solo_play_record(report)
+    if isinstance(record, dict) and record.get('soft_checks_requested') and record.get('supported_by_the_server'):
+        # Every session of the zoning flow asks for it, as the app does by default.
+        require(SOFT_CHECKS_SWITCH in (record.get('applied') or []),
+                'A zone server that knows ARMPORT_SOFT_DEVASSERT was not given it: ' + json.dumps(record)[:300])
+    if not wanted:
+        return record
+    require(isinstance(record, dict) and record.get('supported_by_the_server') is True
+            and set(SOLO_PLAY_SWITCHES) <= set(record.get('applied') or []),
+            'This session was to run with solo task forces and teammates and its zone servers were not given the switches: '
+            + json.dumps({key: (record or {}).get(key) for key in ('supported_by_the_server', 'applied', 'reason',
+                                                                    'teammates_reason', 'error_type')})[:400])
+    lines = solo_play_lines(report)
+    if lines_required or lines is not None:
+        require(isinstance(lines, dict) and any(test.get('roster') == 15 for test in lines['selftests']),
+                'No zone server recruited the four teammates for a hero (ARMPORT_TEAMMATE_V1 selftest): ' + json.dumps(lines)[:400])
+        require(lines['teammates_made'] >= len(TEAMMATE_ROLES) and set(lines['by_role']) == set(TEAMMATE_ROLES),
+                'The zone servers did not make a teammate of every role: ' + json.dumps(lines)[:400])
+    return record
 
 
 def single_player_summary(report):
@@ -2190,6 +2280,39 @@ def power_summary(report):
             if kept:
                 result['compiled_bins_kept'] = kept
     return result or None
+
+
+POSTGRES_PROCESS_LIMIT = 24
+
+
+def sql_connections_contract(report):
+    """The installed DbServer layer's own word on its database connections (14.0.20), or None."""
+    for key in ('character_creation', 'character_reopen'):
+        section = report.get(key) if isinstance(report, dict) else None
+        manual = section.get('manual_atlas_startup') if isinstance(section, dict) else None
+        layer = manual.get('external_maps') if isinstance(manual, dict) else None
+        if isinstance(layer, dict) and isinstance(layer.get('sql_connections_contract'), dict):
+            return layer['sql_connections_contract']
+    return None
+
+
+def require_few_database_processes(report):
+    """14.0.20: a DbServer whose layer says it opens four worker connections and one more must not have
+    PostgreSQL running a process for each of the stock server's 65. Thor, 2026-12-22: 74 PostgreSQL
+    processes for one player. Measured by the session itself (program_cpu, every 30 s): the
+    database's own half dozen and one for each connection. Sessions without that record, or with
+    another DbServer, are not judged."""
+    contract = sql_connections_contract(report)
+    samples = (((report or {}).get('character_zoning') or {}).get('program_cpu') or {}).get('samples') if isinstance(report, dict) else None
+    counts = [row['programs']['postgres'][0] for row in (samples or [])
+              if isinstance(row, dict) and isinstance((row.get('programs') or {}).get('postgres'), list)
+              and type(row['programs']['postgres'][0]) is int]
+    result = {'contract_workers': (contract or {}).get('workers'), 'samples': len(counts),
+              'postgres_processes_most': max(counts) if counts else None}
+    if isinstance(contract, dict) and contract.get('workers') == 4 and counts:
+        require(max(counts) <= POSTGRES_PROCESS_LIMIT,
+                'The DbServer says it opens five database connections and PostgreSQL ran %d processes' % max(counts))
+    return result
 
 
 def require_idle_wait_acknowledged(report):
@@ -2367,6 +2490,7 @@ def guest_timing_summary(evidence):
             result['single_player'] = single_player_summary(report)
             result['power'] = power_summary(report)
             result['market'] = market_summary(report)      # 14.0.19
+            result['solo_play'] = solo_play_summary(report)    # 14.0.20
             for key in ('character_creation', 'character_reopen'):
                 section = report.get(key)
                 if not isinstance(section, dict):
@@ -2425,12 +2549,13 @@ def timing_notices(timings, proot_seccomp, trusted_bins):
         single_player = original.get('single_player')
         power = original.get('power')
         market = original.get('market')
+        solo_play = original.get('solo_play')
         frame_caps = original.get('client_frame_caps')
         loads = original.get('client_zone_loads')
         zone_loads = original.get('zone_server_loads')
         for key, value in original.items():
             if key in detail or key in servers or key in ('client_zone_loads', 'zone_server_loads', 'single_player', 'power',
-                                                          'client_frame_caps', 'market'):
+                                                          'client_frame_caps', 'market', 'solo_play'):
                 continue
             if key in ('character_creation', 'character_reopen') and isinstance(value, dict):
                 value = dict(value)
@@ -2457,6 +2582,10 @@ def timing_notices(timings, proot_seccomp, trusted_bins):
         if market:
             lines.append(ci_notice({'session': name, 'market': market})
                          .replace('interactive result', 'local market ' + name, 1))
+        if solo_play and (solo_play.get('applied') or solo_play.get('zone_servers')):
+            # 14.0.20: the three test switches and what the zone servers made (teammates, refused auction requests).
+            lines.append(ci_notice({'session': name, 'solo_play': solo_play})
+                         .replace('interactive result', 'solo play ' + name, 1))
         if frame_caps:
             # Its own notice (the power notice is near the 4 KiB limit with the writer's record).
             lines.append(ci_notice({'session': name, 'client_frame_caps': frame_caps})
@@ -2745,6 +2874,9 @@ def main():
             # pending (only a DbServer whose layer names the variable is given it; see
             # require_idle_wait_acknowledged). Every trip of this session runs with it.
             command.insert(command.index('/usr/bin/python3'), 'COH_SERVER_IDLE_REST=1')
+            # 14.0.20: as the app by default: a zone server reports a failed development check and goes
+            # on (only a server whose build names the switch is given it; require_solo_play).
+            command.insert(command.index('/usr/bin/python3'), SOFT_CHECKS_OPTION)
             # 14.0.18: the client's frame cap file with the real client. CI's client runs at 10 FPS
             # (software), below which the app's holds (40, 10, 10) never are; so CI asks for 9 as the
             # player's cap and 8 while a zone loads: written, applied by the client, taken away,
@@ -2782,6 +2914,10 @@ def main():
         if local_market_requested():
             require(args.external_maps_dbserver is not None, 'The local market needs the external-maps DbServer')
             command.insert(command.index('/usr/bin/python3'), 'COH_LOCAL_MARKET=1')
+        if solo_play_requested():
+            # 14.0.20: as the app's three test options, and the zone servers' teammate self-test.
+            for option in SOLO_PLAY_OPTIONS:
+                command.insert(command.index('/usr/bin/python3'), option)
         if reopen.probe_requested(reopen.CONTROLLER_PROBE_ENV):
             # As the app's "ConsolePort-style controller" option: the client writes its state file.
             command.insert(command.index('/usr/bin/python3'), 'COH_CONSOLEPORT=1')
@@ -2811,6 +2947,8 @@ def main():
                               first, first_manifests[0], first_manifests[1], deadline)
         idle_wait = {'creation': require_idle_wait_acknowledged(created)}       # 14.0.18
         require_local_market(created, local_market_requested())                 # 14.0.19
+        require_solo_play(created, solo_play_requested())                       # 14.0.20
+        database = {'creation': require_few_database_processes(created)}
         if earlier_assets is not None:
             require(exchange_staged_files(assets, earlier_assets) == exchanged,
                     'Update probe: the staged folders changed during the first session')
@@ -2840,6 +2978,10 @@ def main():
                                second, runtime_manifest, client_manifest, deadline, reopening=True)
         idle_wait['reopen'] = require_idle_wait_acknowledged(reopened)
         require_local_market(reopened, local_market_requested())
+        require_solo_play(reopened, solo_play_requested(), lines_required=stock_travel_requested())
+        database['reopen'] = require_few_database_processes(reopened)
+        if any(row.get('samples') for row in database.values()):
+            result['database_processes'] = database
         if any(idle_wait.values()):
             result['dbserver_idle_wait'] = idle_wait
         after = reopen.persistent_profile_identity(args.work)

@@ -237,7 +237,12 @@ class DeviceWineProcessOwner(base.WineProcessOwner):
                              'worker_authentication_failures': 0,
                              'direct_pid_status_namespace_observations': 0,
                              'authenticated_namespace_alias_observations': 0,
-                             'unavailable_by_operation': {}, 'first_unavailable': None}
+                             'unavailable_by_operation': {}, 'first_unavailable': None,
+                             # 14.0.20 (see observe_live_lineage): what a sample left for the next one.
+                             'pending': [], 'pass_unavailable': False, 'partial_samples': 0, 'passes': 0}
+
+    # 14.0.20: set only on the copy one optional sample works with; cleanup never has one.
+    sample_memo = None
 
     def lineage_stat(self, path):
         def read():
@@ -276,7 +281,15 @@ class DeviceWineProcessOwner(base.WineProcessOwner):
             self.require_namespace_task_disappeared(path, exc)
         return {**status, 'namespace': namespace}
 
-    def diagnostic_lineage_identity(self):
+    def diagnostic_lineage_identity(self, fresh=False):
+        # 14.0.20: inside one optional sample (at most a second) the diagnostic's own identity is
+        # read once and once more when the sample ends, where each worker's proof read it eight
+        # times: on the Thor that was most of the 1.3 million files the supervisor opened in a
+        # 37 minute session (30,348 namespace proofs, about 19 opens each). The cleanup has no
+        # memo and reads it fresh at every step, as before.
+        memo = None if fresh else self.sample_memo
+        if memo is not None and 'identity' in memo:
+            return memo['identity']
         own = self.proc_root / 'self'
         try:
             identity, status = self.process_stat(own), self.status(own)
@@ -290,6 +303,8 @@ class DeviceWineProcessOwner(base.WineProcessOwner):
                 and identity['starttime'] == self.diagnostic_starttime
                 and identity['state'] != 'Z' and status['uid'] == self.real_uid,
                 'Wine lineage direct diagnostic identity changed')
+        if memo is not None:
+            memo['identity'] = (identity, status)
         return identity, status
 
     def authenticated_namespace_link(self, path, status):
@@ -344,13 +359,21 @@ class DeviceWineProcessOwner(base.WineProcessOwner):
         """
         own = self.proc_root / 'self'
         before, own_status = self.diagnostic_lineage_identity()
-        try:
-            own_namespace = self.authenticated_namespace_link(own, own_status)
-        except FileNotFoundError:
-            # Diagnostic identity absence must never escape as target-worker
-            # disappearance into inspect_dead_leader's benign exit handling.
-            require(self.diagnostic_lineage_identity() == (before, own_status),
-                    'Wine lineage diagnostic identity changed during namespace read')
+        memo = self.sample_memo
+        if memo is not None and 'own_namespace' in memo:
+            own_namespace = memo['own_namespace']        # the link's text, or None: this kernel shows none
+        else:
+            try:
+                own_namespace = self.authenticated_namespace_link(own, own_status)
+            except FileNotFoundError:
+                # Diagnostic identity absence must never escape as target-worker
+                # disappearance into inspect_dead_leader's benign exit handling.
+                require(self.diagnostic_lineage_identity() == (before, own_status),
+                        'Wine lineage diagnostic identity changed during namespace read')
+                own_namespace = None
+            if memo is not None:
+                memo['own_namespace'] = own_namespace
+        if own_namespace is None:
             own_view = own_status['namespace_pids']
             require(own_view in ([], [before['pid']])
                     and status['namespace_pids'] == ([] if not own_view else [status['pid']]),
@@ -423,51 +446,101 @@ class DeviceWineProcessOwner(base.WineProcessOwner):
         # incomplete observation from lending an old task a new proof.
         registry[key] = {'stat': group, 'status': group_status, 'workers': workers,
                          'prefix_sha256': hashlib.sha256(os.fsencode(prefix)).hexdigest()}
+        if self.sample_memo is not None:
+            self.sample_memo['written'].append(key)
 
     def observe_live_lineage(self, deadline, *, prefix):
-        """Optional, bounded health-loop observation; never delays gameplay on error."""
+        """Optional, bounded health-loop observation; never delays gameplay on error.
+
+        14.0.20. Thor, 2026-12-22: 152 of 155 samples ended on their one second, always in the same
+        place, because every sample began again at the first process; the processes after that
+        place were never looked at, and each sample cost its whole second (python3 was 37 to 64 %
+        of all the calls PRoot handled in every December session). Now a sample goes on where the
+        last one stopped (one pass over the process list may take several samples), a group that
+        does not fit in what is left of the second is the first thing the next sample looks at,
+        and the diagnostic's own identity is read once per sample (diagnostic_lineage_identity).
+        What a proof requires of a group and of each of its workers is unchanged.
+        """
         now = time.monotonic()
         if now < self.live_lineage['next_sample']:
             return
         self.live_lineage['next_sample'] = now + 5
         deadline = min(deadline, now + 1)
+        registry = self.live_lineage
         try:
             require(isinstance(prefix, str) and Path(prefix).is_absolute()
                     and 0 < len(os.fsencode(prefix)) <= 4096, 'Wine lineage prefix is invalid')
-            if self.live_lineage['prefix'] not in (None, prefix):
-                self.live_lineage['groups'].clear()
-                self.live_lineage['prefix'] = None
+            if registry['prefix'] not in (None, prefix):
+                registry['groups'].clear()
+                registry['prefix'] = None
+                registry['pending'] = []
                 require(False, 'Wine lineage configured prefix changed')
-            self.live_lineage['prefix'] = prefix
+            registry['prefix'] = prefix
             if not self.initialized:
                 self.initialize()
             observer = copy.copy(self)
             observer.receipt = copy.deepcopy(self.receipt)
             observer.dead_leaders, observer.owned_workers = set(self.dead_leaders), set(self.owned_workers)
+            observer.sample_memo = memo = {'written': []}
             unavailable = False
-            authentication_failures_before = self.live_lineage['worker_authentication_failures']
+            authentication_failures_before = registry['worker_authentication_failures']
+            pending = registry.get('pending') or []
+            if not pending:
+                # A new pass: the process list is read once, and worked through from its start.
+                for count, path in enumerate(self.proc_root.iterdir(), 1):
+                    require(count <= 65536, 'Wine lineage process inventory exceeds bound')
+                    if path.name.isdecimal():
+                        pending.append(int(path.name))
+                pending.sort(reverse=True)
+                registry['pass_unavailable'] = False
+            registry['pending'] = pending
             # This is an optional observation, not the authoritative cleanup
             # scan. A vanished/unreadable group must not prevent independent
             # live groups from acquiring their own complete ownership proof.
-            for count, path in enumerate(self.proc_root.iterdir(), 1):
-                require(count <= 65536, 'Wine lineage process inventory exceeds bound')
-                require(time.monotonic() < deadline, 'Wine lineage sampling timed out')
-                if not path.name.isdecimal() or int(path.name) in self.excluded:
+            out_of_time = False
+            while pending:
+                if time.monotonic() >= deadline:
+                    out_of_time = True
+                    break
+                pid = pending.pop()
+                if pid in self.excluded:
                     continue
                 try:
-                    identity = observer.inspect(int(path.name), deadline)
+                    identity = observer.inspect(pid, deadline)
                     if identity is not None:
                         observer.remember_live_group(identity, prefix, deadline)
                 except (OSError, ValueError, KeyError, IndexError, base.DiagnosticError) as exc:
+                    if time.monotonic() >= deadline:
+                        # Not a refusal: the second ran out inside this group. It is the first thing
+                        # the next sample looks at, with a whole second for it.
+                        pending.append(pid)
+                        out_of_time = True
+                        break
                     unavailable = True
                     self.record_lineage_unavailable(exc)
-            unavailable = unavailable or self.live_lineage['worker_authentication_failures'] != authentication_failures_before
-            if not unavailable:
-                self.live_lineage['samples'] += 1
-            else:
-                self.live_lineage['unavailable_samples'] += 1
+            # The identity every proof of this sample rests on is read once more, fresh. If it is
+            # not what the sample began with, nothing this sample wrote is kept.
+            if 'identity' in memo:
+                try:
+                    require(self.diagnostic_lineage_identity(fresh=True) == memo['identity'],
+                            'Wine lineage diagnostic identity changed during the sample')
+                except Exception:
+                    for key in memo['written']:
+                        registry['groups'].pop(key, None)
+                    raise
+            unavailable = unavailable or registry['worker_authentication_failures'] != authentication_failures_before
+            if unavailable:
+                registry['unavailable_samples'] += 1
+                registry['pass_unavailable'] = True
+            if out_of_time:
+                registry['partial_samples'] = registry.get('partial_samples', 0) + 1
+            elif not pending:
+                registry['passes'] = registry.get('passes', 0) + 1
+                if not registry['pass_unavailable']:
+                    registry['samples'] += 1
         except Exception as exc:
-            self.live_lineage['unavailable_samples'] += 1
+            registry['unavailable_samples'] += 1
+            registry['pass_unavailable'] = True
             self.record_lineage_unavailable(exc)
 
     def record_lineage_unavailable(self, error):
@@ -590,7 +663,8 @@ class DeviceWineProcessOwner(base.WineProcessOwner):
     def record_lineage_receipt(self):
         self.receipt['live_lineage_observation'] = {
             name: value for name, value in self.live_lineage.items()
-            if name not in ('groups', 'next_sample', 'prefix')}
+            if name not in ('groups', 'next_sample', 'prefix', 'pending', 'pass_unavailable')}
+        self.receipt['live_lineage_observation']['left_of_the_last_pass'] = len(self.live_lineage.get('pending') or [])
         self.receipt['live_lineage_observation']['authenticated_groups'] = len(self.live_lineage['groups'])
         self.receipt['live_lineage_observation']['authenticated_workers'] = sum(
             len(value['workers']) for value in self.live_lineage['groups'].values())

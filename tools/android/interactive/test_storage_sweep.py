@@ -111,7 +111,14 @@ public final class StorageSweepHost {
     fs.file(D+"/wine/drive_c/windows/system32/a.dll",3000000,9);fs.file(D+"/client-work-"+key24(1)+"/data/x",1000,9);
     fs.file(D+"/run.lock",0,9);fs.text(D+"/zone-request-options.json","{}",9);fs.file(D+"/physx-cooked/a.bin",600000,9);
     fs.file(D+"/shared-server-data-"+key24(7)+"/data/defs/x",100,9);fs.text(D+"/shared-server-data-"+key24(7)+".json","{}",9);
+    // The graphics check's Wine folders (14.0.20): 900 is the one its record names; 901 and 902 are what restarts of the device
+    // left; 903 was made by the newest session and is not named yet; 904 belongs to a record that names nothing here.
     fs.file(D+"/gpu-probe-prefix-"+key24(2)+"-"+sid(900)+"/system.reg",4000000,9);
+    fs.text(D+"/gpu-probe-prefix-"+key24(2)+".json","{\"format\": 1, \"policy\": \"x\", \"prefix\": \"gpu-probe-prefix-"+key24(2)+"-"+sid(900)+"\", \"state\": \"closed\"}",9);
+    fs.file(D+"/gpu-probe-prefix-"+key24(2)+".lock",0,9);
+    for(int n=901;n<=902;n++){String p=D+"/gpu-probe-prefix-"+key24(2)+"-"+sid(n);fs.file(p+"/system.reg",4000000,9);fs.file(p+"/drive_c/windows/system32/a.dll",970000000,9);fs.link(p+"/dosdevices/z:","/");fs.files.get(p).modified=9;}
+    fs.file(D+"/gpu-probe-prefix-"+key24(2)+"-"+sid(903)+"/system.reg",4000000,6000000);fs.files.get(D+"/gpu-probe-prefix-"+key24(2)+"-"+sid(903)).modified=6000000;
+    fs.file(D+"/gpu-probe-prefix-"+key24(3)+"-"+sid(904)+"/system.reg",4000000,9);
     // Six sessions, the sixth the newest.
     for(int n=1;n<=6;n++)session(fs,n,1000000L*n);
     // Server data copies. new: used by the newest session. lent: an older one whose data is in session 3's zone folder.
@@ -146,7 +153,11 @@ public final class StorageSweepHost {
     case "scan":{
       StorageSweep.Plan plan=scan(fs);
       List<String> ids=new ArrayList<>();for(StorageSweep.Item item:plan.items)ids.add(item.id);
-      need(ids.equals(Arrays.asList("runtime:runtime-"+OLD1,"runtime:runtime-"+OLD2,"downloads","reports","sessions","server-data","server-programs")),"items "+ids);
+      need(ids.equals(Arrays.asList("runtime:runtime-"+OLD1,"runtime:runtime-"+OLD2,"downloads","reports","sessions","server-data","graphics-check","server-programs")),"items "+ids);
+      // 14.0.20: the graphics check's folders that its record does not name and no recent session made; never the named one.
+      need(roots(plan,"graphics-check").equals(set(D+"/gpu-probe-prefix-"+key24(2)+"-"+sid(901),D+"/gpu-probe-prefix-"+key24(2)+"-"+sid(902),D+"/gpu-probe-prefix-"+key24(3)+"-"+sid(904))),"graphics check "+roots(plan,"graphics-check"));
+      need(plan.item("graphics-check").title.equals("Graphics check folders no longer used (3)")&&plan.item("graphics-check").suggested,plan.item("graphics-check").title);
+      need(plan.item("graphics-check").bytes>2*page(970000000L)&&plan.item("graphics-check").bytes<2*page(970000000L)+3*page(4000000)+40*4096,"graphics check bytes "+plan.item("graphics-check").bytes);
       // The folder that stopped every scan is opened and read; the scan goes on past one that never opens and says so.
       need(fs.opened.contains("m2/runtime-"+OLD1+"/rootfs/opt/coh-navigation")&&fs.opened.contains("m2/runtime-"+CUR+"/rootfs/opt/coh-navigation"),"mount points opened "+fs.opened);
       need(plan.notes.size()==1&&plan.notes.get(0).startsWith("Could not read m2/runtime-"+OLD2+"/pg/locked"),"notes "+plan.notes);
@@ -211,7 +222,7 @@ public final class StorageSweepHost {
       }
       // The plan that is left: the same scan, less what is gone.
       List<String> left=new ArrayList<>();for(StorageSweep.Item item:result.plan.items)left.add(item.id);
-      need(left.equals(Arrays.asList("runtime:runtime-"+OLD2,"downloads")),"left "+left);
+      need(left.equals(Arrays.asList("runtime:runtime-"+OLD2,"downloads","graphics-check")),"left "+left);
       need(result.plan.totalBytes==plan.totalBytes-result.removedBytes&&!result.plan.id.equals(plan.id),"plan after");
       need(StorageSweep.summary(result).startsWith("Removed ")&&!StorageSweep.summary(result).contains("could not"),StorageSweep.summary(result));
       // The pack object lost one name and is still in the store and the current runtime.
@@ -234,6 +245,29 @@ public final class StorageSweepHost {
       fs.stuck.clear();
       StorageSweep.Result again=StorageSweep.remove(fs,result.plan,StorageSweep.ids("sessions"),SHA,null);
       need(again.failures.isEmpty()&&again.removedItems.equals(Arrays.asList("sessions"))&&!fs.has(D+"/local-login-server-"+sid(4)),"second pass "+again.failures);
+      break;}
+    case "graphics":{
+      // 14.0.20. Removing the item takes the unnamed folders whole (the link named z: goes, not what it points at) and nothing else.
+      StorageSweep.Plan plan=scan(fs);
+      int saved=fs.under(D+"/android-local-login");
+      StorageSweep.Result result=StorageSweep.remove(fs,plan,StorageSweep.ids("graphics-check"),SHA,null);
+      need(result.failures.isEmpty()&&result.removedItems.equals(Arrays.asList("graphics-check"))&&result.removedBytes==plan.item("graphics-check").bytes,"removed "+result.failures);
+      for(int n:new int[]{901,902})need(fs.under(D+"/gpu-probe-prefix-"+key24(2)+"-"+sid(n))==0,"still there "+n);
+      need(fs.under(D+"/gpu-probe-prefix-"+key24(3)+"-"+sid(904))==0,"still there 904");
+      need(fs.has(D+"/gpu-probe-prefix-"+key24(2)+"-"+sid(900)+"/system.reg")&&fs.has(D+"/gpu-probe-prefix-"+key24(2)+"-"+sid(903)+"/system.reg")
+          &&fs.has(D+"/gpu-probe-prefix-"+key24(2)+".json")&&fs.has(D+"/gpu-probe-prefix-"+key24(2)+".lock")&&fs.under(D+"/android-local-login")==saved,"something kept was removed");
+      need(scan(fs).item("graphics-check")==null,"offered again");
+      // A record that cannot be read, or that names nothing: no folder of the check is offered at all.
+      for(String broken:new String[]{"not a record","{\"prefix\": \"gpu-probe-prefix-short\"}"}){
+        Fs other=thor();other.text(D+"/gpu-probe-prefix-"+key24(3)+".json",broken,9);
+        need(scan(other).item("graphics-check")==null,"offered beside an unreadable record: "+broken);
+      }
+      Fs large=thor();large.file(D+"/gpu-probe-prefix-"+key24(2)+".json",5000,9);
+      need(scan(large).item("graphics-check")==null,"offered beside a record too large to read");
+      // Fewer than three sessions: nothing is called unused yet.
+      Fs small=new Fs();small.text("m2/runtime-"+CUR+"/ready.json","{}",1);session(small,1,1000000);session(small,2,2000000);
+      small.file(D+"/gpu-probe-prefix-"+key24(2)+"-"+sid(901)+"/system.reg",4000000,9);
+      need(scan(small).items.isEmpty(),"offered from a small install");
       break;}
     case "sealed":{
       // A sealed server data folder (mode 0500 on the device): its members go once the owner may write to it again.
@@ -268,6 +302,7 @@ public final class StorageSweepHost {
           {"sessions",D+"/armport-client-"+sid(1)},{"sessions",D+"/gpu-profile-"+sid(1)+"-4"},{"sessions","client/state/client-evidence-"+sid(1)},
           {"server-data",D+"/character-server-data-"+key24(1)},{"server-data",D+"/character-server-data-"+key24(1)+"-"+sid(1)},{"server-data",D+"/character-server-data-"+key24(1)+".json"},
           {"server-data",D+"/local-login-server-"+sid(1)+"-zones"},{"server-programs",D+"/character-map-payload-00000000000000aa"},
+          {"graphics-check",D+"/gpu-probe-prefix-"+key24(2)+"-"+sid(901)},
           {"runtime:runtime-"+OLD1,"m2/runtime-"+OLD1},{"reports","client/reports/1795281910793-4c05134bff15"},
           {"downloads","m2/downloads/Windows runtime-"+String.join("",Collections.nCopies(64,"1"))+".tar.gz"}};
       for(String[] row:yes)need(StorageSweep.allowed(row[0],row[1],cur),"refused "+row[0]+" "+row[1]);
@@ -279,6 +314,8 @@ public final class StorageSweepHost {
           {"server-programs",D+"/local-login-payloads-0000000000000001"},{"server-programs",D+"/character-map-payload-00000000000000aa/MapServer.exe"},
           {"runtime:runtime-"+CUR,"m2/runtime-"+CUR},{"runtime:runtime-"+OLD1,"m2/runtime-"+OLD2},{"runtime:runtime-"+OLD1,"m2/runtime-"+OLD1+"/rootfs"},{"runtime:runtime-"+OLD1,"asset-packs/runtime-"+OLD1},
           {"reports","client/reports"},{"reports","client/latest-report.txt"},{"downloads","m2/downloads"},{"downloads","m2/downloads/notes.txt"},
+          {"graphics-check",D+"/gpu-probe-prefix-"+key24(2)+".json"},{"graphics-check",D+"/gpu-probe-prefix-"+key24(2)+".lock"},{"graphics-check",D+"/wine"},
+          {"graphics-check",D+"/gpu-probe-prefix-"+key24(2)+"-"+sid(901)+"/drive_c"},{"graphics-check",D+"/gpu-profile-"+sid(1)+"-1"},{"graphics-check","client/state/gpu-probe-prefix-"+key24(2)+"-"+sid(901)},
           {"saved-game",D+"/android-local-login"},{"everything",""},{"reports","/data/client/reports/1795281910793-4c05134bff15"}};
       for(String[] row:no)need(!StorageSweep.allowed(row[0],row[1],cur),"allowed "+row[0]+" "+row[1]);
       need(!StorageSweep.allowed("runtime:runtime-"+OLD1,"m2/runtime-"+OLD1,null),"a runtime without a known current one");
@@ -345,6 +382,7 @@ class StorageSweepTests(unittest.TestCase):
     def test_stop_ends_a_removal_and_a_scan_between_two_files(self): self.scenario('cancel')
     def test_nothing_is_offered_from_a_small_or_empty_install(self): self.scenario('few')
     def test_sizes_read_as_the_old_screen_showed_them(self): self.scenario('size')
+    def test_graphics_check_folders_its_record_no_longer_names_are_offered_and_the_named_one_never(self): self.scenario('graphics')
 
     def test_the_android_adapter_and_the_screen_use_these_rules(self):
         adapter = (JAVA / 'StorageSweepFiles.java').read_text()

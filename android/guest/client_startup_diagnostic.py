@@ -894,22 +894,44 @@ def console_identity(output, launch):
 
 
 def cache_inventory(work, deadline, entry_limit=4096):
-    """Inspect only private cache metadata, never walk or copy the loose inputs."""
-    result = {'format': 1, 'sampled_utc': base.utc(), 'entry_limit': entry_limit,
-              'files': [], 'roots': list(PRIVATE_CACHE_ROOTS), 'truncated': False}
-    pending = [work / 'data' / name for name in PRIVATE_CACHE_ROOTS]
+    """Inspect only private cache metadata, never walk or copy the loose inputs.
+
+    14.0.20: nothing is ever followed through a link, and a link no longer ends the inventory. The
+    ARM64 client's work tree links geobin and server to the imported game data, so every device
+    session since 10-27 recorded "Cache inventory: Linked private cache directory refused" and no
+    inventory at all. A linked root or folder is named under 'linked' and not entered; a linked
+    entry inside a private folder is named there too (the first 64).
+    """
+    result = {'format': 2, 'sampled_utc': base.utc(), 'entry_limit': entry_limit,
+              'files': [], 'roots': list(PRIVATE_CACHE_ROOTS), 'truncated': False,
+              'linked': [], 'linked_entries': 0}
+    def linked(path):
+        result['linked_entries'] += 1
+        if len(result['linked']) < 64:
+            result['linked'].append(Path(path).relative_to(work).as_posix())
+    data, pending = work / 'data', []
+    for name in PRIVATE_CACHE_ROOTS:
+        cursor = data
+        through = cursor if cursor.is_symlink() else None
+        for part in Path(name).parts:
+            if through is not None: break
+            cursor = cursor / part
+            if cursor.is_symlink(): through = cursor
+        if through is not None: linked(through)
+        else: pending.append(data / name)
     examined = 0
     while pending:
         directory = pending.pop()
-        require(not directory.is_symlink(), 'Linked private cache directory refused')
-        if not directory.exists(): continue
+        if not directory.is_dir(): continue
         with os.scandir(directory) as entries:
             for entry in entries:
                 if examined >= entry_limit or time.monotonic() >= deadline:
                     result['truncated'] = True
                     return result
                 examined += 1
-                require(not entry.is_symlink(), 'Linked private cache entry refused')
+                if entry.is_symlink():
+                    linked(entry.path)
+                    continue
                 info = entry.stat(follow_symlinks=False)
                 if stat.S_ISDIR(info.st_mode):
                     pending.append(Path(entry.path))
@@ -1395,7 +1417,8 @@ class ClientStartupDiagnostic(presentation.PresentationDiagnostic):
                 target = self.capture_dir / 'private-cache-inventory.json'
                 target.write_text(json.dumps(inventory, indent=2) + '\n', encoding='utf-8')
                 self.ctx.report['private_cache_inventory'] = {'path': target.name,
-                    'files': len(inventory['files']), 'truncated': inventory['truncated']}
+                    'files': len(inventory['files']), 'truncated': inventory['truncated'],
+                    'linked_entries': inventory['linked_entries']}
             except Exception as exc:
                 self.ctx.report.setdefault('observation_failures', []).append('Cache inventory: ' + str(exc))
             if not self.startup_complete and self.wine_started:

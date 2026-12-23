@@ -1,7 +1,7 @@
 name: ArmPort Thor APK (M5 candidate)
 
 # User-authorized M5 development: build and sign COH Atlas
-# Gameplay 14.0.19, the 0.13.36 app plus the ARM64 client option, for the M5
+# Gameplay 14.0.20, the 0.13.36 app plus the ARM64 client option, for the M5
 # Thor play test. Uploads a workflow artifact; publish_release=true (only for a
 # user-approved candidate) also publishes it as a GitHub pre-release.
 on:
@@ -249,7 +249,7 @@ jobs:
               'target', 'status', 'source_commit', 'ndk_version', 'compiler', 'files', 'patches',
               'ioctl_command_filter_patch', 'corresponding_sources')}))
           EOF
-      - name: Build and sign COH Atlas Gameplay 14.0.19
+      - name: Build and sign COH Atlas Gameplay 14.0.20
         env: {COH_INTERACTIVE_KEYSTORE_PASSWORD: android}
         run: |
           mkdir -p out/thor
@@ -276,7 +276,7 @@ jobs:
             --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
             --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --keystore "$RUNNER_TEMP/coh-retained-signing/coh-client-interactive.jks" \
-            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-14.0.19.apk "${server_args[@]}"
+            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-14.0.20.apk "${server_args[@]}"
       - name: Remove retained signing material
         if: always()
         run: rm -rf "$RUNNER_TEMP/coh-retained-signing"
@@ -304,7 +304,7 @@ jobs:
           EOF
       - uses: actions/upload-artifact@v4
         with:
-          name: coh-atlas-gameplay-14.0.19-apk
+          name: coh-atlas-gameplay-14.0.20-apk
           path: out/thor/
           retention-days: 30
           if-no-files-found: error
@@ -319,31 +319,84 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: coh-atlas-gameplay-14.0.19-apk
+          name: coh-atlas-gameplay-14.0.20-apk
           path: apk
-      - name: Publish the 14.0.19 release
+      - name: Publish the 14.0.20 release
         env: {GH_TOKEN: '${{ github.token }}'}
         run: |
           set -euo pipefail
           cd apk
-          test -f COH-Atlas-Gameplay-14.0.19.apk
-          sha256sum COH-Atlas-Gameplay-14.0.19.apk > COH-Atlas-Gameplay-14.0.19.apk.sha256
+          test -f COH-Atlas-Gameplay-14.0.20.apk
+          sha256sum COH-Atlas-Gameplay-14.0.20.apk > COH-Atlas-Gameplay-14.0.20.apk.sha256
           # The pack this APK pins (its build report's record names the pack's release).
           pack=$(python3 -c "import json, sys; r = json.load(open('thor-apk-build-report.json')).get('navigation_map_pack'); print('https://github.com/' + sys.argv[1] + '/releases/tag/' + r['release_tag'] if r else 'its release (see the test sheet)')" "$GITHUB_REPOSITORY")
           cat > notes.md <<EOF
-          COH Atlas Gameplay 14.0.19 for the AYN Thor: single-player City of Heroes, client and servers on the device.
+          COH Atlas Gameplay 14.0.20 for the AYN Thor: single-player City of Heroes, client and servers on the device.
 
           Source ${GITHUB_SHA} on ${GITHUB_REF_NAME}; APK run ${GITHUB_RUN_ID}; qualified app runtime ${M4_RUN_ID}.
           In-place update over the installed app; it keeps app data, the saved hero and imported assets.
-          The next release after 14.0.18 (Android version code 134 after 133), published as a full release like it.
+          The next release after 14.0.19 (Android version code 135 after 134), published as a full release like it.
 
-          New in 14.0.19 (owner, 2026-12-21: "a way to integrate an offline auction house that
+          New in 14.0.20 (owner, 2026-12-22: "the GPU folder fix, the two record fixes, the
+          background-work savings, and the two task force switches as a test option. Also work on
+          the framework for AI teammates that can be recruited from the VIP Vendors"; and on
+          14.0.19, 2026-12-23: "I attempted the auction house. But it did not list anything and
+          then the server/client crashed. Please fix in this next release as well"):
+          - The auction house is on by default. On the Thor its option was still off, and without
+            it the game's auction house has nobody to ask and lists nothing.
+          - Fixed: the crash there. A bid whose price or count is 0 failed one of the zone server's
+            development checks ("Assertion failed", AuctionClient.c line 1060), which ended the
+            server and the session. Such a request is now refused with a line in the game.
+          - New option "Zone servers survive their own checks" (on). This build of the game ends a
+            zone server at every failed development check; a live server reported it and went on.
+            With the option the zone server does the same. Unticked: as before.
+          - Fixed: the graphics check kept a new 0.97 GB Wine folder after every restart of the
+            device and removed none. With eight it kept none any more and paid the whole Wine
+            start at each check (25 s against 5): on the Thor at every check since 2026-12-15.
+            Folders the check no longer uses are removed at each launch once it is certain that
+            nothing runs in them (six seconds of a launch at most; what is left goes at the
+            next), and the storage screen lists them for removal at once.
+          - Fixed: two records of every export. The zone servers' console tails read "not
+            available" (the session collected its evidence twice and the second pass refused the
+            first one's files), and the client's cache inventory was refused for a linked folder.
+          - Less work in the background. (1) The check of which Wine processes are this session's
+            started at the first process every 15 s, ran out of its second at the same place (152
+            of 155 times on 2026-12-22) and read its own identity eight times for each of about
+            200 proofs; it goes on where it stopped and reads its identity once a sample. (2)
+            Navigation graphs are made ready ahead only for the zones a hero is likely to go to:
+            the last six entered and up to eight one step from the current zone (doors, monorail,
+            ferry). On 2026-12-22 the first session after the update made 40 in full, 231 s of
+            processor time, for three zones visited. A first trip to any other zone makes its
+            graph then (about 12 s, once per zone and app version). (3) The DbServer opens five
+            database connections where the stock server opens 65: 60 fewer PostgreSQL processes
+            and DbServer threads. Rebuilt DbServer (run __DBSERVER_RUN__).
+          - New test option "Solo task forces" (off): one hero may start a task force, strike force
+            or trial that asks for a team, and its missions follow the hero's difficulty settings
+            as ordinary missions do (an archvillain becomes an elite boss and a lone hero's bosses
+            lieutenants, unless those settings say otherwise). Not examined: missions that need
+            several heroes in several places at once.
+          - New test option "Teammates" (off): the VIP Vendor in Atlas Park and Mercy Island has a
+            Teammates page: Tank, Melee, Ranged, Support. A recruited teammate is one of the
+            game's own generic heroes (for a villain, generic villains) made the hero's pet: at
+            the hero's level, on the hero's side, with orders from the pet window; it comes to
+            other zones and into missions and is back 30 s after a defeat. A framework: the
+            teammates have the looks, names and powers those critters have in the game data.
+          - Rebuilt zone server: the three switches and the auction refusal are in the server
+            only; the game client is unchanged.
+          - Not shown in CI: a bid or a listing, so neither the refusal nor a first real trade (no
+            typed command places one; the refusal is read as text); a task force started alone;
+            a teammate in a fight, in a mission or across a zone trip. CI's zone servers do
+            recruit all four roles for a hero and make each one, on the real server; and the
+            teammates' upkeep is compiled and run on a desk against stand-ins for the engine.
+            Any saving on the Thor.
+
+          From 14.0.19 (owner, 2026-12-21: "a way to integrate an offline auction house that
           players can buy or sell that won't add too much overhead"; go-ahead 2026-12-22):
-          - New option "Auction house" (under Test, off). The DbServer answers the game's own
-            auction house window itself: no new program, no change to the game client or to the
-            zone server, and nothing of it runs while the option is off. Open the window with /ah
-            or at an auctioneer. Trading needs "Unlock all content" (the game lets an account
-            trade only with it); looking at prices does not.
+          - Option "Auction house". The DbServer answers the game's own auction house window
+            itself: no new program, no change to the game client or to the zone server, and
+            nothing of it runs while the option is off. Open the window with /ah or at an
+            auctioneer. Trading needs "Unlock all content" (the game lets an account trade only
+            with it); looking at prices does not.
           - NPC traders stand behind 40,044 items: invention salvage, recipes, crafted
             enhancements and inspirations. Each has a reference price built from the game's own
             data. The NPCs sell 15 % above it and buy 15 % below it, and both prices move by up
@@ -1045,7 +1098,7 @@ jobs:
           Unchanged: any character name the game accepts; every zone can start; at most two zone
           servers (three with the optional one); supergroup bases behind their Test option; the
           full-window view, gear button and controller.
-          Test sheet: THOR-TEST-14.0.19.md.
+          Test sheet: THOR-TEST-14.0.20.md.
           EOF
           if [ "$SERVER_OPTION" = true ]; then
             echo "Servers: the CI-built MapServer with trusted prepared data by default (device-run in 0.13.69); unticking Fast server runs the 0.13.36 MapServer." >> notes.md
@@ -1054,7 +1107,7 @@ jobs:
           else
             echo "Servers: shipping MapServer, so the prepared server caches still load. The Fast server option has no effect in this build." >> notes.md
           fi
-          gh release create "coh-atlas-gameplay-v14.0.19" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --latest --title "COH Atlas Gameplay 14.0.19" --notes-file notes.md \
-            COH-Atlas-Gameplay-14.0.19.apk COH-Atlas-Gameplay-14.0.19.apk.sha256
-          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v14.0.19"
+          gh release create "coh-atlas-gameplay-v14.0.20" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --latest --title "COH Atlas Gameplay 14.0.20" --notes-file notes.md \
+            COH-Atlas-Gameplay-14.0.20.apk COH-Atlas-Gameplay-14.0.20.apk.sha256
+          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v14.0.20"

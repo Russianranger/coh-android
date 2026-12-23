@@ -76,6 +76,23 @@ MISSION_GONE_PREFIX = 'ARMPORT_MISSION_GONE_V1'
 WAYPOINT_PATCH = 'c314b36b4909f7166ecb408c396e74cace05a657ab12cbf159a54602b79a7000'
 WAYPOINT_SOURCES = ('MapServer/src/beacon/beacon.c',)
 WAYPOINT_PREFIX = 'ARMPORT_WAYPOINT_V1'
+# 14.0.20 (patches/mapserver-single-player/0005): the server only, no client change. Off unless the
+# environment asks: ARMPORT_SOLO_TASK_FORCES=1 (one hero may start a task force that asks for a team,
+# and every task force scales like the game's own scalable ones: the hero's difficulty settings
+# decide about archvillains and bosses); ARMPORT_TEAMMATES=1 (the VIP Vendor has a Teammates page; a
+# recruited teammate is one of the game's generic hero or villain critters made the hero's pet,
+# kept at the hero's side on every map); ARMPORT_SOFT_DEVASSERT=1 (a failed development check is
+# reported and survived, as on a live server). Always on: an auction request that stores nothing
+# is refused, where it ended the map server (Thor, 2026-12-23: "Assertion failed", AuctionClient.c
+# line 1060). pnpc.c and dbcomm.c carry this patch after the unlock patch.
+SOLO_PLAY_PATCH = 'abcdc55856af53a039ff10f401e2efebe25c69bb8f1b932f3b5055c349b67100'
+SOLO_PLAY_SOURCES = ('MapServer/src/storyarc/contactDialog.c', 'MapServer/src/taskforce.c',
+                     'Common/auction/AuctionClient.c', 'libs/UtilitiesLib/src/utils/SuperAssert.c')
+SOLO_TASK_FORCES_ENV, TEAMMATES_ENV, SOFT_DEVASSERT_ENV = 'ARMPORT_SOLO_TASK_FORCES', 'ARMPORT_TEAMMATES', 'ARMPORT_SOFT_DEVASSERT'
+TEAMMATES_SELFTEST_ENV = 'ARMPORT_TEAMMATES_SELFTEST'
+TEAMMATE_PREFIX = 'ARMPORT_TEAMMATE_V1'
+TEAMMATE_ROLES = ('Tank', 'Melee', 'Ranged', 'Support')
+AUCTION_REQUEST_PREFIX = 'ARMPORT_AUCTION_REQUEST_V1'
 CLIENT_READY_PREFIX = 'ARMPORT_CLIENT_READY_V1'
 # Opt-in ARMPORT_SPARE_FILE early zone server (patches/mapserver-zone-travel), off unless
 # the guest sets the variable: shared loading first, then a wait for the map id and cookie.
@@ -283,6 +300,7 @@ def _authenticate(path, package):
     account_unlock_changed(build)
     mission_return_changed(build)
     waypoint_changed(build)
+    solo_play_changed(build)
     return previous, _proof(value, build, previous)
 
 
@@ -496,6 +514,62 @@ def waypoint_changed(build):
             and mission_return_changed(build)),         # parseClientInput.c carries all three changes
             'Metrics build changed the nearest beacon or the waypoint answer outside the reviewed waypoint patch')
     return changed
+
+
+def solo_play_changed(build):
+    """True only for the reviewed 14.0.20 server patch: three switches (off unless the environment asks) and
+    the refusal of an auction request that stores nothing."""
+    source = build.get('build_input', {})
+    patched = source.get('patched_sha256', {})
+    entry = source.get('contract', {}).get('solo_play')
+    changed = (any(name in patched for name in SOLO_PLAY_SOURCES) or 'solo_play_patch' in source
+               or entry is not None)
+    solo = entry.get('solo_task_forces') if isinstance(entry, dict) else None
+    team = entry.get('teammates') if isinstance(entry, dict) else None
+    size = solo.get('team_size') if isinstance(solo, dict) else None
+    scaling = solo.get('scaling') if isinstance(solo, dict) else None
+    upkeep = team.get('upkeep') if isinstance(team, dict) else None
+    soft = entry.get('soft_development_checks') if isinstance(entry, dict) else None
+    auction = entry.get('auction_request') if isinstance(entry, dict) else None
+    require(not changed or (all(name in patched for name in SOLO_PLAY_SOURCES)
+            and source.get('solo_play_patch') == {
+                'path': 'patches/mapserver-single-player/0005-solo-play-and-auction-request.patch',
+                'sha256': SOLO_PLAY_PATCH}
+            and isinstance(size, dict) and isinstance(scaling, dict) and isinstance(upkeep, dict)
+            and isinstance(soft, dict) and isinstance(auction, dict)
+            and entry.get('environment_variables') == [SOLO_TASK_FORCES_ENV, TEAMMATES_ENV, SOFT_DEVASSERT_ENV]
+            and soft.get('function') == 'assertIsDevelopmentMode' and soft.get('other_assertions_changed') is False
+            and auction.get('function') == 'VerifyAddInvItem'
+            and auction.get('refused_before_the_development_check') == 'stores_nothing_or_both'
+            and auction.get('record_prefix') == AUCTION_REQUEST_PREFIX
+            and auction.get('accepted_requests_changed') is False
+            and entry.get('enabled_value') == '1' and entry.get('disabled_by_default') is True
+            and entry.get('client_changed') is False
+            and size.get('function') == 'PlayerCantFormTaskForce' and size.get('check_left_out') == 'CANTTF_TEAMTOOSMALL'
+            and size.get('other_requirements_changed') is False
+            and scaling.get('function') == 'TaskForceIsScalable' and scaling.get('true_for') == 'every_task_force'
+            and team.get('recruited_at') == 'the_vip_vendor' and team.get('roles') == list(TEAMMATE_ROLES)
+            and team.get('made_by') == 'character_CreateArenaPet'
+            and team.get('level') == 'the_heros_combat_level'
+            and team.get('roster_kept_in') == 'bits_8_to_11_of_the_vendor_tokens_value'
+            and upkeep.get('function') == 'armportTeammatesTick' and upkeep.get('called_from') == 'dbComm'
+            and team.get('record_prefix') == TEAMMATE_PREFIX
+            and team.get('selftest_variable') == TEAMMATES_SELFTEST_ENV
+            and team.get('data_files_changed') is False
+            and entry.get('gameplay_decisions_changed_when_unset') is False
+            and account_unlock_changed(build)),         # pnpc.c and dbcomm.c carry both patches
+            'Metrics build changed task forces or teammates outside the reviewed solo play patch')
+    return changed
+
+
+def solo_play_available():
+    """Whether the admitted metrics MapServer reads ARMPORT_SOLO_TASK_FORCES, ARMPORT_TEAMMATES and
+    ARMPORT_SOFT_DEVASSERT (and refuses an empty auction request instead of ending)."""
+    try:
+        _, build, _, _ = load_binding()
+        return solo_play_changed(build)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 def account_unlock_available():

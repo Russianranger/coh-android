@@ -366,12 +366,18 @@ class AppAndCi(unittest.TestCase):
         self.assertEqual(stage_app_assets.local_market_table(), {'market-prices.txt': prices.committed_table()})
         self.assertIn('market-prices.txt', build_thor_apk.ADDED_RUNTIME)
         self.assertEqual((build_thor_apk.VERSION_NAME, build_thor_apk.VERSION_CODE, build_thor_apk.APK_NAME),
-                         ('14.0.19', 134, 'COH-Atlas-Gameplay-14.0.19.apk'))
+                         ('14.0.20', 135, 'COH-Atlas-Gameplay-14.0.20.apk'))
         stage = (ROOT / 'armport/app/stage_app_assets.py').read_text()
         self.assertIn('generated.update(market_payload)\n    zone_payloads = zone_payloads + tuple(market_payload)', stage)
         activity = (JAVA / 'ClientActivity.java').read_text()
-        self.assertIn('localMarket.setText("Auction house (test; NPC traders buy and sell at prices that move each in-game day; '
+        self.assertIn('localMarket.setText("Auction house (NPC traders buy and sell at prices that move each in-game day; '
                       'type /ah or visit an auctioneer; needs Unlock all content to trade)");', activity)
+        # 14.0.20: on by default (owner on the Thor, 2026-12-23, option still off: "it did not list anything").
+        runtime = (JAVA / 'ClientRuntime.java').read_text()
+        self.assertIn('.getBoolean("local-market", true);', runtime)
+        self.assertIn('{"local-market",localMarketEnabled(context),true}', runtime)
+        ticked = activity[activity.index('private CheckBox[] recommendedTicked()'):activity.index('private CheckBox[] recommendedUnticked()')]
+        self.assertIn('localMarket', ticked)
         self.assertIn('ClientRuntime.setLocalMarketEnabled(this,checked);recommendedChanged();', activity)
         # The table is pinned by its bytes: git must never change its line ends (a Windows
         # checkout would). The build job's partial checkout has no .gitattributes file to read
@@ -408,7 +414,11 @@ class AppAndCi(unittest.TestCase):
         self.assertIn("        if local_market_requested():\n            require(args.external_maps_dbserver is not None, "
                       "'The local market needs the external-maps DbServer')\n"
                       "            command.insert(command.index('/usr/bin/python3'), 'COH_LOCAL_MARKET=1')\n", source)
-        with patch.dict(os.environ, clean):
+        # 14.0.20: and every session of the game's own zone travel, as the app's default now is.
+        with patch.dict(os.environ, dict(clean, COH_STOCK_TRAVEL='1')):
+            self.assertTrue(host.local_market_requested())
+            self.assertFalse(reopen.market_probe_requested())
+        with patch.dict(os.environ, dict(clean, COH_STOCK_TRAVEL='')):
             self.assertFalse(host.local_market_requested() or reopen.market_probe_requested())
             self.assertNotIn('/ah', [action[1] for action in reopen.stock_travel_actions() if action[0] == 'command'])
 

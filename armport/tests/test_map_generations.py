@@ -83,6 +83,60 @@ class GenerationHistoryTests(unittest.TestCase):
         self.assertFalse(report['generations'][0]['console']['available'])
         self.assertFalse((self.target / record['console_member']).exists())
 
+    def test_a_second_collection_replaces_the_tails_this_history_wrote(self):
+        # 14.0.20. A session collects twice: when the diagnostic saves its evidence and again once
+        # the servers have stopped. Thor, every report since 10-27: the second found the first one's
+        # files and every generation read console available false, reason DiagnosticError.
+        atlas, kings = owned(self.root, 1, 101), owned(self.root, 5, 102)
+        self.history.observe(1, atlas, 0); self.history.observe(5, kings, 1)
+        first = self.history.collect(self.target, {1: atlas, 5: kings}, kings['process'], [])
+        self.assertTrue(first['complete'])
+        self.assertEqual([row['console']['replaced_earlier_export'] for row in first['generations']], [False, False])
+        kings['process'].output.extend(b'the last line, printed while the server stopped\n')
+        second = self.history.collect(self.target, {1: atlas, 5: kings}, kings['process'], [])
+        self.assertTrue(second['complete'])
+        self.assertEqual([row['console']['available'] for row in second['generations']], [True, True])
+        self.assertEqual([row['console']['replaced_earlier_export'] for row in second['generations']], [True, True])
+        member = second['generations'][1]['launch']['console_member']
+        self.assertEqual((self.target / member).read_text(),
+                         'one complete line\nthe last line, printed while the server stopped\n')
+        self.assertEqual(sorted(path.name for path in self.target.iterdir()),
+                         sorted(row['launch']['console_member'] for row in second['generations']))
+        third = self.history.collect(self.target, {1: atlas, 5: kings}, kings['process'], [])    # and again
+        self.assertTrue(third['complete'])
+
+    def test_a_file_this_history_did_not_write_is_still_refused(self):
+        row = owned(self.root, 1, 101)
+        record = self.history.observe(1, row, 0)
+        path = self.target / record['console_member']
+        path.write_text('somebody else\'s file')
+        report = self.history.collect(self.target, {1: row}, row['process'], [])
+        self.assertEqual(report['generations'][0]['console'], {'available': False, 'reason': 'DiagnosticError'})
+        self.assertEqual(path.read_text(), 'somebody else\'s file')
+        path.unlink()
+        self.assertTrue(self.history.collect(self.target, {1: row}, row['process'], [])['complete'])
+        # Replaced between two collections by another file, by a link, or given a second name: refused, untouched.
+        elsewhere = self.root / 'elsewhere.txt'; elsewhere.write_text('kept')
+        for change in ('replaced', 'linked', 'second_name'):
+            with self.subTest(change=change):
+                history = zoning.MapLaunchHistory(SESSION)
+                target = self.root / change; target.mkdir()
+                record = history.observe(1, row, 0)
+                self.assertTrue(history.collect(target, {1: row}, row['process'], [])['complete'])
+                path = target / record['console_member']
+                if change == 'replaced':
+                    path.unlink(); path.write_text('another file of the same name')
+                elif change == 'linked':
+                    path.unlink(); path.symlink_to(elsewhere)
+                else:
+                    (target / 'second-name.txt').hardlink_to(path)
+                before = path.read_text()
+                report = history.collect(target, {1: row}, row['process'], [])
+                self.assertEqual(report['generations'][0]['console'], {'available': False, 'reason': 'DiagnosticError'})
+                self.assertFalse(report['complete'])
+                self.assertEqual(path.read_text(), before)
+                self.assertEqual(elsewhere.read_text(), 'kept')
+
     def test_exhaustion_and_malformed_observations_are_diagnostic_only(self):
         for index in range(self.history.LIMIT):
             self.assertIsNotNone(self.history.observe(1, owned(self.root, 1, 100 + index), 0))

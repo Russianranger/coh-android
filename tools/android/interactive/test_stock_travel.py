@@ -320,7 +320,9 @@ class StockTravelTests(unittest.TestCase):
         """A warm spare of the shared zone tree; `results` answers install_zone_beacon_graph by map id."""
         value, started = self.spare_instance(**kwargs)
         value.zone_tree_prepared = {'runtime': Path('/zones'), 'preparation': {'beacon_graph': {}}}
-        value.zone_graph_order = Mock(side_effect=lambda near: list(order))
+        # 14.0.20: which zones are done ahead is graphs_ahead_order's (the likely ones; its own tests
+        # are in test_zone_neighbours). These tests are about how one is done: `order` stands for it.
+        value.graphs_ahead_order = Mock(side_effect=lambda near: list(order))
         value._graphs_ahead_must_yield = Mock(return_value=False)
         value.ctx.check = lambda: None
         calls = []
@@ -354,7 +356,7 @@ class StockTravelTests(unittest.TestCase):
         self.assertEqual([call[0] for call in calls], [72])
         self.assertEqual(calls[0][1], Path('/zones'))
         self.assertIsInstance(calls[0][2], zoning.GraphsAheadContext)
-        value.zone_graph_order.assert_called_once_with(1)                      # by distance from the hero's zone
+        value.graphs_ahead_order.assert_called_once_with(1)                    # for the zone the hero is in
         self.tick(value)                                      # 71 is known this session, 1 is running: 73 next
         self.assertEqual([call[0] for call in calls], [72, 73])
         self.assertIs(calls[1][3], calls[0][3])               # one pass shares the directory rows it has read
@@ -464,10 +466,10 @@ class StockTravelTests(unittest.TestCase):
         self.assertEqual(failing.spare_report['graphs_checked_ahead'], [{'map_id': None, 'status': 'error', 'error_type': 'OSError', 'error': 'gone'}])
         self.assertIsNotNone(failing.spare)
         listing, calls = self.ahead_instance([73], {73: dict(self.REUSED)})
-        listing.zone_graph_order = Mock(side_effect=AttributeError('no assets'))
+        listing.graphs_ahead_order = Mock(side_effect=AttributeError('no assets'))
         for _ in range(3):
             self.tick(listing)
-        self.assertEqual((calls, listing.zone_graph_order.call_count), ([], 1))
+        self.assertEqual((calls, listing.graphs_ahead_order.call_count), ([], 1))
 
     def test_the_yield_probe_sees_an_untaken_zone_request_and_a_save_request(self):
         import tempfile

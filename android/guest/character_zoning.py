@@ -151,6 +151,11 @@ PRESSURE_LOW_ROOMY_MIB = 7168
 # local_character_server.zone_graph_order: receipt checks first (one pass shares the directory
 # rows), then full installs, each stopped at once by a zone request or a save request
 # (GraphsAheadContext) and followed by a pause of twice its own length.
+# 14.0.20: not every zone any more. Thor 14.0.18 (20261222-230011): 42 zones, 40 of them in full,
+# 231 s of processor time and 493 s of work for three zones visited (a new app version has a
+# new server data folder, so no stored result carried over). Now the zones a hero is likely to
+# travel to (zone_travel.likely_zones: the last zones this install's heroes entered, then the
+# zones one step from where the hero is), worked out again when the hero is in another zone.
 SPARE_GRAPHS_AHEAD_ROWS_SECONDS = 60      # how long one pass's directory rows are reused
 SPARE_GRAPHS_AHEAD_YIELD_SECONDS = 0.25   # how often the work asks whether it must stop
 SPARE_GRAPHS_AHEAD_RETRY_SECONDS = 20     # after it was stopped
@@ -614,6 +619,41 @@ def waypoint_answers(output):
             'no_path': sum(1 for groups in found if groups[7] == b'0' and groups[8] == b'0'),
             'last': [row(groups) for groups in found[-WAYPOINT_ROWS:]],
             'last_to_a_door': [row(groups) for groups in doors[-WAYPOINT_ROWS:]]}
+
+
+# 14.0.20 (patches/mapserver-single-player/0005): a zone server's line for every teammate it makes,
+# its one self-test line (CI), and its line for an auction request it refused because it stored
+# nothing (the request that ended Atlas Park's server on the Thor, 2026-12-23). Evidence only.
+TEAMMATE_MADE = re.compile(rb'^ARMPORT_TEAMMATE_V1 made db_id=([1-9][0-9]{0,9}) role=(Tank|Melee|Ranged|Support)'
+                           rb' level=([1-9][0-9]?) def=(Generic(?:Heroes|Villains)_[A-Za-z0-9_-]{1,64})'
+                           rb' made=([0-9]{1,6}) removed=([0-9]{1,6})\r?$', re.M)
+TEAMMATE_SELFTEST = re.compile(rb'^ARMPORT_TEAMMATE_V1 selftest db_id=([1-9][0-9]{0,9}) roster=([0-9]{1,2})'
+                               rb' level=([1-9][0-9]?) villain=([01])\r?$', re.M)
+AUCTION_REFUSED = re.compile(rb'^ARMPORT_AUCTION_REQUEST_V1 refused inf=(-?[0-9]{1,10}) items=(-?[0-9]{1,10})'
+                             rb' price=(-?[0-9]{1,10}) other=(-?[0-9]{1,10}) from_server=([01])\r?$', re.M)
+SOLO_PLAY_ROWS = 8
+
+
+def solo_play_lines(output):
+    """What one zone server's console says of teammates and refused auction requests (bounded)."""
+    made = [match.groups() for match in TEAMMATE_MADE.finditer(output)]
+    tests = [match.groups() for match in TEAMMATE_SELFTEST.finditer(output)]
+    refused = [match.groups() for match in AUCTION_REFUSED.finditer(output)]
+    roles = {}
+    for groups in made:
+        roles[groups[1].decode()] = roles.get(groups[1].decode(), 0) + 1
+    return {'is_success_proof': False,
+            'teammates_made': len(made), 'teammates_made_by_role': roles,
+            'teammates_removed': int(made[-1][5]) if made else 0,
+            'teammates_last': [{'db_id': int(g[0]), 'role': g[1].decode(), 'level': int(g[2]), 'definition': g[3].decode()}
+                               for g in made[-SOLO_PLAY_ROWS:]],
+            'teammate_selftests': [{'db_id': int(g[0]), 'roster': int(g[1]), 'level': int(g[2]), 'villain': g[3] == b'1'}
+                                   for g in tests[:SOLO_PLAY_ROWS]],
+            'auction_requests_refused': len(refused),
+            'auction_requests_refused_last': [{'inf': int(g[0]), 'items': int(g[1]), 'price': int(g[2]), 'other': int(g[3]),
+                                               'from_server': g[4] == b'1'} for g in refused[-SOLO_PLAY_ROWS:]]}
+
+
 CONSOLE_READY_PREFIX = b'ARMPORT_CLIENT_READY_V1 utc_ms='
 # Extra inspections one session may run for new resume lines (a trip prints one; 256 trips).
 READY_PEEK_LIMIT = 256
@@ -914,9 +954,19 @@ class MapLaunchHistory:
     def __init__(self, session):
         self.session, self._launches = session, ()
         self.errors, self.omitted = {}, 0
+        # 14.0.20: the tails this history wrote itself, path -> identity_of(). A session collects its
+        # evidence twice (when the diagnostic saves it, and again once the servers have stopped), and
+        # the second collection found the first one's files and refused every tail: Thor, every report
+        # since 10-27 reads console available false, reason DiagnosticError, for all generations.
+        self._exported = {}
 
     def unavailable(self, reason):
         self.errors[reason] = min(self.errors.get(reason, 0) + 1, 65535)
+
+    @staticmethod
+    def identity_of(info):
+        # The inode alone is not enough: a file system hands a freed number to the next file made.
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
     def observe(self, map_id, owned, epoch):
         try:
@@ -979,6 +1029,10 @@ class MapLaunchHistory:
             except Exception as error:
                 row['waypoints'] = {'count': None, 'reason': type(error).__name__}
             try:
+                row['solo_play'] = solo_play_lines(process.output)      # 14.0.20
+            except Exception as error:
+                row['solo_play'] = {'teammates_made': None, 'reason': type(error).__name__}
+            try:
                 output = process.output
                 require(getattr(process, 'process', None) is child and output is capture,
                         'Launch process or capture was replaced')
@@ -999,9 +1053,19 @@ class MapLaunchHistory:
                 text = base.redact(tail.decode('utf-8', 'replace'), secrets)
                 require(len(text.encode()) <= self.CONSOLE_BYTES, 'Redacted console tail exceeds bound')
                 path = target / record['console_member']
-                require(not path.exists() and not path.is_symlink(), 'Existing generation export refused')
+                # A file already there is refused, as before, unless it is the very file this history
+                # wrote at an earlier collection: that one is replaced, so the tail in the report is the
+                # later one and holds the server's last lines.
+                earlier = self._exported.get(str(path))
+                if earlier is None:
+                    require(not path.exists() and not path.is_symlink(), 'Existing generation export refused')
+                else:
+                    info = path.lstat()
+                    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                            and self.identity_of(info) == earlier, 'Existing generation export refused')
                 base.private_write(path, text)
-                row['console'] = {'available': True, 'capture_bytes': size,
+                self._exported[str(path)] = self.identity_of(path.lstat())
+                row['console'] = {'available': True, 'capture_bytes': size, 'replaced_earlier_export': earlier is not None,
                     'exported_bytes': len(text.encode()), 'retained_source_bytes': len(tail),
                     'omitted_source_bytes': size - len(tail), 'complete_lines_only': True,
                     'overflow': getattr(process, 'overflow', False) is True,
@@ -2263,6 +2327,7 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                     + ', who is saved in ' + zone_name(value['staticmapid']) + '; nothing was moved; export this report')
         elif allow_unassigned_active_map:
             self.active_map_id = value['staticmapid']
+            self._note_zone_visit(self.active_map_id)
             self.monorail_requires_reopen = self.active_map_id == 101
             self.creation_report['map_id'] = self.active_map_id
             self.zoning_report['saved_destination_map_id'] = self.active_map_id
@@ -2325,6 +2390,7 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
             self.maps[self.active_map_id]['previous'] = self.map_previous
         self.active_map_id = map_id
         self.active_since_monotonic = time.monotonic()
+        self._note_zone_visit(map_id)
         owned = self.maps[map_id]
         self.map_process, self.map_progress_path = owned['process'], owned['progress_path']
         self.map_previous, self.map_launch_utc_ms = owned.get('previous'), owned['launch_utc_ms']
@@ -4926,9 +4992,12 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         """
         report = self.spare_report.setdefault('graphs_checked_ahead', [])
         state = self.__dict__.setdefault('graphs_ahead', {'tried': set(), 'next': 0.0, 'order': None, 'rows': None,
-                                                          'rows_until': 0.0, 'stopped': 0})
+                                                          'rows_until': 0.0, 'stopped': 0, 'near': None,
+                                                          'failed': False})
         prepared = getattr(self, 'zone_tree_prepared', None)
         now = time.monotonic()
+        if state['order'] is not None and not state.get('failed') and state.get('near') != self.active_map_id:
+            state['order'] = None                   # 14.0.20: the hero is in another zone; its neighbours now
         if (state['order'] == [] or now < state['next'] or self.pending is not None or self.stock_starts
                 or prepared is None or Path(spare['runtime']) != prepared['runtime']
                 or self._graphs_ahead_must_yield()):
@@ -4936,7 +5005,9 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
         known = prepared.get('preparation', {}).get('beacon_graph', {})
         try:
             if state['order'] is None:
-                state['order'] = self.zone_graph_order(self.active_map_id)
+                state['near'] = self.active_map_id
+                state['order'] = self.graphs_ahead_order(self.active_map_id)
+                self.spare_report['graphs_ahead_zones'] = {'near': state['near'], 'zones': list(state['order'])[:32]}
                 for own_tree_zone in SHARED_ROUTES:         # 14.0.12 / 14.0.15: their graphs in the shared tree
                     if self.shared_route_possible(own_tree_zone) and own_tree_zone not in self.maps:
                         state['order'].insert(0, own_tree_zone)
@@ -4982,6 +5053,27 @@ class LocalCharacterZoningServer(character.LocalCharacterReopenServer):
                 report.append({'map_id': None, 'status': 'error', 'error_type': type(failure).__name__,
                                'error': str(failure)[:160]})
             state['order'] = []                                 # stop trying in this session
+            state['failed'] = True
+
+    def graphs_ahead_order(self, near):
+        """The zones whose graphs are made ready ahead for a hero in `near` (14.0.20), most likely first.
+
+        zone_travel.likely_zones of the zones that have a graph: the last zones this install's
+        heroes entered, then the zones one step from `near`. COH_GRAPHS_AHEAD=all: every zone, in
+        zone_graph_order, as 0.13.80 to 14.0.19 did.
+        """
+        every = self.zone_graph_order(near)
+        if os.environ.get(zone_travel.GRAPHS_AHEAD_ENVIRONMENT) == 'all':
+            return every
+        return zone_travel.likely_zones(near, zone_travel.load_visits(self.owner.root), set(every))
+
+    def _note_zone_visit(self, map_id):
+        """14.0.20: a hero is in this city zone now; remembered for later sessions' work ahead. Never an error."""
+        try:
+            if type(map_id) is int and map_id in zone_index.ZONES:
+                zone_travel.note_visit(self.owner.root, map_id)
+        except Exception:
+            pass
 
     def _graphs_ahead_cost(self, seconds, cpu_seconds, *, installed=False, stopped=False):
         """14.0.16, measurement only: what the checks ahead cost in this session.

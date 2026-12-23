@@ -79,6 +79,9 @@ class ExternalMapsDbServerTests(unittest.TestCase):
             self.assertEqual((runtime / 'DbServer.exe').read_bytes(), image)
             self.assertFalse(installed['external_maps']['enabled'])
             self.assertEqual(installed['external_maps']['request_contract'], self.receipt['request_contract'])
+            # 14.0.20: the session report carries the layer's own word on its database connections.
+            self.assertEqual(installed['external_maps']['sql_connections_contract'],
+                             external.sql_connections_contract())
             # The level-up read and save contracts stay active (training save, logging).
             self.assertIsNotNone(installed['levelup_ui_repair_save'])
             self.assertIsNotNone(installed['startup_bundle_save'])
@@ -213,6 +216,59 @@ class ExternalMapsApkAdmissionTests(unittest.TestCase):
                                             'delink_passed': True}])
         self.assertLess(len(json.dumps(summary)), 1500)
         self.assertIsNone(interactive_host.external_maps_summary({}))
+
+    def test_the_layer_opens_five_database_connections_and_ci_counts_the_database_processes(self):
+        # 14.0.20. Thor, 2026-12-22: 74 PostgreSQL processes for one player (64 worker connections).
+        import interactive_host
+        receipt = external.expected_receipt(ROOT)
+        contract = receipt['sql_connections_contract']
+        self.assertEqual(contract, external.sql_connections_contract())
+        self.assertEqual(character.digest_json(receipt), character.EXTERNAL_MAPS_BUILD_INPUT_SHA256)
+        self.assertEqual((contract['foreground'], contract['workers'], contract['stock_workers']), (1, 4, 64))
+        self.assertEqual(contract['workers'] & (contract['workers'] - 1), 0)      # sql_fifo.c: a power of two
+        self.assertIs(contract['android_execution_validated'], False)
+        patch_text = (ROOT / 'patches/external-maps/0001-external-map-requests.patch').read_text()
+        self.assertIn('-#define SQLCONN_MAX (64+1)\n', patch_text)
+        self.assertEqual(patch_text.count('+#define SQLCONN_MAX (4+1)\n'), 1)
+        self.assertIn('Common/sql/sqlconn.h', external.PATCHED_FILES)
+        # The stock source: the worker count is the constant less the foreground connection, the
+        # queue is chosen by the container id, and the server asserts the count it is given.
+        stock = ROOT / 'upstream/ouroboros'
+        if (stock / 'DBServer/src/sql_fifo.c').is_file():
+            fifo = (stock / 'DBServer/src/sql_fifo.c').read_text(errors='replace')
+            self.assertIn('#define NUM_SQL_WORKERS (SQLCONN_MAX - 1)', fifo)
+            self.assertIn('return container_id & (NUM_SQL_WORKERS - 1);', fifo)
+            self.assertIn('assert(sqlConnInit(SQLCONN_MAX));',
+                          (stock / 'DBServer/src/dbinit.c').read_text(errors='replace'))
+
+        def report(counts, contract=contract, key='character_reopen'):
+            samples = [{'utc_ms': index, 'programs': {'postgres': [count, 10, 100], 'ticks_per_second': 100}}
+                       for index, count in enumerate(counts)]
+            return {key: {'manual_atlas_startup': {'external_maps': {'sql_connections_contract': contract}}},
+                    'character_zoning': {'program_cpu': {'samples': samples}}}
+        self.assertEqual(interactive_host.sql_connections_contract(report([12])), contract)
+        self.assertEqual(interactive_host.sql_connections_contract(report([12], key='character_creation')), contract)
+        self.assertEqual(interactive_host.require_few_database_processes(report([11, 14, 12])),
+                         {'contract_workers': 4, 'samples': 3, 'postgres_processes_most': 14})
+        self.assertEqual(interactive_host.require_few_database_processes(
+            report([interactive_host.POSTGRES_PROCESS_LIMIT]))['postgres_processes_most'], 24)
+        for counts in ([74], [12, 25, 12]):
+            with self.subTest(counts=counts), self.assertRaisesRegex(Exception, 'five database connections'):
+                interactive_host.require_few_database_processes(report(counts))
+        # Another DbServer (no such contract), or a session without the samples, is not judged.
+        self.assertEqual(interactive_host.require_few_database_processes(report([74], contract=None)),
+                         {'contract_workers': None, 'samples': 1, 'postgres_processes_most': 74})
+        self.assertEqual(interactive_host.require_few_database_processes(report([])),
+                         {'contract_workers': 4, 'samples': 0, 'postgres_processes_most': None})
+        for odd in (None, {}, {'character_zoning': None}, {'character_zoning': {'program_cpu': {'samples': 'x'}}},
+                    report([True]), report(['74'])):
+            with self.subTest(odd=str(odd)[:40]):
+                self.assertIsNone(interactive_host.require_few_database_processes(odd)['postgres_processes_most'])
+        # Both sessions of a CI run are judged and the notice carries the counts.
+        host = (ROOT / 'armport/app/interactive_host.py').read_text()
+        self.assertIn("database = {'creation': require_few_database_processes(created)}", host)
+        self.assertIn("database['reopen'] = require_few_database_processes(reopened)", host)
+        self.assertIn("result['database_processes'] = database", host)
 
     def test_apk_builder_admits_exactly_the_two_payloads(self):
         import build_thor_apk

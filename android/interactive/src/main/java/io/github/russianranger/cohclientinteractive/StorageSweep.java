@@ -52,6 +52,8 @@ import java.util.regex.Pattern;
  *     armport-native-SESSION, gpu-profile-SESSION-N     a finished session's own folders
  *     character-map-payload-KEY, character-map-pending-KEY   server programs of other versions
  *     character-server-data-KEY[-SESSION] and its pointer    server data no recent session used
+ *     gpu-probe-prefix-KEY-ID        a Wine folder of the graphics check that its record no longer names
+ *                                    (14.0.20; the check removes these itself at each launch, this is the second line)
  * Never offered: the current runtime, the saved game (android-local-login), imported game data,
  * the asset and navigation packs, the Wine prefix, the client's caches, the newest two sessions'
  * folders, and a session folder that still holds server data a kept copy has lent to it.
@@ -105,7 +107,11 @@ public final class StorageSweep {
             POINTER = Pattern.compile("character-server-data-[0-9a-f]{24}\\.json(?:-invalid-" + HEX32 + ")?"),
             LENT_TO = Pattern.compile("\"session_id\"\\s*:\\s*\"(" + HEX32 + ")\""),
             LENT = Pattern.compile("\"status\"\\s*:\\s*\"checked_out\""),
-            POINTS_TO = Pattern.compile("\"generation\"\\s*:\\s*\"(character-server-data-[0-9a-f]{24}(?:-" + HEX32 + ")?)\"");
+            POINTS_TO = Pattern.compile("\"generation\"\\s*:\\s*\"(character-server-data-[0-9a-f]{24}(?:-" + HEX32 + ")?)\""),
+            // 14.0.20. Thor, 2026-12-07: seven of these, 970 MB each, in no item and under no kept label.
+            GPU_PREFIX = Pattern.compile("gpu-probe-prefix-[0-9a-f]{24}-" + HEX32),
+            GPU_RECORD = Pattern.compile("gpu-probe-prefix-[0-9a-f]{24}\\.json"),
+            GPU_NAMES = Pattern.compile("\"prefix\"\\s*:\\s*\"(gpu-probe-prefix-[0-9a-f]{24}-" + HEX32 + ")\"");
 
     /** One thing that can be ticked: its folders and files, and what removing it frees. */
     public static final class Item {
@@ -416,6 +422,30 @@ public final class StorageSweep {
         if (!finished.roots.isEmpty()) drafts.add(finished);
         if (!data.roots.isEmpty()) drafts.add(data);
 
+        // 14.0.20: the graphics check's Wine folders. Its record (one per runtime and graphics driver) names the one folder
+        // a later check may use again; every other one is never used again. When a record cannot be read, none is offered.
+        Draft probes = new Draft("graphics-check", "", "Wine folders the graphics check made and no longer uses (it made a new one after "
+                + "every restart of the device). The one it uses stays.", true);
+        Set<String> namedProbes = new HashSet<>();
+        boolean recordsRead = true;
+        for (String name : names) {
+            if (!GPU_RECORD.matcher(name).matches()) continue;
+            String target = null;
+            try {
+                byte[] bytes = fs.read(ROOT + "/" + name, 4096);
+                if (bytes != null) { Matcher to = GPU_NAMES.matcher(new String(bytes, StandardCharsets.UTF_8)); if (to.find()) target = to.group(1); }
+            } catch (IOException ignored) { }
+            if (target == null) recordsRead = false; else namedProbes.add(target);
+        }
+        if (recordsRead) for (String name : names) {
+            if (!GPU_PREFIX.matcher(name).matches() || namedProbes.contains(name)) continue;
+            Entry folder;
+            try { folder = fs.stat(ROOT + "/" + name); } catch (IOException failed) { continue; }
+            if (folder != null && folder.kind == Kind.DIRECTORY && folder.modifiedMs < recent) root(scan, probes, ROOT + "/" + name, Kind.DIRECTORY);
+        }
+        probes.title = "Graphics check folders no longer used (" + probes.roots.size() + ")";
+        if (!probes.roots.isEmpty()) drafts.add(probes);
+
         // Server programs: each app version unpacks its own; only the newest is the current one's.
         Draft programs = new Draft("server-programs", "", "The server programs unpacked for earlier app versions. The current version's stay.", true);
         String newestPayload = null; long newestTime = Long.MIN_VALUE;
@@ -451,6 +481,7 @@ public final class StorageSweep {
             case "server-data": return parent.equals(ROOT) && (GENERATION.matcher(name).matches() || POINTER.matcher(name).matches()
                     || SESSION_FOLDER.matcher(name).matches());
             case "server-programs": return parent.equals(ROOT) && (PAYLOAD.matcher(name).matches() || PAYLOAD_PENDING.matcher(name).matches());
+            case "graphics-check": return parent.equals(ROOT) && GPU_PREFIX.matcher(name).matches();
             default: return false;
         }
     }

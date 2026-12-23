@@ -1,3 +1,18 @@
+diff --git a/Common/sql/sqlconn.h b/Common/sql/sqlconn.h
+index e45aa09..3a43115 100644
+--- a/Common/sql/sqlconn.h
++++ b/Common/sql/sqlconn.h
+@@ -12,7 +12,9 @@ typedef void* HDBC;
+ 
+ typedef unsigned int SqlConn;
+ #define SQLCONN_FOREGROUND 0
+-#define SQLCONN_MAX (64+1)
++// ArmPort 14.0.20: one player. Four worker connections (a power of two, see sql_fifo.c) and the
++// foreground one, where the stock server keeps 64+1 open: 60 fewer database processes and threads.
++#define SQLCONN_MAX (4+1)
+ 
+ bool sqlConnInit(U32 connection_count);
+ void sqlConnShutdown(void);
 diff --git a/DBServer/CMakeLists.txt b/DBServer/CMakeLists.txt
 index 1ef02ba..383201f 100644
 --- a/DBServer/CMakeLists.txt

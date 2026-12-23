@@ -95,8 +95,22 @@ MISSION_RETURN_PATCH = 'patches/mapserver-single-player/0003-mission-enter-flag-
 WAYPOINT_PATCH = 'patches/mapserver-single-player/0004-nearest-beacon-has-connections.patch'
 BEACON = 'MapServer/src/beacon/beacon.c'
 WAYPOINT_SOURCES = (BEACON,)
+# 14.0.20, server only (no client change). Off unless the environment asks: ARMPORT_SOLO_TASK_FORCES=1
+# lets one hero start a task force that asks for a team and makes every task force scale like the
+# game's own scalable ones; ARMPORT_TEAMMATES=1 gives the VIP Vendor a Teammates page and keeps the
+# recruited ones at the hero's side on every map; ARMPORT_SOFT_DEVASSERT=1 lets the server report
+# and survive a failed development check, as a live server does. Always on: an auction request
+# that stores nothing is refused instead of ending the map server (Thor, 2026-12-23).
+# CONTACTDIALOG, TASKFORCE, AUCTIONCLIENT and SUPERASSERT, and PNPC and DBCOMM after the unlock
+# patch's changes to the same files.
+SOLO_PLAY_PATCH = 'patches/mapserver-single-player/0005-solo-play-and-auction-request.patch'
+CONTACTDIALOG = 'MapServer/src/storyarc/contactDialog.c'
+TASKFORCE = 'MapServer/src/taskforce.c'
+AUCTIONCLIENT = 'Common/auction/AuctionClient.c'
+SUPERASSERT = 'libs/UtilitiesLib/src/utils/SuperAssert.c'
+SOLO_PLAY_SOURCES = (CONTACTDIALOG, TASKFORCE, AUCTIONCLIENT, SUPERASSERT)
 FILES = METRIC_FILES + (TEXTPARSER, SPARE_HEADER, GROUPFILELIB, NWWRAPPER, PHYSX_HEADER, INITCOMMON, MESSAGESTORE,
-                        LOAD_PROFILE_HEADER) + LOAD_PROFILE_SOURCES + (DEFERRED_HEADER,) + DEFERRED_SOURCES + SINGLE_PLAYER_SOURCES + UNLOCK_SOURCES + WAYPOINT_SOURCES
+                        LOAD_PROFILE_HEADER) + LOAD_PROFILE_SOURCES + (DEFERRED_HEADER,) + DEFERRED_SOURCES + SINGLE_PLAYER_SOURCES + UNLOCK_SOURCES + WAYPOINT_SOURCES + SOLO_PLAY_SOURCES
 ADDED_FILES = (HEADER, IMPL, SPARE_HEADER, PHYSX_HEADER, LOAD_PROFILE_HEADER, DEFERRED_HEADER)
 VARIANTS = {'retained_progress': 'mapserver-progress-build-input.json',
             'thor_certified_startup': 'map-startup-build-input.json'}
@@ -216,6 +230,27 @@ CONTRACT = {
                    'fields': ['map_id', 'from', 'to', 'same_cluster', 'path', 'answer'],
                    'lines_per_map_process': 64, 'answer_sent_to_the_client_changed': False},
         'database_rows_written_by_the_patch': False,
+    },
+    'solo_play': {
+        'environment_variables': ['ARMPORT_SOLO_TASK_FORCES', 'ARMPORT_TEAMMATES', 'ARMPORT_SOFT_DEVASSERT'],
+        'enabled_value': '1', 'disabled_by_default': True, 'read': 'once_per_process', 'client_changed': False,
+        'solo_task_forces': {'team_size': {'function': 'PlayerCantFormTaskForce', 'check_left_out': 'CANTTF_TEAMTOOSMALL',
+                                           'other_requirements_changed': False},
+                             'scaling': {'function': 'TaskForceIsScalable', 'true_for': 'every_task_force',
+                                         'follows': 'the_heros_difficulty_settings'}},
+        'teammates': {'recruited_at': 'the_vip_vendor', 'roles': ['Tank', 'Melee', 'Ranged', 'Support'],
+                      'made_by': 'character_CreateArenaPet', 'definitions': 'generic_hero_and_villain_critters_of_the_game_data',
+                      'level': 'the_heros_combat_level', 'roster_kept_in': 'bits_8_to_11_of_the_vendor_tokens_value',
+                      'upkeep': {'function': 'armportTeammatesTick', 'called_from': 'dbComm', 'seconds': 1},
+                      'rest_seconds_after_a_defeat': 30,
+                      'record_prefix': 'ARMPORT_TEAMMATE_V1', 'selftest_variable': 'ARMPORT_TEAMMATES_SELFTEST',
+                      'data_files_changed': False},
+        'soft_development_checks': {'function': 'assertIsDevelopmentMode', 'with_the_switch': 'a_failed_devassert_is_reported_and_survived',
+                                    'other_assertions_changed': False},
+        # Always on: the one change of this patch that needs no switch.
+        'auction_request': {'function': 'VerifyAddInvItem', 'refused_before_the_development_check': 'stores_nothing_or_both',
+                            'record_prefix': 'ARMPORT_AUCTION_REQUEST_V1', 'accepted_requests_changed': False},
+        'gameplay_decisions_changed_when_unset': False,
     },
     'trusted_bounds_files': {
         'environment_variable': 'ARMPORT_TRUSTED_BINS', 'enabled_value': '1',
@@ -358,6 +393,13 @@ def waypoint_patch_bytes():
     data = (ROOT / WAYPOINT_PATCH).read_bytes().replace(b'\r\n', b'\n')
     names = [line[6:] for line in data.decode().splitlines() if line.startswith('+++ b/')]
     require(names == [BEACON, PARSECLIENTINPUT], 'Waypoint patch file set differs')
+    return data
+
+
+def solo_play_patch_bytes():
+    data = (ROOT / SOLO_PLAY_PATCH).read_bytes().replace(b'\r\n', b'\n')
+    names = [line[6:] for line in data.decode().splitlines() if line.startswith('+++ b/')]
+    require(names == [AUCTIONCLIENT, DBCOMM, CONTACTDIALOG, PNPC, TASKFORCE, SUPERASSERT], 'Solo play patch file set differs')
     return data
 
 
@@ -576,6 +618,11 @@ def native_images(variant, baseline_receipt, root):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes((root / 'upstream/ouroboros' / name).read_bytes())
         apply_patch(stage, waypoint_patch_bytes())            # beacon.c; parseClientInput.c after both
+        for name in SOLO_PLAY_SOURCES:
+            target = stage / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes((root / 'upstream/ouroboros' / name).read_bytes())
+        apply_patch(stage, solo_play_patch_bytes())           # 14.0.20; pnpc.c and dbcomm.c after the unlock patch
         images = {name: (stage / name).read_bytes() for name in FILES}
         require(images[SVR] == patch_deferred(patch_spare(patch_loop(original_loop))),
                 'Loop rebase differs from exported native patches')
@@ -601,7 +648,7 @@ def native_images(variant, baseline_receipt, root):
                   MESSAGESTORE: (root / 'upstream/ouroboros' / MESSAGESTORE).read_bytes(),
                   **{name: (root / 'upstream/ouroboros' / name).read_bytes()
                      for name in LOAD_PROFILE_SOURCES + DEFERRED_SOURCES + SINGLE_PLAYER_SOURCES + UNLOCK_SOURCES
-                     + WAYPOINT_SOURCES}}
+                     + WAYPOINT_SOURCES + SOLO_PLAY_SOURCES}}
     images[SVR] = patch_deferred(patch_spare(patch_loop(inputs[SVR])))
     closure, _ = baseline_closure(baseline_receipt, VARIANTS[variant])
     require(closure[SVR] == digest(inputs[SVR]), 'Baseline loop preimage differs')
@@ -630,6 +677,9 @@ def native_images(variant, baseline_receipt, root):
     for name in WAYPOINT_SOURCES:
         require(name not in closure or closure[name] == digest(inputs[name]),
                 'Baseline waypoint preimage differs: ' + name)
+    for name in SOLO_PLAY_SOURCES:
+        require(name not in closure or closure[name] == digest(inputs[name]),
+                'Baseline solo play preimage differs: ' + name)
     return inputs, images
 
 
@@ -655,6 +705,7 @@ def expected_receipt(variant, baseline_receipt, upstream_root=ROOT):
             'account_unlock_patch': {'path': UNLOCK_PATCH, 'sha256': digest(unlock_patch_bytes())},
             'mission_return_patch': {'path': MISSION_RETURN_PATCH, 'sha256': digest(mission_return_patch_bytes())},
             'waypoint_patch': {'path': WAYPOINT_PATCH, 'sha256': digest(waypoint_patch_bytes())},
+            'solo_play_patch': {'path': SOLO_PLAY_PATCH, 'sha256': digest(solo_play_patch_bytes())},
             'source_sha256': {name: digest(data) for name, data in inputs.items()},
             'patched_sha256': {name: digest(data) for name, data in images.items()},
             'retained_sha256': {name: value for name, value in closure.items() if name not in FILES},
@@ -684,7 +735,7 @@ def validate_test_report(document, source_receipt, upstream_root=ROOT):
                                     for name in (SVR, FILE, TEXTPARSER, GROUPFILELIB, NWWRAPPER,
                                                  INITCOMMON, MESSAGESTORE) + LOAD_PROFILE_SOURCES
                                     + DEFERRED_SOURCES + SINGLE_PLAYER_SOURCES + UNLOCK_SOURCES
-                                    + WAYPOINT_SOURCES},
+                                    + WAYPOINT_SOURCES + SOLO_PLAY_SOURCES},
                 'test_script_sha256': digest((ROOT / 'armport/tests/server_metrics_native.py').read_bytes()),
                 'execution_environment': 'posix_host_with_windows_clock_and_file_io_shims',
                 'positive_cases': ['window', 'disabled', 'files', 'thread', 'slow', 'clock', 'saturation',

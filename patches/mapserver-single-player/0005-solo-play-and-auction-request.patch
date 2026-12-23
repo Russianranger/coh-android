@@ -1,0 +1,465 @@
+diff --git a/Common/auction/AuctionClient.c b/Common/auction/AuctionClient.c
+index 4e2ad9f..ab04594 100644
+--- a/Common/auction/AuctionClient.c
++++ b/Common/auction/AuctionClient.c
+@@ -1057,6 +1057,22 @@ static bool VerifyAddInvItem(Entity *e, XactCmd *cmd, AuctionInvItem *itm, Aucti
+         return false;
+     }
+ 
++    // ArmPort 14.0.20. Thor, 2026-12-23: a request that stores nothing (a bid whose price or count
++    // is 0) ended the whole map server at the check below ("Assertion failed", line 1060; this
++    // build treats a development check as fatal). It is refused here as a live server refuses it.
++    if(!(!!itm->infStored ^ !!itm->amtStored))
++    {
++        acLog("AuctionClient:Put", e, cmd, itm, NULL, "Refused: AuctionAddInv stores %s", (itm->amtStored && itm->infStored) ? "both items and influence" : "nothing");
++        if(e && !cmd)
++            sendInfoBoxAlreadyTranslated(e, INFO_AUCTION, "The auction house needs a price and a count of at least 1.");
++        printf("ARMPORT_AUCTION_REQUEST_V1 refused inf=%d items=%d price=%d other=%d from_server=%d\n",
++               itm->infStored, itm->amtStored, itm->infPrice, itm->amtOther, cmd ? 1 : 0);
++        {
++            extern void armportConsoleFlush(void);      // pnpc.c: this server's console is a file
++            armportConsoleFlush();
++        }
++        return false;
++    }
+     if(!devassert(!!itm->infStored ^ !!itm->amtStored)) // currently, we only support just infStored for bidding, and just amtStored for storing
+     {
+         acLog("AuctionClient:Put", e, cmd, itm, NULL, "Bad AuctionAddInv, tried to store %s items and influence", (itm->amtOther && itm->infStored ? "both" : "no"));
+diff --git a/MapServer/src/dbcomm/dbcomm.c b/MapServer/src/dbcomm/dbcomm.c
+index f9f4977..28b53e1 100644
+--- a/MapServer/src/dbcomm/dbcomm.c
++++ b/MapServer/src/dbcomm/dbcomm.c
+@@ -437,6 +437,11 @@ void dbComm()
+     //netIdle(&db_comm_link, 0, 10);
+ #if !defined AUX_SERVER_DEFINE && !defined DBQUERY
+     sendServerStats(&db_comm_link);
++    {
++        // ArmPort 14.0.20: recruited teammates are kept at the hero's side (pnpc.c; nothing without its switch).
++        extern void armportTeammatesTick(void);
++        armportTeammatesTick();
++    }
+ #endif
+ }
+ 
+diff --git a/MapServer/src/storyarc/contactDialog.c b/MapServer/src/storyarc/contactDialog.c
+index cc9c9ee..039d7d4 100644
+--- a/MapServer/src/storyarc/contactDialog.c
++++ b/MapServer/src/storyarc/contactDialog.c
+@@ -2322,6 +2322,23 @@ typedef enum
+     CANTTF_FAILTEAMREQUIRES,
+ } WhyPlayerCantFormTaskForce;
+ 
++// ArmPort 14.0.20 (patches/mapserver-single-player/0005): ARMPORT_SOLO_TASK_FORCES=1, read once.
++// One hero may then start a task force, strike force or trial that asks for a team (below), and
++// every task force counts as one of the game's own scalable ones (TaskForceIsScalable in
++// taskforce.c), so its missions follow the hero's difficulty settings: an archvillain becomes an
++// elite boss and a lone hero's bosses lieutenants unless those settings say otherwise.
++// Unset, both functions run their original lines.
++int armport_solo_task_forces(void)
++{
++    static int state = -1;
++    if (state < 0)
++    {
++        const char *value = getenv("ARMPORT_SOLO_TASK_FORCES");
++        state = (value && value[0] == '1' && value[1] == 0) ? 1 : 0;
++    }
++    return state;
++}
++
+ static WhyPlayerCantFormTaskForce PlayerCantFormTaskForce(Entity* player, const ContactDef* contact, int isFlashback, int isArchitect)
+ {
+     int teamsize = 1; 
+@@ -2343,6 +2360,8 @@ static WhyPlayerCantFormTaskForce PlayerCantFormTaskForce(Entity* player, const
+     {
+         if (player->teamup)
+             teamsize = player->teamup->members.count;
++        if (armport_solo_task_forces() && teamsize < contact->minTaskForceSize)
++            teamsize = contact->minTaskForceSize;      // ArmPort 14.0.20: the team it asks for is not required
+         if ( teamsize < contact->minTaskForceSize && 
+             (0==g_encounterForceTeam || g_encounterForceTeam < contact->minTaskForceSize ) ) //debug hack
+             return CANTTF_TEAMTOOSMALL;
+diff --git a/MapServer/src/storyarc/pnpc.c b/MapServer/src/storyarc/pnpc.c
+index 4ee0bd0..05f2395 100644
+--- a/MapServer/src/storyarc/pnpc.c
++++ b/MapServer/src/storyarc/pnpc.c
+@@ -472,6 +472,7 @@ static const ArmportVendorPower armport_vendor_powers[] = {
+ #define ARMPORT_VENDOR_LINK_POWER  0x41520000   // + index * 256 + page
+ #define ARMPORT_VENDOR_LINK_ALL    0x41530000   // + list * 256 + page
+ #define ARMPORT_VENDOR_LINK_NONE   0x41540000   // + list * 256 + page
++#define ARMPORT_VENDOR_LINK_TEAM   0x41550000   // + choice * 256: 0 the page, 1 to 4 a role, 5 all, 6 none (14.0.20)
+ static const char *armport_vendor_list_names[ARMPORT_VENDOR_LISTS] = { "Costume powers", "Travel powers", "Pets", "Veteran powers", "Other powers" };
+ 
+ static int armportVendorIsDef(const PNPCDef *def)
+@@ -514,6 +515,260 @@ static const char *armportVendorLabel(Entity *e, int index)
+     const char *name = base && base->pchDisplayName ? localizedPrintf(e, base->pchDisplayName) : NULL;
+     return name && name[0] ? name : strrchr(armport_vendor_powers[index].name, '.') + 1;
+ }
++// ---- ArmPort 14.0.20: teammates (patches/mapserver-single-player/0005) ---------------------------
++// Owner, 2026-12-22: "work on the framework for AI teammates that can be recruited from the VIP
++// Vendors". With ARMPORT_TEAMMATES=1 the vendor has a Teammates page. A recruited teammate is one of
++// the game's own generic hero (or, for a villain, generic villain) critters, made the hero's pet
++// the way the arena makes its pets (character_CreateArenaPet): it follows, fights, takes orders
++// from the pet window, and is on the hero's side whoever its definition belongs to.
++//   Which roles a hero has recruited is kept with the hero: bits 8 to 11 of the value of the
++// reward token the vendor already gives every hero (ARMPORT_VENDOR_TOKEN; a token's value is
++// stored with it). No file, no table, nothing for the client.
++//   A pet does not cross to another map and is removed with a hero who levels or exemplars, so
++// the roster is looked at once a second on every map server (armportTeammatesTick, called from
++// dbComm): a recruited role with nobody there is made at the hero's combat level, a role let go
++// is removed. A defeated teammate is back after ARMPORT_TEAM_REST_SECONDS; one sent away with the
++// pet window's Dismiss stays away until the hero is on another map.
++#include "svr/svr_player.h"
++#include "entity/character_pet.h"
++#include "entity/character_level.h"
++#include "gameComm/VillainDef.h"
++#define ARMPORT_TEAM_ROLES 4
++#define ARMPORT_TEAM_REST_SECONDS 30
++#define ARMPORT_TEAM_SLOTS 8
++typedef struct ArmportTeamBand { int low; const char *levels; } ArmportTeamBand;
++typedef struct ArmportTeamRole
++{
++    const char *label;              // on the vendor's page and over the teammate's head
++    const char *stem[2];            // the definition's name without its level band: for a hero, for a villain
++    const char *ending[2];
++    ArmportTeamBand bands[2][9];    // the bands the data have, lowest first; { 0, NULL } ends a list
++} ArmportTeamRole;
++// Every name below is a VillainDef of defs/villains/genericheroes.villain or genericvillains.villain
++// (class Class_Boss_Grunt, rank Boss): stem + band + ending.
++static const ArmportTeamRole armport_team_roles[ARMPORT_TEAM_ROLES] = {
++    { "Tank", { "GenericHeroes_SS_Tanker_", "GenericVillains_Brute_SS_" }, { "", "" },
++      { { { 11, "11-20" }, { 21, "21-30" }, { 31, "31-40" }, { 41, "41-54" }, { 0, NULL } },
++        { { 11, "11-20" }, { 21, "21-30" }, { 31, "31-40" }, { 41, "41-54" }, { 0, NULL } } } },
++    { "Melee", { "GenericHeroes_MA_Scrapper_", "GenericVillains_Stalker_MA_" }, { "_Female", "_Female" },
++      { { { 6, "6-10" }, { 11, "11-15" }, { 16, "16-20" }, { 21, "21-25" }, { 26, "26-30" }, { 31, "31-35" }, { 36, "36-40" }, { 41, "41-54" }, { 0, NULL } },
++        { { 6, "6-10" }, { 11, "11-15" }, { 16, "16-20" }, { 21, "21-25" }, { 26, "26-30" }, { 31, "31-35" }, { 36, "36-40" }, { 41, "41-54" }, { 0, NULL } } } },
++    { "Ranged", { "GenericHeroes_Energy_Blaster_", "GenericVillains_Corruptor_Fire_" }, { "", "" },
++      { { { 1, "01-10" }, { 11, "11-15" }, { 16, "16-20" }, { 20, "20-25" }, { 0, NULL } },
++        { { 1, "01-10" }, { 11, "11-15" }, { 16, "16-20" }, { 21, "21-30" }, { 31, "31-40" }, { 41, "41-54" }, { 0, NULL } } } },
++    { "Support", { "GenericHeroes_Radiation_Defender_", "GenericVillains_Corruptor_Radiation_" }, { "_Female", "_Female" },
++      { { { 21, "21-30" }, { 31, "31-40" }, { 41, "41-54" }, { 0, NULL } },
++        { { 21, "21-30" }, { 31, "31-40" }, { 41, "41-54" }, { 0, NULL } } } },
++};
++// What the upkeep remembers of one hero on this map server (never saved).
++typedef struct ArmportTeamState
++{
++    int db_id;
++    EntityRef hero;                         // the hero as it stands on this map now (another one after a return)
++    int level[ARMPORT_TEAM_ROLES];          // the hero's combat level the teammate was made for; 0: none made
++    int seen_down[ARMPORT_TEAM_ROLES];      // it was seen defeated since it was made
++    int away[ARMPORT_TEAM_ROLES];           // sent away with the pet window: not made again on this map
++    int ordered[ARMPORT_TEAM_ROLES];        // it has been given its first stance
++    U32 rest_until[ARMPORT_TEAM_ROLES];
++} ArmportTeamState;
++static ArmportTeamState armport_team_state[ARMPORT_TEAM_SLOTS];
++static int armport_team_made, armport_team_removed;      // on this map server, for the console line
++
++static int armport_teammates(void)
++{
++    static int state = -1;
++    if (state < 0)
++    {
++        const char *value = getenv("ARMPORT_TEAMMATES");
++        state = (value && value[0] == '1' && value[1] == 0) ? 1 : 0;
++    }
++    return state;
++}
++static int armportTeamRoster(Entity *e)
++{
++    RewardToken *token = (e && e->pl) ? getRewardToken(e, ARMPORT_VENDOR_TOKEN) : NULL;
++    return token ? (token->val >> 8) & ((1 << ARMPORT_TEAM_ROLES) - 1) : 0;
++}
++// Only a hero who has the vendor's token (given at its first login with the vendor) can have a roster.
++static int armportTeamSetRoster(Entity *e, int roster)
++{
++    RewardToken *token = (e && e->pl) ? getRewardToken(e, ARMPORT_VENDOR_TOKEN) : NULL;
++    if (!token)
++        return 0;
++    setRewardToken(e, ARMPORT_VENDOR_TOKEN, (token->val & 255) | ((roster & ((1 << ARMPORT_TEAM_ROLES) - 1)) << 8));
++    return 1;
++}
++static ArmportTeamState *armportTeamStateOf(int db_id)
++{
++    int i;
++    for (i = 0; i < ARMPORT_TEAM_SLOTS; i++)
++        if (armport_team_state[i].db_id == db_id)
++            return &armport_team_state[i];
++    for (i = 0; i < ARMPORT_TEAM_SLOTS - 1; i++)
++        if (!armport_team_state[i].db_id)
++            break;
++    memset(&armport_team_state[i], 0, sizeof(ArmportTeamState));    // a free slot, or the last one again
++    armport_team_state[i].db_id = db_id;
++    return &armport_team_state[i];
++}
++// The role a pet has by its definition's name, or -1.
++static int armportTeamRoleOf(Entity *pet)
++{
++    int role, side;
++    if (!pet || !pet->villainDef || !pet->villainDef->name)
++        return -1;
++    for (role = 0; role < ARMPORT_TEAM_ROLES; role++)
++        for (side = 0; side < 2; side++)
++            if (strnicmp(pet->villainDef->name, armport_team_roles[role].stem[side], strlen(armport_team_roles[role].stem[side])) == 0)
++                return role;
++    return -1;
++}
++static Entity *armportTeamFind(Entity *e, int role)
++{
++    int i;
++    for (i = e->petList_size - 1; i >= 0; i--)
++    {
++        Entity *pet = erGetEnt(e->petList[i]);
++        if (pet && pet->pchar && pet->erOwner == erGetRef(e) && pet->commandablePet && armportTeamRoleOf(pet) == role)
++            return pet;
++    }
++    return NULL;
++}
++// The definition for a role at a level: the highest band that starts at or below the level, else
++// the lowest there is (the engine then sets the level asked for).
++static void armportTeamDefName(int role, int villain, int level, char *name, int size)
++{
++    const ArmportTeamBand *band = armport_team_roles[role].bands[villain], *best = band;
++    for (; band->levels; band++)
++        if (band->low <= level)
++            best = band;
++    snprintf(name, size, "%s%s%s", armport_team_roles[role].stem[villain], best->levels, armport_team_roles[role].ending[villain]);
++    name[size - 1] = 0;
++}
++static int armportTeamCount(Entity *e)
++{
++    int role, count = 0, roster = armportTeamRoster(e);
++    for (role = 0; role < ARMPORT_TEAM_ROLES; role++)
++        count += (roster >> role) & 1;
++    return count;
++}
++static void armportTeamUpkeep(Entity *e, U32 now)
++{
++    ArmportTeamState *state;
++    int role, roster, level, villain;
++    if (!e || !e->pl || !e->pchar || ENTTYPE(e) != ENTTYPE_PLAYER || e->db_id <= 0)
++        return;
++    roster = armportTeamRoster(e);
++    state = armportTeamStateOf(e->db_id);
++    if (state->hero != erGetRef(e))
++    {
++        // The hero has just come to this map (again): nothing is made yet and nobody was sent away.
++        memset(state, 0, sizeof(ArmportTeamState));
++        state->db_id = e->db_id;
++        state->hero = erGetRef(e);
++    }
++    level = character_GetCombatLevelExtern(e->pchar);
++    villain = ENT_IS_VILLAIN(e) ? 1 : 0;
++    for (role = 0; role < ARMPORT_TEAM_ROLES; role++)
++    {
++        Entity *pet = armportTeamFind(e, role);
++        int up = pet && pet->pchar->attrCur.fHitPoints > 0.f;
++        char name[128];
++        if (!(roster & (1 << role)) || (up && state->level[role] != level))
++        {
++            // Let go at the vendor, or made for another level (the hero levelled, or is exemplared): removed.
++            if (pet) { character_DestroyPetByEnt(e, pet); armport_team_removed++; }
++            state->level[role] = state->seen_down[role] = state->away[role] = state->ordered[role] = 0;
++            state->rest_until[role] = 0;
++            continue;
++        }
++        if (up)
++        {
++            if (!state->ordered[role])
++            {
++                // Its first stance: defensive (it fights what fights the hero or what the hero fights).
++                int handle = ENTAI(pet) ? aiBehaviorGetTopBehaviorByName(pet, ENTAI(pet)->base, "Pet") : 0;
++                if (handle)
++                {
++                    aiBehaviorAddFlag(pet, ENTAI(pet)->base, handle, "StanceDefensive");
++                    state->ordered[role] = 1;
++                }
++            }
++            continue;
++        }
++        if (pet)
++        {
++            state->seen_down[role] = 1;      // defeated; its body is still there
++            continue;
++        }
++        if (state->level[role])
++        {
++            // It was made here and is gone. Seen defeated, or the hero's level changed with it: it
++            // comes back. Gone while standing, at an unchanged level: the hero sent it away.
++            if (state->seen_down[role])
++                state->rest_until[role] = now + ARMPORT_TEAM_REST_SECONDS;
++            else if (state->level[role] == level)
++                state->away[role] = 1;
++            state->level[role] = state->seen_down[role] = state->ordered[role] = 0;
++        }
++        if (state->away[role] || now < state->rest_until[role] || e->pchar->attrCur.fHitPoints <= 0.f)
++            continue;
++        armportTeamDefName(role, villain, level, name, sizeof(name));
++        if (!villainFindByName(name))
++            continue;
++        pet = character_CreateArenaPet(e, name, level);
++        if (!pet)
++            continue;
++        strncpy(pet->name, armport_team_roles[role].label, MAX_NAME_LEN - 1);
++        pet->name[MAX_NAME_LEN - 1] = 0;
++        SAFE_FREE(pet->petName);
++        pet->petName = strdup(pet->name);
++        state->level[role] = level;
++        armport_team_made++;
++        LOG_ENT(e, LOG_ENTITY, LOG_LEVEL_IMPORTANT, 0, "ArmPort:Teammate %s made at level %d (%s)", armport_team_roles[role].label, level, name);
++        printf("ARMPORT_TEAMMATE_V1 made db_id=%d role=%s level=%d def=%s made=%d removed=%d\n",
++               e->db_id, armport_team_roles[role].label, level, name, armport_team_made, armport_team_removed);
++        fflush(fileGetStdout());
++    }
++}
++// For the files of this server that print a console line and do not include file.h (AuctionClient.c).
++void armportConsoleFlush(void)
++{
++    fflush(fileGetStdout());
++}
++// Once a server tick (dbcomm.c). Without the switch: one comparison.
++void armportTeammatesTick(void)
++{
++    static U32 next;
++    static int selftest = -1;
++    U32 now;
++    int i;
++    if (!armport_teammates())
++        return;
++    now = dbSecondsSince2000();
++    if (now < next)
++        return;
++    next = now + 1;
++    if (selftest < 0)
++    {
++        // ARMPORT_TEAMMATES_SELFTEST=1 (CI only): the first hero seen recruits all four roles.
++        const char *value = getenv("ARMPORT_TEAMMATES_SELFTEST");
++        selftest = (value && value[0] == '1' && value[1] == 0) ? 1 : 0;
++    }
++    for (i = 0; i < player_ents[PLAYER_ENTS_ACTIVE].count; i++)
++    {
++        Entity *e = player_ents[PLAYER_ENTS_ACTIVE].ents[i];
++        if (selftest == 1 && e && e->pl && e->pchar && armportTeamSetRoster(e, (1 << ARMPORT_TEAM_ROLES) - 1))
++        {
++            selftest = 2;
++            printf("ARMPORT_TEAMMATE_V1 selftest db_id=%d roster=%d level=%d villain=%d\n", e->db_id, armportTeamRoster(e),
++                   character_GetCombatLevelExtern(e->pchar), ENT_IS_VILLAIN(e) ? 1 : 0);
++            fflush(fileGetStdout());
++        }
++        armportTeamUpkeep(e, now);
++    }
++}
++
+ static void armportVendorSend(Entity *e, ContactResponse *response)
+ {
+     START_PACKET(pak, e, SERVER_CONTACT_DIALOG_OPEN)
+@@ -538,6 +793,36 @@ static void armportVendorHome(Entity *e, const char *note)
+         line[sizeof(line) - 1] = 0;
+         AddResponse(&response, line, ARMPORT_VENDOR_LINK_LIST + list * 256);
+     }
++    if (armport_teammates())
++    {
++        snprintf(line, sizeof(line), "Teammates (%d with you)", armportTeamCount(e));
++        line[sizeof(line) - 1] = 0;
++        AddResponse(&response, line, ARMPORT_VENDOR_LINK_TEAM);
++    }
++    AddResponse(&response, "Leave", CONTACTLINK_BYE);
++    armportVendorSend(e, &response);
++}
++// 14.0.20: the Teammates page.
++static void armportVendorTeam(Entity *e, const char *note)
++{
++    ContactResponse response;
++    int role, roster = armportTeamRoster(e);
++    char line[LEN_CONTACT_RESPONSE];
++    memset(&response, 0, sizeof(ContactResponse));
++    strcat(response.dialog, "<b>VIP Vendor: Teammates</b><BR><BR>");
++    if (note && note[0]) { strcat(response.dialog, note); strcat(response.dialog, "<BR><BR>"); }
++    strcat(response.dialog, "A teammate fights at your side at your level and goes with you into missions and to other zones. "
++                            "A defeated one is back in half a minute. They cost nothing. Their orders are in the pet window; "
++                            "Dismiss there sends one away until you change zone.<BR>");
++    for (role = 0; role < ARMPORT_TEAM_ROLES; role++)
++    {
++        snprintf(line, sizeof(line), "%s: %s", armport_team_roles[role].label, (roster & (1 << role)) ? "let go (with you)" : "recruit");
++        line[sizeof(line) - 1] = 0;
++        AddResponse(&response, line, ARMPORT_VENDOR_LINK_TEAM + (role + 1) * 256);
++    }
++    AddResponse(&response, "Recruit all four", ARMPORT_VENDOR_LINK_TEAM + 5 * 256);
++    AddResponse(&response, "Let all go", ARMPORT_VENDOR_LINK_TEAM + 6 * 256);
++    AddResponse(&response, "Back to the lists", ARMPORT_VENDOR_LINK_HOME);
+     AddResponse(&response, "Leave", CONTACTLINK_BYE);
+     armportVendorSend(e, &response);
+ }
+@@ -662,6 +947,33 @@ int armportVendorAnswer(Entity *e, int link)
+         LOG_ENT(e, LOG_ENTITY, LOG_LEVEL_IMPORTANT, 0, "ArmPort:VipVendor %s list %d: %d changed, %d refused", kind == ARMPORT_VENDOR_LINK_ALL ? "took all of" : "gave back all of", a, changed, refused);
+         armportVendorHome(e, note);
+     }
++    else if (kind == ARMPORT_VENDOR_LINK_TEAM && armport_teammates())
++    {
++        // 14.0.20: a = 0 the page, 1 to 4 a role taken or let go, 5 all four, 6 none.
++        int roster = armportTeamRoster(e);
++        if (a >= 1 && a <= ARMPORT_TEAM_ROLES)
++        {
++            roster ^= 1 << (a - 1);
++            snprintf(note, sizeof(note), "%s %s", armport_team_roles[a - 1].label,
++                     (roster & (1 << (a - 1))) ? "joins you in a moment." : "has left.");
++        }
++        else if (a == 5) { roster = (1 << ARMPORT_TEAM_ROLES) - 1; strcpy(note, "All four join you in a moment."); }
++        else if (a == 6) { roster = 0; strcpy(note, "All have left."); }
++        note[sizeof(note) - 1] = 0;
++        if (a >= 1 && a <= 6)
++        {
++            if (armportTeamSetRoster(e, roster))
++            {
++                ArmportTeamState *state = armportTeamStateOf(e->db_id);
++                memset(state->away, 0, sizeof(state->away));        // asked for again here: not away any more
++                memset(state->rest_until, 0, sizeof(state->rest_until));
++                LOG_ENT(e, LOG_ENTITY, LOG_LEVEL_IMPORTANT, 0, "ArmPort:Teammates roster %d (choice %d)", roster, a);
++            }
++            else
++                strcpy(note, "This hero cannot recruit yet. Leave the zone and come back once.");
++        }
++        armportVendorTeam(e, note);
++    }
+     else
+         armportVendorHome(e, NULL);
+     return 1;
+diff --git a/MapServer/src/taskforce.c b/MapServer/src/taskforce.c
+index a2b3169..0752272 100644
+--- a/MapServer/src/taskforce.c
++++ b/MapServer/src/taskforce.c
+@@ -533,6 +533,12 @@ int TaskForceIsScalable(Entity *player)
+     {
+         retval = true;
+     }
++    {
++        // ArmPort 14.0.20: with ARMPORT_SOLO_TASK_FORCES=1 (contactDialog.c) every task force is.
++        extern int armport_solo_task_forces(void);
++        if (armport_solo_task_forces() && PlayerInTaskForceMode(player) && player->taskforce)
++            retval = true;
++    }
+ 
+     return retval;
+ }
+diff --git a/libs/UtilitiesLib/src/utils/SuperAssert.c b/libs/UtilitiesLib/src/utils/SuperAssert.c
+index aa6ea06..2caa3a3 100644
+--- a/libs/UtilitiesLib/src/utils/SuperAssert.c
++++ b/libs/UtilitiesLib/src/utils/SuperAssert.c
+@@ -2332,6 +2332,19 @@ int assertSubmitErrorReports()
+ #ifndef FINAL
+ int assertIsDevelopmentMode(void)
+ {
++    {
++        // ArmPort 14.0.20: ARMPORT_SOFT_DEVASSERT=1, read once. A development check that fails is then
++        // reported and survived, as on a live server (devassert's other branch), where this build
++        // ends the process. Unset: as before.
++        static int soft = -1;
++        if (soft < 0)
++        {
++            const char *value = getenv("ARMPORT_SOFT_DEVASSERT");
++            soft = (value && value[0] == '1' && value[1] == 0) ? 1 : 0;
++        }
++        if (soft)
++            return 0;
++    }
+     return isDevelopmentMode();
+ }
+ #endif

@@ -693,6 +693,217 @@ def observe_prior_prefix_owners(prefix, context, *, prior_owner=None, proc_root=
         raise GPUProfileError('Prior GPU prefix ownership could not be proved: ' + str(error)) from error
 
 
+# 14.0.20: probe prefixes that no receipt names are removed ------------------------------------------
+# Thor, 2026-11-06 to 2026-12-22: every refused reuse (a device restart: "boot generation differs")
+# made a new 0.97 GB prefix and kept the old one, checkout allows eight, and nothing removed any.
+# Seven stood there on 2026-12-07; from 2026-12-15 every launch read "GPU prefix retained
+# generation bound reached" and paid the whole Wine start (25 s for 5 with a reused prefix).
+# A receipt names the one generation a later checkout may reuse (or the one a launch left busy);
+# every other generation is never handed out again. Such a generation is removed here, before the
+# checks, once it is certain no process uses it. A generation a receipt names is never touched:
+# the reuse and refusal rules of ProbePrefixCache are unchanged.
+PROBE_GENERATION = re.compile('gpu-probe-prefix-([0-9a-f]{24})-[0-9a-f]{32}')
+PROBE_RECEIPT = re.compile('gpu-probe-prefix-([0-9a-f]{24})\\.json')
+PRUNE_POLICY = 'generations_no_receipt_names_removed_after_no_user_proof_v1'
+PRUNE_SECONDS = 6.0            # of one launch at most; what is left goes at the next
+PRUNE_MIN_AGE_SECONDS = 600    # never the folder a checkout made a moment ago and has not named yet
+PRUNE_ROWS = 12
+PRUNE_MARKER = '.armport-being-removed'
+
+
+def boot_time_utc(proc_root=Path('/proc'), now=None):
+    """When this boot began (UTC seconds), or None when the guest cannot tell."""
+    try:
+        uptime = float((Path(proc_root) / 'uptime').read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+    return (time.time() if now is None else now) - uptime if uptime > 0 else None
+
+
+def named_probe_generations(root):
+    """The generation each receipt in `root` names; raises when any receipt cannot be read as one."""
+    named = set()
+    for path in sorted(root.iterdir()):
+        match = PROBE_RECEIPT.fullmatch(path.name)
+        if match is None:
+            continue
+        info = checked_regular(path, 4096)
+        require(info.st_uid == os.geteuid() and info.st_nlink == 1 and stat.S_IMODE(info.st_mode) == 0o600,
+                'Unowned GPU prefix receipt')
+        saved = unique_json(path.read_bytes())
+        require(isinstance(saved, dict) and saved.get('format') == 1
+                and saved.get('policy') == ProbePrefixCache.POLICY
+                and re.fullmatch('gpu-probe-prefix-' + match.group(1) + '-[0-9a-f]{32}', str(saved.get('prefix'))),
+                'Unrecognized GPU prefix receipt')
+        named.add(saved['prefix'])
+    return named
+
+
+def probe_key_idle(root, key):
+    """Whether no checkout holds the lock of this key now (a checkout holds it for its whole probe)."""
+    lock = root / ('gpu-probe-prefix-' + key + '.lock')
+    try:
+        descriptor = os.open(lock, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return True
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(descriptor)
+
+
+def remove_tree_until(path, deadline, check=None):
+    """Remove a folder of ours, never through a link; False when `deadline` came first.
+
+    One lookup costs about a millisecond through PRoot and a Wine prefix holds thousands of files,
+    so a removal is cut off at the launch's time for it. What is left is still a folder no receipt
+    names; the next launch goes on with it.
+    """
+    top = Path(path)
+    last = str(top / PRUNE_MARKER)             # goes last: while it is there the removal counts as begun
+    pending = [(top, False)]
+    while pending:
+        directory, emptied = pending.pop()
+        if emptied:
+            if directory == top and os.path.lexists(last):
+                os.unlink(last)
+            os.rmdir(directory)
+            continue
+        if time.monotonic() >= deadline:
+            return False
+        if check is not None:
+            check()
+        pending.append((directory, True))
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append((Path(entry.path), False))
+                    continue
+                if entry.path == last:
+                    continue
+                os.unlink(entry.path)
+                if time.monotonic() >= deadline:
+                    return False
+    return True
+
+
+def prune_probe_prefixes(owner, *, now=None, budget=PRUNE_SECONDS, proc_root=Path('/proc'), census=None):
+    """Remove the probe prefixes no receipt names; a bounded record of what was done (never an error).
+
+    Proof that nobody uses a generation, both parts needed: its Wine endpoint is absent, and either
+    the read-only census of every process finds none with this exact prefix (the proof a legacy
+    receipt's reuse rests on), or, when the census cannot be completed, nothing in the generation's
+    folder was changed since before this boot began (no process of this boot was ever given its
+    path, and a Wine server writes its registry there when it stops). Without a proof it stays.
+    Only a cancelled session leaves this function early by raising.
+    """
+    import diagnostic as base
+    started = time.monotonic()
+    record = {'format': 1, 'policy': PRUNE_POLICY, 'generations': 0, 'named': 0, 'removed': 0,
+              'kept': [], 'removed_names': [], 'skipped': None}
+    def note(name, reason):
+        if len(record['kept']) < PRUNE_ROWS:
+            record['kept'].append([name[-12:], str(reason)[:120]])
+    try:
+        root = owner.root
+        identity = ProbePrefixCache.owned_directory(root)
+        try:
+            named = named_probe_generations(root)
+        except (GPUProfileError, OSError, ValueError, TypeError) as failure:
+            record['skipped'] = ('receipt_not_readable: ' + str(failure))[:160]
+            return record
+        rows = []
+        for path in root.iterdir():
+            match = PROBE_GENERATION.fullmatch(path.name)
+            if match is None:
+                continue
+            record['generations'] += 1
+            if path.name in named:
+                record['named'] += 1
+                continue
+            info = path.lstat()
+            try:
+                begun = stat.S_ISREG((path / PRUNE_MARKER).lstat().st_mode)
+            except OSError:
+                begun = False
+            rows.append((max(info.st_mtime, info.st_ctime), path, match.group(1), info, begun))
+        clock = time.time() if now is None else now
+        boot = boot_time_utc(proc_root, clock)
+        if census is None:
+            census = lambda prefix: observe_prior_prefix_owners(prefix, owner.ctx, prior_owner=None, proc_root=proc_root)
+        # A removal that was cut off is finished before another is begun; then the oldest first.
+        for changed, path, key, info, begun in sorted(rows, key=lambda row: (not row[4], row[0], row[1].name)):
+            owner.ctx.check()
+            if time.monotonic() - started >= budget:
+                note(path.name, 'left_for_the_next_launch')
+                continue
+            if not (stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o022):
+                note(path.name, 'not_an_owned_folder')
+                continue
+            if clock - changed < PRUNE_MIN_AGE_SECONDS and not begun:
+                note(path.name, 'changed_a_moment_ago')
+                continue
+            if not probe_key_idle(root, key):
+                note(path.name, 'a_checkout_of_its_key_is_running')
+                continue
+            try:
+                absent_wine_endpoint(path)
+                try:
+                    if begun:
+                        # An earlier launch proved it unused and began; nothing can have been given
+                        # its path since (no receipt names it).
+                        proof = 'removal_begun_at_an_earlier_launch'
+                    else:
+                        census(path)
+                        proof = 'no_process_has_this_prefix'
+                except GPUProfileError as failure:
+                    if 'still has live processes or workers' in str(failure):
+                        note(path.name, 'a_process_has_this_prefix')      # found, not merely unproved
+                        continue
+                    newest = changed
+                    for leaf in ('system.reg', 'user.reg', 'userdef.reg'):
+                        try:
+                            leaf_info = (path / leaf).lstat()
+                            newest = max(newest, leaf_info.st_mtime, leaf_info.st_ctime)
+                        except FileNotFoundError:
+                            pass
+                    if boot is None or newest >= boot - 60:
+                        note(path.name, 'in_use_not_ruled_out: ' + str(failure))
+                        continue
+                    proof = 'unchanged_since_before_this_boot'
+                current = path.lstat()
+                require((current.st_dev, current.st_ino) == (info.st_dev, info.st_ino)
+                        and ProbePrefixCache.owned_directory(root) == identity
+                        and path.name not in named_probe_generations(root),
+                        'GPU prefix cache changed while a generation was examined')
+                # A removal that is cut off leaves the folder's own time new: the next launch must not
+                # take that for a use. Its marker file says that this function began to remove it.
+                marker = os.open(path / PRUNE_MARKER, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+                os.close(marker)
+                if not remove_tree_until(path, started + budget, owner.ctx.check):
+                    record['partly_removed'] = record.get('partly_removed', 0) + 1
+                    note(path.name, 'partly_removed_the_rest_at_the_next_launch')
+                    continue
+            except base.Cancelled:
+                raise
+            except (GPUProfileError, base.DiagnosticError, OSError, ValueError, TypeError) as failure:
+                note(path.name, type(failure).__name__ + ': ' + str(failure))
+                continue
+            record['removed'] += 1
+            if len(record['removed_names']) < PRUNE_ROWS:
+                record['removed_names'].append([path.name[-12:], proof])
+    except base.Cancelled:
+        raise
+    except Exception as failure:                    # housekeeping never stands in the way of a launch
+        record['skipped'] = (type(failure).__name__ + ': ' + str(failure))[:160]
+    finally:
+        record['seconds'] = round(time.monotonic() - started, 3)
+    return record
+
+
 def private_wgl_probe(owner, environment, executable, directory, receipt):
     cache = ProbePrefixCache(owner, environment, receipt)
     try:
@@ -1203,6 +1414,8 @@ def apply_profile(owner, baseline, label):
         base.arm64_elf(directory / 'coh-vulkan-gpu-probe')
         base.arm64_elf(driver)
         base.verify_pe32(directory / 'coh-gpu-probe.exe')
+        # 14.0.20: probe prefixes nothing names any more go before the checks (see PRUNE_POLICY).
+        receipt['probe_prefix_housekeeping'] = prune_probe_prefixes(owner)
         vulkan_started = time.monotonic()
         receipt['vulkan_probe'] = validate_vulkan_probe(run_probe(owner, 'gpu-native-vulkan-prerequisites',
             [directory / 'coh-vulkan-gpu-probe'], environment, 30))

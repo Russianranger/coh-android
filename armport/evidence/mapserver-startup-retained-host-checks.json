@@ -3,7 +3,7 @@
   "role": "armport_server_metrics_source_checks",
   "status": "passed",
   "variant": "retained_progress",
-  "build_input_sha256": "811c7246e7d3f292ebb441a7e493d5b5f4572e838def5b8c28e4b98df57821ce",
+  "build_input_sha256": "fb415eeab694dc91d83461637a59b16e6562203cd542180a13f292ab8e2939bc",
   "source_sha256": {
     "MapServer/src/svr/svr_init.c": "c995b18cbf5d9c1a9c2c86fe13c43d6fa6898210b76aef3df21768b9cadeeaed",
     "libs/UtilitiesLib/src/utils/file.c": "c8c4172c7fd7054041ce976f3fc46667adc9794c4864aa850ccba7d3d9529b71",
@@ -26,13 +26,17 @@
     "MapServer/src/gameComm/NpcNames.c": "231e148f52cd6f49555e83c16b4257602361c544d7bb04cdda9a9aeed81729a9",
     "MapServer/src/player/parseClientInput.c": "56b187cd6d5074a7079a49304c82efd489dfbac46f4688278641a046e8352efd",
     "Common/account/AccountData.c": "9910b8b39099f0747b1a50e579b93f35fd56632df163ebb3657bc194edb404ef",
-    "MapServer/src/storyarc/pnpc.c": "a8fc645233ab6c69c14660de1c090a0851da9338833f013926b1bd6db3cd6858",
+    "MapServer/src/storyarc/pnpc.c": "d223f50f81477264e5e41486f410accae2d66ffc84cb30c5802daffdf065c5fc",
     "MapServer/src/storyarc/contactInteraction.c": "331013dc7a31f4a7bc559c63880dd91d6e171e059e1abedcc766f8576357f874",
-    "MapServer/src/dbcomm/dbcomm.c": "965ad0112aa98830d04501c5ac37617a28fdde86ff4ddbba4ce56f74f309ae6e",
+    "MapServer/src/dbcomm/dbcomm.c": "eea0e3daaab446f1fb5e40c12537b198991e9d9fe4235189e721f3fe28b3e1d8",
     "Common/entity/character_base.c": "632a534c1b00c9938721e5dc6613f12e11424260df0d96578198fcc8791c99d2",
     "MapServer/src/cmdparse/cmdserver.c": "9bd53b1263b364ddc84a35e0a4f05ebce7a845cec285a8b5ae21115875f649e4",
     "MapServer/src/entity/SgrpServer.c": "c21f05459e263ca6885a947ddb2e2c342586ad6419105bbb0f198c1ce199173e",
-    "MapServer/src/beacon/beacon.c": "1488570791d10746645106e4a66d9a40a1803f4f132a06c4023bcde2d3ef50f5"
+    "MapServer/src/beacon/beacon.c": "1488570791d10746645106e4a66d9a40a1803f4f132a06c4023bcde2d3ef50f5",
+    "MapServer/src/storyarc/contactDialog.c": "73cafb6b34411808038c68ea93ef9ee4d50ff11296cde4f4c6d9b8afdb83068e",
+    "MapServer/src/taskforce.c": "fb8f0f025ca30598d1a76b47bcd24e3c46179612b96c1431b5dd748f5fbfd477",
+    "Common/auction/AuctionClient.c": "82eef786f75809d6e070d3e989020bb2ee069342c73315abaa7682af3366d26d",
+    "libs/UtilitiesLib/src/utils/SuperAssert.c": "4499fcb4938f9ef9a5d5325f250101af1cdeb6761929e2cc8dd7e81ec5b3c7e5"
   },
   "original_sha256": {
     "MapServer/src/svr/svr_init.c": "2048c22f8380931514cefb429790552295e52dd72e03617973820936e116639d",
@@ -56,13 +60,17 @@
     "Common/entity/character_base.c": "76bcdc171ef8b2c520dd2e274cfbaeb31a320d8201ec7966993a1573ed209572",
     "MapServer/src/cmdparse/cmdserver.c": "914c1eb79ff79c35c31f8aada3826dcb51757e7cfc519495bfae84340958f57b",
     "MapServer/src/entity/SgrpServer.c": "d637f94bb447e1e8e78c18cef0967a1b870eca4d644f8c80c694059750e06aa3",
-    "MapServer/src/beacon/beacon.c": "344e764aafe480a26996cf6cda117dec20af7d3cfe582fe599899d9b717cfc5c"
+    "MapServer/src/beacon/beacon.c": "344e764aafe480a26996cf6cda117dec20af7d3cfe582fe599899d9b717cfc5c",
+    "MapServer/src/storyarc/contactDialog.c": "0e3687abff3fcb3b70e9adea23891ffbcc0421582b8f0849b834ba4a1a300b12",
+    "MapServer/src/taskforce.c": "575f14dd00866f3e98fd93786fb379ced0a329c0a601c76e6c176666b6842652",
+    "Common/auction/AuctionClient.c": "0a4f9dd50164fbe90623aed8e9b219479825b43798d14496ef4dfed4664e799f",
+    "libs/UtilitiesLib/src/utils/SuperAssert.c": "9cc084d112dec11a9c2bf0b585869d069c0628594979420c4448bbcb5802fef6"
   },
   "fixture_sha256": {
     "positive": "20c7b1cab9c261349f79a8d1bb351e3e981461afc0be86872928e99b4b6e626d",
     "negative": "8241943db5a2ee39f81c94ff770eca07ea78dfa20099abc4ce9056c4ad64bc19"
   },
-  "test_script_sha256": "a83ebee790d28f3b0675d7db492126696ae66a8fb54d13b6135b0a070e9fe8c5",
+  "test_script_sha256": "c05a15a3d36b333b06e3d71eac30fa92179fbf4f10f8fa5774fd63afd7ebfe4a",
   "compiler": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
   "execution_environment": "posix_host_with_windows_clock_and_file_io_shims",
   "positive_cases": [
