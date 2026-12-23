@@ -623,7 +623,193 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 14.0.20 (135): the auction crash, probe folders removed, less background work, solo task forces and teammates (test)
+
+**Owner, 2026-12-22 23:51 CST**: "Yes - please do 14.0.20 with the GPU folder fix, the two record fixes, the
+background-work savings, and the two task force switches as a test option. Also work on the framework for AI
+teammates that can be recruited from the VIP Vendors." **Owner, 2026-12-23 00:40 CST**, with two exports of 14.0.19:
+"As FYI I attempted the auction house. But it did not list anything and then the server/client crashed. Please fix
+in this next release as well". The plan he answered is the sweep section below.
+
+**The Thor session of 2026-12-23 (14.0.19, session `96db31ca…`, 06:31:52 to 06:38:24 UTC; exports
+`20261223-063836` (setup report only) and `-063850`).**
+- "Did not list anything": the app's "Auction house" option was off (`local_market_requested` false in the Android
+  report, guest `local_market.reason` `not_requested`; `options_off_recommended` = frame-cap-40, mission-maps,
+  unlock-all, primalist, supergroup-bases). It was a Test option, off by default. The game's window then opens and
+  the DbServer has nobody to relay to.
+- The crash: Atlas Park's MapServer (map 1) printed `Assertion failed … AuctionClient.c Line: 1060 Expression:
+  !!itm->infStored ^ !!itm->amtStored` at 06:38:17 and ended; the session's failure is "Atlas exited during
+  character creation" (the stage's name, not what the hero was doing). The entity log has Prima's request of
+  06:35:59 (bid, amount 1, price 100, `11 S_Orichalcum 0`) and no line for a second one: `VerifyAddInvItem` (caller
+  at line 708) reached its `devassert` before `acLog`. What that request held is not recorded.
+- Why a check ends the server: `devassert(exp)` is `(exp) || (assertIsDevelopmentMode() ? superassert : AssertErrorf)`
+  (`SuperAssert.h`), and `assertIsDevelopmentMode()` is `isDevelopmentMode()`, true whenever `./piggs/texts.pigg`
+  is absent, as in our server tree. A live server logged and went on.
+- Also read there: Play to the login screen 108 s (146 s on 12-22), GPU state `selected_after_remembered_probes`
+  (0.126 s of prerequisites); the 11 graph checks ahead were all reuses (19.3 s, 8.1 s of processor time).
+
+**Server patch `patches/mapserver-single-player/0005-solo-play-and-auction-request.patch`** (six files, only added
+lines; the client series is unchanged at 151). Producer: `SOLO_PLAY_PATCH`, `SOLO_PLAY_SOURCES` (contactDialog.c,
+taskforce.c, AuctionClient.c, SuperAssert.c), applied after the waypoint patch, receipt key `solo_play_patch`,
+`CONTRACT['solo_play']`. Guest contract: `SOLO_PLAY_PATCH = 40382138…8c9d`, `solo_play_changed(build)` in
+`_authenticate`, `solo_play_available()`. Regenerate from the scratch repository's working tree and recompute the
+hash after any change; then `armport/evidence/mapserver-startup-retained-host-checks.json` (it binds the source).
+- `Common/auction/AuctionClient.c`, `VerifyAddInvItem`: before the `devassert`, a request with neither or both of
+  `infStored` and `amtStored` is refused: `acLog("AuctionClient:Put", … "Refused: AuctionAddInv stores %s")`,
+  `sendInfoBoxAlreadyTranslated(e, INFO_AUCTION, "The auction house needs a price and a count of at least 1.")`
+  for a hero's own request, and `ARMPORT_AUCTION_REQUEST_V1 refused inf= items= price= other= from_server=` on the
+  console. Always on. The file does not include `file.h`, so the line is flushed through
+  `armportConsoleFlush()` in pnpc.c (`printf` is `printf_timed`, which writes to `fileGetStdout()` and flushes
+  only for Cider).
+- `libs/UtilitiesLib/src/utils/SuperAssert.c`: `ARMPORT_SOFT_DEVASSERT=1` (read once) makes
+  `assertIsDevelopmentMode()` return 0, so `devassert` takes its live branch and `onlydevassert` is 0. Its only
+  users are those two macros. The live branch is `AssertErrorf` → `serverErrorfCallback` (`serverError.c`): the
+  line on stderr, the log and the error queue. It would put up a blocking dialog for a local server only
+  (`db_state.local_server`); every MapServer the guest starts has `-map_id`, which clears that.
+- `MapServer/src/storyarc/contactDialog.c`: `armport_solo_task_forces()` (`ARMPORT_SOLO_TASK_FORCES=1`, read once);
+  in `PlayerCantFormTaskForce` a team smaller than `contact->minTaskForceSize` counts as that size.
+  `taskforce->minTeamSize` is stored and never enforced elsewhere, and `teamCreate(player, CONTAINER_TEAMUPS)`
+  already puts a solo player on a team before `TaskForceCreate`.
+- `MapServer/src/taskforce.c`, `TaskForceIsScalable`: true for a hero in task force mode with the switch. Its
+  users: mission.c:341 (spawns), notoriety.c:167 (difficulty) and task.c:937.
+- `MapServer/src/storyarc/pnpc.c`: the teammates. `ARMPORT_TEAMMATES=1`. Four roles with definition names built
+  as stem + level band + ending from `defs/villains/genericheroes.villain` and `genericvillains.villain` (all
+  `Class_Boss_Grunt`, rank Boss): Tank `GenericHeroes_SS_Tanker_{11-20…41-54}` / `GenericVillains_Brute_SS_…`;
+  Melee `GenericHeroes_MA_Scrapper_{6-10…41-54}_Female` / `GenericVillains_Stalker_MA_…_Female`; Ranged
+  `GenericHeroes_Energy_Blaster_{01-10,11-15,16-20,20-25}` / `GenericVillains_Corruptor_Fire_{01-10…41-54}`;
+  Support `GenericHeroes_Radiation_Defender_{21-30,31-40,41-54}_Female` / `GenericVillains_Corruptor_Radiation_…`.
+  The band is the highest that starts at or below the hero's combat level, else the lowest
+  (`GetVillainLevelDef` then takes the nearest level it has and `character_CreateArenaPet` forces the level
+  asked for). The roster is bits 8 to 11 of the value of the vendor's reward token (`TestToken`; a token's value
+  is saved as `RewardValue`). `armportTeammatesTick()` is called from `dbComm()` and looks once a second at every
+  active player: a recruited role with no pet is made with `character_CreateArenaPet` (name and `petName` = the
+  role; first stance `StanceDefensive`); a role let go, or made for another combat level, is removed with
+  `character_DestroyPetByEnt`; a defeated one comes back after 30 s; one gone while standing at an unchanged
+  level counts as sent away until the hero's `EntityRef` on that map changes; nothing is made while the hero is
+  down. Console: `ARMPORT_TEAMMATE_V1 made db_id= role= level= def= made= removed=`.
+  `ARMPORT_TEAMMATES_SELFTEST=1` (CI): the first hero seen recruits all four, `ARMPORT_TEAMMATE_V1 selftest
+  db_id= roster= level= villain=`. Vendor: home line "Teammates (N with you)" (`ARMPORT_VENDOR_LINK_TEAM`
+  0x41550000 + choice × 256), page `armportVendorTeam` (four role lines, "Recruit all four", "Let all go").
+- Engine facts this rests on (read, not changed): arena pets are `commandablePet` and `petDismissable`, die with
+  the hero's entity (`character_DestroyAllArenaPets` from `character_Destroy`) and are not saved with the hero
+  (only pets of an `EntCreate` power are); the Pet behaviour resummons a far pet.
+- `MapServer/src/dbcomm/dbcomm.c`: the tick's one call.
+
+**Guest and app.**
+- `local_character_server.solo_play_environment(environment, map_package, vendor=…)`: `COH_SOLO_TASK_FORCES`,
+  `COH_TEAMMATES` (+ `COH_TEAMMATES_SELFTEST`), `COH_SOFT_SERVER_CHECKS` become the `ARMPORT_` switches only for a
+  metrics MapServer whose contract says it knows them; teammates only with the vendor on (it is on with every
+  Fast server, not only with "Unlock all content"). Report `solo_play`.
+- App: prefs `solo-task-forces` and `teammates` (Test, off), `soft-server-checks` (Recommended, **on**: my decision,
+  put to the owner on the sheet), `local-market` default **on** and moved to Recommended. 37 options, 23 on.
+- `character_zoning.solo_play_lines(output)` per zone server generation (`TEAMMATE_MADE`, `TEAMMATE_SELFTEST`,
+  `AUCTION_REFUSED`).
+
+**GPU probe prefixes** (`client_gpu_profile.py`). On the Thor the cache made a new 0.97 GB generation after each
+device restart and removed none; at eight (`GPU prefix retained generation bound reached`) it kept none and every
+check paid the whole Wine start (25 s against 5; the sweep section below has the exports).
+`prune_probe_prefixes(owner)` runs in `apply_profile` before the checks: a generation no receipt names goes when
+every receipt parses, the folder is owned and older than 10 minutes, its key's lock is free, its Wine endpoint is
+absent, and the census finds no process with that prefix; when the census cannot complete, only if nothing in it
+changed since before this boot. A census that finds a process always keeps it. `PRUNE_SECONDS` 6 a launch;
+`remove_tree_until` never follows a link and stops at the deadline; a cut-off removal leaves
+`.armport-being-removed` (removed last), is finished first at the next launch and is not asked about again.
+Record `probe_prefix_housekeeping`. App: `StorageSweep` item `graphics-check`.
+
+**Records.** `MapLaunchHistory.collect` ran twice a session and the second pass refused the first one's files
+(every Thor report since 10-27: console `available` false, `DiagnosticError`): a tail it wrote itself (same
+device, inode, size and times) is replaced, any other existing file is still refused.
+`client_startup_diagnostic.cache_inventory` format 2 names links under `linked` and never follows or refuses them.
+
+**Background work.**
+- `game_device_diagnostic.observe_live_lineage`: resumable (the pid list is kept and popped from its end; a group
+  that runs out of the sample's second is pushed back; a fresh own identity at the end, written groups dropped on
+  a mismatch), and the diagnostic's own identity and namespace link are read once a sample. Thor 12-22: 30,348
+  namespace proofs in 155 samples, 152 of them cut off at the same place. Caching "not ours" was rejected: a
+  child between fork and exec has no token yet.
+- `zone_travel.likely_zones(near, visits, available)`: the last six zones entered (`zone-visits.json`, 32 kept)
+  and up to eight one step from `near` (`NEIGHBOURS`, 57 zones, generated by
+  `tools/android/interactive/generate_zone_neighbours.py` from the zone files' `GotoMap` doors and six transit
+  lines). `character_zoning.graphs_ahead_order`; `COH_GRAPHS_AHEAD=all` restores the old order. Why the cost was
+  high: each app version makes a new `character-server-data` generation, so every directory receipt fails
+  (`directory_changed: .`) in the first session after an update: 40 installs on 12-22 (11.9 s, 5.6 s of processor
+  time each). That is unchanged; fewer zones pay it.
+- DbServer: `Common/sql/sqlconn.h` `SQLCONN_MAX (4+1)` (stock 64+1; `sql_fifo.c` needs a power of two of workers)
+  in `patches/external-maps/0001`; `sql_connections_contract()` in the receipt;
+  `EXTERNAL_MAPS_BUILD_INPUT_SHA256 = 677d5603…d40a`. CI gate `require_few_database_processes`: at most 24
+  PostgreSQL processes in a session whose DbServer says four workers (`program_cpu`; the Thor had 74).
+
+**CI changes.** Every stock-travel session runs with the market and the soft-check switch, as a new install does;
+the single-player probe also runs the two test switches and the teammates' self-test, and its reopened session
+must show a self-test with roster 15 and a teammate of every role (`require_solo_play`). Notices "solo play" and
+`database_processes`.
+
+**CI at `19686c32c`** (every stage passed at its first run once the build compiled).
+- DbServer 51280455066 at `6aa5dcad6`: `DbServer.exe` sha256 `310194c9…59f6`, 1,698,816 bytes, the same 16
+  compiler warnings as 51153610346. Pinned by 51282930956 (release asset 926672492, tar sha256 `34a5822d…fbf1`;
+  `pins.json` 14 inputs, the release's own file).
+- Build 51306950091: the MapServer compiled and linked with patch 0005, no warning on its lines. The Fast
+  server's `MapServer.exe` is 7,511,040 bytes, sha256 `c05a259c…`.
+- prim 51324021480 (1345.4 s): all four switches applied in both sessions. Creation: one zone server,
+  `selftest db_id=1 roster=15 level=1`, four made at level 1: `GenericHeroes_SS_Tanker_11-20`,
+  `GenericHeroes_MA_Scrapper_6-10_Female`, `GenericHeroes_Energy_Blaster_01-10`,
+  `GenericHeroes_Radiation_Defender_21-30_Female` (the lowest band of each, forced to the hero's level). Reopen:
+  two zone servers, eight made, two self-tests: each server recruits by itself, so the roster's own survival of a
+  restart or a trip is not shown. The game travelled, saved and logged out with them there. Market on,
+  acknowledged, login answered; `/ah` typed: 40,044 price rows, inventory batch 259,524 bytes.
+  **PostgreSQL processes 14 in both sessions (74 in 51218284683, 14.0.19's same stage)**; the DbServer's share
+  of a core unchanged (2.7 and 2.2 % against 2.8 and 2.2 %), so the gain is processes and threads, not processor
+  time; no memory figure.
+- mps 51329550641 (1599.9 s): only `ARMPORT_SOFT_DEVASSERT` applied; no teammate on three zone servers; market
+  on; 14 processes.
+- rt 51336253514 (1650.5 s): the plain start, none of the switches.
+- apkdry 51343122052: 94,401,190 bytes, signer `92955353…c282`.
+- sw 51343712546 (2329.7 s): four sessions; the market on in this stage for the first time; soft check
+  applied; 14 processes.
+- APK 51353193895: release `coh-atlas-gameplay-v14.0.20` (latest), 94,401,190 bytes, sha256
+  `9530abfa054f73b11171c3d5bcc60e1b46c894ad50406a9e469b56c2f197a199`. From the downloaded file: 54 runtime
+  scripts equal to the commit; `startup-dbserver.exe` is `310194c9…`; `market-prices.txt` `87af7839…`; the Fast
+  server's `MapServer.exe` (`game-package-trusted.tar.gz`) holds the patch's strings and the 0.13.36 one does not;
+  the binding names patch 0005 `40382138…8c9d`, the commit and run 51306950091; the dex has the three new labels
+  with "needs Fast server".
+- No development check failed in CI, so `ARMPORT_SOFT_DEVASSERT` was given and never acted.
+- Not read from a CI session: `graphs_ahead_zones`, `live_lineage`'s new fields, the console tails' `available`,
+  `probe_prefix_housekeeping`. The reports are artifacts this environment cannot download; that code ran in every
+  session without failing a stage, and has its unit tests.
+- Local at `19686c32c`: `armport/tests` 882 OK; `tools/android` 210 OK; interactive at its clean-head baseline
+  (101 failed, 71 errors; the two process-scan tests pass alone); javac 243 classes; sparse guards 0 failed.
+- Test sheet `THOR-TEST-14.0.20.md`. Asked there: whether "Zone servers survive their own checks" stays on by
+  default and whether the DbServer gets the same.
+
+**Not shown.** A bid, a listing or the refusal in the game (no typed command places one); a task force started
+alone and its missions; a teammate recruited at the vendor, in a fight, in a mission, dismissed, or after a
+defeat; how strong four Boss-class allies are against the hero's own level, and what they do to experience;
+the DbServer's own development checks (the switch is the zone servers'); any saving on the Thor; the probe
+folders' removal on the device (CI's GPU profile is software).
+
+**Mistakes of mine in this cycle.** (1) The DbServer workflow's first run (51279331098) failed in its contract
+job: `armport/tests/external_map_requests.py` stages the files it lists and the new header was not listed; I had
+not run that script locally. `test_external_maps_dbserver` now holds its list to `PATCHED_FILES`. Before
+dispatching that workflow run `external_map_requests.py`, `local_market.py` and
+`package_external_maps_dbserver.py receipt` and `stage` here. (2) A build (51283829576) was cancelled minutes in:
+the Teammates label said "needs Unlock all content"; the vendor needs only the Fast server. (3) Build 51287001776
+failed after 85 minutes at the MapServer's compile: `pnpc.c(645,5): error C2124: divide or mod by zero`. The
+server's `snprintf`, `strcpy`, `strncpy` and `strcat` are macros over `ARRAY_SIZE_CHECKED(first argument)`
+(`stdtypes.h`), which does not compile for a `char *`; a helper of mine took its buffer as a pointer. My desk
+harness had the C library's `snprintf` as the stand-in and compiled it. The helper now returns the level band and
+the name is put together where its buffer is an array; `test_solo_play` compiles the patch's functions under the
+same macros (`CHECKED_STRINGS`, `-Werror=div-by-zero`, with a control that the pointer form fails) and reads every
+string call of the patch for an array as first argument. In that failed job every other patched file compiled
+(one error in the whole log), so only the link was still unseen. The MapServer is compiled last in the build
+(after the hour of `server-run`): a compile error costs about 85 minutes.
+
 ## Sweep of 2026-12-23 and the SoloExperienceMod research (analysis only; no code changed)
+
+**What 14.0.20 did of this (section above).** Defects 1 to 3. Of the processor list: graphs ahead for likely zones
+only (an install's own cost and its folder walk are unchanged), the ownership scan (resumable; its own identity once
+a sample), `SQLCONN_MAX` 4+1 (74 PostgreSQL processes became 14 in CI). From the mod: solo task forces and the
+teammates' framework, as two Test options. **Not done:** defect 4, the two samplers' cost, the rtnetlink sockets, the
+build-run rule, the mod's other features.
 
 **Owner, 2026-12-22 23:00 CST**: "do another comprehensive sweep through the repository to see if there are any bugs,
 conflicting logic or optimizations ... integrate features from the solo experience mod that was on nexus mods ... See
