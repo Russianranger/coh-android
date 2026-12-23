@@ -623,6 +623,169 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 14.0.19 (134): the auction house, answered by the DbServer itself
+
+**Owner, 2026-12-22 11:51 CST**: "Please start work on the auction house based on your recommendation below;
+Recommended: a small local market inside DbServer. ... I have verified the auctioneer NPCs are active by the way".
+The recommendation (of the 2026-12-21 review) as he quoted it: no new process and no cost while the window is closed;
+no client patch; slots in one small file per saved game; a reference price per item from the game data, an NPC ask
+above it and an NPC bid below, both moving each in-game day by a repeatable amount; a bid at or above the ask buys at
+once, a listing at or below the NPC bid sells, anything else waits; the game's own fees; the ask always above the bid
+by more than the fees and never below what a store pays; about one release.
+
+**What the stock code does (read in `upstream/ouroboros`, never edited).** The map server sends the DbServer
+`DBCLIENT_AUCTION_REQ_INV`, `_REQ_HISTINFO`, `_XACT_REQ`, `_XACT_UPDATE`, `_XACT_MULTI_REQ`, `_PURGE_FAKE` and
+`DBCLIENT_SEND_AUCTIONSERVER_CMD`; `DBServer/src/auctionservercomm.c` relays them to an AuctionServer, and without
+one answers `DBSERVER_AUCTION_XACT_FAIL` / "auctionhouse not connected". A transaction has two phases
+(`Common/auction/AuctionClient.c` `MapHandleXactCmd`): at **Run** the map server checks the item against its own
+dictionary (`auctiondata_Init`: identifiers `"<type> <name> <level>"`, salvage 11, recipes 12, inspirations 2,
+enhancements 5 with the level index of a recipe that makes them) and applies the hero's half (takes the items, the
+bid or the posting fee; gives items or inf less the sale fee), sets `auctionPersistFlag` and answers Yes or No; at
+**Commit** or **Abort** it only updates its copy of the slot (by id; `bDeleteMe` removes it). A hero who is on no map
+gets no answer at all. `FulfillAutoBuy` / `FulfillAutoSell` commands show "sold" / "bought" and update a slot's
+figures. Fees are the map server's: `calcAuctionSellFee` = max(5, 5 % of the asking price) per item at posting,
+`calcAuctionSoldFee` = max(5, 10 % of the inf − that fee × items) at collection (`defs/auctionconfig.def`). Trading
+needs the store product `coliauch`, and `/ah` away from an auctioneer the loyalty node `RemoteAuction`: both only
+with "Unlock all content". The client asks `auc_loginupdate` once per launch, opens with an inventory request and
+repeats it every 30 s while the window shows. **No typed command places a bid or a listing**
+(`ent_AddAuctionInvItemXact` is reached only from the window's packets in `parseClientInput.c`).
+
+**The layer** (`database/external-maps`, the on-demand zone layer's DbServer; commit `4a82c2713`).
+- `overlay/DBServer/src/wine_local_market.c` (1,415 lines) and `.h` (161): the market, free of DbServer headers
+  (`windows.h` and the C library only), so that it also builds on a desk. `wine_local_market_db.c` (445) and `.h`
+  (30): the DbServer's packets in, `Common/auction`'s answers out; one `STATIC_ASSERT` holds the header's numbers to
+  the game's enums.
+- `patches/external-maps/0001-external-map-requests.patch` (235 lines; 11 hooks): `CMakeLists.txt` (two sources);
+  `dbdispatch.c` (the seven dispatch cases become `if (!cohDbLocalMarketX(pak,link)) stock(pak,link);`, and
+  `cohDbLocalMarketHeroSaving(list_id, id)` before `handleContainerUpdate` in `handleContainerSet`); `dbinit.c`
+  (`cohDbLocalMarketTick()` after `auctionMonitorTick()`); `clientcomm.c` (`cohDbLocalMarketHeroDeleted(db_id)` in
+  `deletePlayer`). `auctionservercomm.c` is not patched. `PATCHED_FILES` six, `OVERLAY_FILES` + four,
+  `local_market_contract()` in the receipt; `EXTERNAL_MAPS_BUILD_INPUT_SHA256 = 2ccd585c…e817`.
+- Off (`cohMarketMode()` 0: variable absent; −1: a setting, the table's head or the slots file unusable, said once
+  on the console, slots file left as it is): every function returns 0 without touching the packet and the stock
+  code runs.
+- Variables `COH_WINE_DB_LOCAL_MARKET=1`, `_PRICES` (the table), `_STATE` (the slots file); ack
+  `COH_WINE_DB_LOCAL_MARKET=1 active: this DbServer answers the auction house itself`; console lines
+  `COH_LOCAL_MARKET_V1 <kind> key=value…` (ready, off, prices, inventory, login, run, commit, abort, refused,
+  npc_sold, npc_bought, put_back, hero_saved, undone, dropped, slots not saved / saved again).
+- Run 51153610346 (first compile of the glue and the hooks, passed): `DbServer.exe` sha256 `99c1d5cb…5f31`,
+  1,698,816 bytes (+26,112). The glue's only warnings: four C5287 (the `STATIC_ASSERT` compares the game's enums
+  with the header's). Seen in that log and not changed: `dbinit.c(1822)` C4133, an earlier layer's
+  `fprintf(stderr, …)` in `main` that `file.h` turns into `x_fprintf` (a failed loopback init would fault instead
+  of printing). The glue's own includes do not reach `file.h` (checked by walking them), so its
+  `fprintf(stdout, …)` is the C library's.
+
+**Prices** (`armport/server/local_market_prices.py` → `armport/content/local-market/market-prices.txt`, committed,
+`-text`; 40,044 rows, 2,299,233 bytes, sha256 `87af7839…8745`; staged as `assets/market-prices.txt`).
+- `ask = max(floor, ceil(ref × 1.15 × f))`, `bid = min(cap, floor(ref × 0.85 × f))`,
+  `f = (850 + mix(fnv1a(lower(identifier)) ^ (day × 0x9e3779b1)) % 301) / 1000`, day = SS2000 / 1,800.
+- `ref`: invention salvage `SellAmount` × {Common 4, Uncommon 10, Rare 20} (108 rows); Drop recipes
+  `SellToVendor` × {Common 2, Uncommon 20, Rare 50, VeryRare 2,000}, `Respec_Recipe` 10,000,000 (19,989); a
+  crafted enhancement 1.1 × its cheapest route at reference prices (19,917); inspirations by the store markups
+  (30). `floor` = the most a store pays (+1); `cap` = 85 % of the least a store or worktable charges.
+- Asserted by the builder for every row: the lowest ask of any day ≥ floor and ≥ the highest bid of any day; bid
+  ≤ cap; and for the 20,175 recipes whose inputs the NPC seller offers, 90 % of the product's highest bid + 1 <
+  cost (tightest: 1,099 per mille gross, 98.9 % after the fee).
+- **Four loops found in the data while building it, each now a rule**: common enhancements have Memorized recipes
+  (half the fee, no recipe to buy): "buy salvage, craft, sell to the NPC" paid about 200,000 inf a craft until the
+  enhancement was priced from its cheapest route; Base salvage converts to brainstorm ideas (left out);
+  Praetorian worktables sell 24 salvage items for 2,000 / 10,000 inf (caps 1,700 / 8,500); stores buy Medium and
+  Large inspirations (floors).
+
+**Trading** (`cohMarketRequest` / `cohMarketUpdate`): a bid ≥ today's ask fills at once at the hero's bid (whole
+amount); a listing ≤ today's NPC bid sells at once for the NPC bid (whole stack); others wait and are held against
+each later day (first fitting day, at most 336 days back) at an inventory request, at `auc_loginupdate`, and at a
+day change for heroes on a map. History reply: today's ask and bid, yesterday's ask and bid, the day before's ask.
+Items outside the table can be stored, listed and bid for; no NPC answers. Fake-seller requests are read and
+ignored. No reply ever forces an offline hero online (`sendToEnt(NULL, ident, 0, …)`).
+
+**The slots file follows the hero's own saves** (`<saved game>/local-market.txt`; temp file, flush, rename; last
+line a count and an FNV-1a of every byte before it).
+- First version: written at every commit. Its own stop test showed the cost: of 493 random stops, 356 doubled
+  something (an item put in seconds before a crash was in the file and, the hero's save not yet written, still
+  with the hero).
+- As built: the file holds each hero's slots as of the moment that hero's record last left for the database. It is
+  written just before `handleContainerUpdate` queues the record, and again when
+  `sqlIsAsyncWritePending(CONTAINER_ENTS, id)` is false. What the hero took out before that save stays noted on
+  the slot (two generations) until then; a market that starts with a note puts the amount back.
+- A stop with no save under way leaves hero and slots exactly as at the last save. A stop between the two writes
+  can double a thing; none loses one. A map server that stops alone (hero on no map, slots changed since the save)
+  has the live slots undone to the file's (`cohMarketHeroLeft`). A Run is never timed out; it is aborted when the
+  hero's lock id is no longer the asking map link's. A failed write is retried each second and blocks only what
+  would put value in.
+- Slots belong to a character: its number and its record's `DateCreated` (a deleted character's number is given
+  again). 200 slots at most where the map server sets no size (access-level heroes).
+
+**Guest** (`local_character_server.py`): `dbserver_local_market_environment` gives the three variables only with
+`COH_LOCAL_MARKET=1`, a layer whose contract names them, the table at its pinned size and hash, and paths of at
+most 199 characters; report `local_market` (requested, supported, enabled, reason, acknowledged, ready, off, lines
+by kind, last_prices, last_inventory). `tick_local_market` reads the console's new bytes every 10 s
+(`between_polls`), at `collect` and with the other acknowledgements. The whole console is in the export
+(`local-dbserver-console.txt`).
+
+**App**: option "Auction house" under **Test**, off (`local-market`; `COH_LOCAL_MARKET`); a note under it while
+"Unlock all content" is unticked; 34 options (21 recommended on, 13 off). Test, not Recommended: no hero has
+traded in it, and trading hangs on the Test option "Unlock all content".
+
+**CI**: the single-player probe (whenever it has Unlock all) and the mission probe run with the option
+(`local_market_requested`); such a session must show the market given, acknowledged, ready and one `login` line
+(`require_local_market(report, wanted)`); the reopen of the single-player probe types `/auc_getinv`, `/ah`, `/ah`
+before its trips. `armport-external-maps-dbserver.yml` runs `armport/tests/local_market.py` on Linux and, in its
+own step, under MSVC.
+
+**Tests**: `armport/tests/local_market.py` (the market against a model of the map server's half, written from
+`AuctionClient.c`: settings, untrusted files, every transaction type, both NPCs, custody across saves, 12 × 400
+random steps with stops, 900 NPC trades) and `test_local_market.py` (19: the table equals what the game data
+gives, guards on every day, C rules = table rules, contract, guest, app, CI, and every command of every action
+list typed through the reopen driver's own method).
+
+**Three finds on the way to CI, each by a local tool**: the harness wrote changed files with `write_text`, which on
+Windows writes "\r\n" (four "table begins right" cases would have failed under MSVC); a test read
+`.gitattributes`, which the build job's partial checkout does not hold (`sparseguards.sh`, which itself missed a
+new folder until it asked `git sparse-checkout check-rules`); the release name test caught the workflow still
+naming 14.0.18.
+
+**CI.** DbServer run 51153610346 at `4a82c2713` (first compile of the glue and the hooks; passed first time): "PASS:
+local market (MSVC, Win32): 12 settings cases, 9 untrusted slots files, every transaction type and both NPCs at the
+table's prices (37 console lines), the slots file (failing writes: POSIX only), batch text 2045465 bytes, 470 stops
+in 4,800 random steps (280 with no save under way: hero and slots exactly as saved; 190 during a save: 105 doubled
+something; none lost anything; 222 stops of the map server alone: exact), 900 NPC trades (1266292803 inf spent,
+491815094 back)", the POSIX stand-in's figures to the last digit. Pinned by run 51159138783 (13 inputs; `51d4d0ff9`,
+`95cd37e24`); read back from the release file: `DbServer.exe` `99c1d5cb…5f31`, `external_maps_build_input` hashing
+to the guest's `2ccd585c…e817`.
+- **First chain, `95cd37e24`.** Build 51160240037 passed (97 min). **Primalist 51180749106 failed** in the reopen at
+  the market probe's first command: "ValueError: Unexpected graphical fixture text". `market_probe_actions()` listed
+  `/auc_getinv` and `/ah`; `ReopenInteraction.fixture_text`, the driver's list of the commands it may type, did not
+  hold them. My test had checked that the actions were listed, not that the driver would type them. `7e676a92e`:
+  `MARKET_PROBE_COMMANDS`, and `test_the_driver_types_every_command_its_action_lists_name` (21 action lists typed
+  through the method; fails with the stage's error on the old list). A guard in `test_character_reopen_host.py`
+  reads the method's source line, so that line keeps its text. That stage's two sessions had already shown the
+  market up: acknowledged, "ready heroes=0 slots=0 put_back=0", `login` 1, table at its pinned size and hash.
+- **Second chain, `7e676a92e`, released.** Build 51190508406: its `server-run` job **failed** once ("ARM64 client
+  did not reach Atlas"): the DbServer's log has `successful login for "coha24c32d96ac" AuthID 594674421` (the
+  protocol fixture) and then `successful login for "oha24c32d96ac" AuthID 94259768` (the client): the script's typed
+  account name lost its first letter, fake auth opened another account, and the client sat at an empty character
+  list ("stage 6 ... player 0 of 0" for 41,817 frames). `rerun-failed-jobs` (attempt 2, same run and commit) passed.
+  Stage order changed to put the two market stages first (`chain19c.sh`, bounded foreground steps: a background task
+  ends after two hours).
+  - Primalist and unlock, market on, 51218284683 (1,380.3 s): creation `lines {login 1, ready 1}`; reopen `lines
+    {inventory 1, login 1, prices 1, ready 1}`, `last_prices {rows 40044, bytes 2299233}`, `last_inventory {ident 1,
+    slots 0, batch_bytes 259524}`: the typed `/ah` opened the window, the DbServer read the table at that first use
+    and sent the slots and the batch; both trips, `/stuck`, logout and save followed.
+  - Mission and controller, market on without unlock, 51223206771 (1,626.3 s): creation `login` 1; reopen `login` 2
+    (the client asks again after the character list).
+  - Runtime 51228952596 (1,634.6 s); dry APK 51234332661 (the first APK built with the pinned keystore step); two
+    heroes with both switches 51234794759 (2,324.9 s); APK 51242154834: 94,384,806 bytes, sha256
+    `685cddfb4ea25d47609182adcdeb6aa6ae5e55d3a992b8f8e8029371c5be6496`, signer unchanged, 54 guest files equal the
+    commit.
+
+**Not shown anywhere**: a hero's bid, listing, collection or cancellation with the real client and zone server;
+the window's item list, counts and history as drawn; a waiting order filled on a later day in a real session; the
+slots file across a real crash. Not examined: enhancement converters as a way around the price guards. The C is
+about 2,050 lines in four new files where 1,000 to 1,500 were estimated; the DbServer's own files change in about
+22 lines. Released file read back: `assets/runtime/market-prices.txt` at its pinned hash and in the runtime
+manifest, `startup-dbserver.exe` = `99c1d5cb…5f31`, the option's strings in the dex.
+
 ## 14.0.18 (133): pipeline inputs that do not expire; less work in the world; a shorter second start
 
 **Owner, 2026-12-21 18:02 CST**, after a review of the repo and the 14.0.16 session of 2026-12-20: "Commence the
@@ -847,6 +1010,44 @@ it before every push); `chain18e.sh run|resume|publish` (state file, stops befor
 `tools/find_cap_lines.py` (cap lines in the owner's uploaded exports); `tools/show_notice.py`;
 `tools/read_power.py` (the "power" and "client frame caps" notices of a job log); `tools/apk_strings.py`. Never edit a
 chain script while an instance runs: bash reads it by offset (done once here, restored byte for byte in time).
+
+**Thor, 2026-12-22, 14.0.18** (exports `coh-atlas-gameplay-20261222-233921.zip`, the runtime setup, and `-233941.zip`, one
+session of 39 min: 23:00:11 to 23:39:10 UTC; options off recommended: `frame-cap-40, mission-maps, unlock-all, primalist,
+supergroup-bases`; heroes Ralakar in Mercy Island, then hero 2 in Atlas Park for 26 min, then Trallen in Nova Praetoria;
+owner: "performance has improved in terms of temperature").
+- **Frame cap**: `frame_cap` written 1, client_applied 1, reasons `{choice: 1}`, `recent [[0.0, written, 40], [0.5, applied,
+  40]]`; the client's line `ARMPORT_FPS_CAP_V1 event=applied cap=40 saved=60 maxfps=40`; 406 frame-rate lines at
+  `maxfps=40`: median 40.7, p10 40.5, p90 40.7 (the lines under 36 are the character list at 10 FPS and zone loads).
+- **CPU by program** (`program_cpu`, 69 samples; % of one core, Atlas Park, 40 windows): client 131.6 (12-20 at 60 FPS:
+  156-166), display 11.9 (26.5), wine_server 9.2 (23.2), dbserver 7.5 (19.6), zone_server 12.8 for two (7.9 + 13.6),
+  proot 23.5, supervisor 17.8, wine_other 4.4, other 2.5; total 221. The five programs measured on 12-20: 173 against
+  247-257. Mercy Island (5 windows): client 150, total 249.
+- **Supervisor and PRoot rhythm**: three windows at supervisor 21 / PRoot 27, one at 6 / 11, period about 126 s. Cause,
+  from the report itself: `spare_zone.graphs_ahead_cost = {checks 42, installs 40, stopped 2, elapsed_seconds 492.73,
+  cpu_seconds 231.251}`: the navigation graphs checked ahead for the spare (0.13.79), one zone about every 42 s, 12-14 s
+  elapsed and about 5.5 s of supervisor CPU each (`installed_verified_graph`; the zone tree was new after the update).
+  Earlier sessions: 12-18 04:39 4 reused; 12-18 12:40 7 reused and 11 installed; 12-20 3 installed (42.6 s CPU). Both
+  trips found their graph ready (`assignment_graph_seconds 0.0`). Not the wait sampler (a burst falls in every window)
+  nor the tick probe. `client_observer_metrics.console_and_native_readiness`: 380 calls, 516.5 s, max 14.1 s.
+- **Temperature**: the exports hold the battery's only (`battery_temperature_is_cpu_temperature false`): 24 °C to 27 °C
+  over 39 min (25 at 14 min); thermal status 0 throughout; `thermal_headroom_10s` null. 12-20 (14.0.16, 60 FPS): 25 to
+  29 °C in 15 min.
+- **Start**: stages to `actual_client_interaction` 141.3 s (app: `interaction_ready` 145.7 s); GPU profile
+  `selected_after_probes`, `pass_memory {used false, reason none_remembered, recorded true}`. Atlas Park (the last
+  hero's zone) started early: launched +72.3 s, ready 73.9 s later. Ralakar chosen at about +253 s: Mercy Island
+  requested, ready 39.9 s later, hero in the world at +307.9 s (`first_connected_seconds_after_guest_start` 303.6).
+- **Hero switches**: to Atlas Park through the spare (warm in 35.1 s, loaded 189 s before the request): ready 13.7 s,
+  arrival 27.1 s after the request. To Nova Praetoria through the second spare (loaded 1,500 s before): ready 23.4 s,
+  arrival 72.1 s; the client connected 47.2 s after it began to connect.
+- **Memory**: MemAvailable 4,455 MiB at least (Mercy Island), 5,810 at the end; SwapFree 2,135 MiB at least of 4,095;
+  `memory_pressure` null in all 220 samples; client RSS 3,233 MiB at most, two zone servers 3,212.
+- **Other records**: `dbserver_idle_wait.acknowledged true`; `display_frame_comparison.compare_frames false`;
+  `compiled_bins_kept` status kept, `classes.bin` and `powers.bin`, 63,314,408 bytes.
+- **End**: `session_outcome game_quit_saved_rows_verified` (client exit 0, hero rows read back at login count 5); the
+  report's status is "failed" by design. `observation_failures ["Cache inventory: Linked private cache directory
+  refused"]`, as in the 12-20 export.
+- **Not exercised**: the off-screen hold (the app's lifecycle shows it in front throughout), a remembered GPU check (one
+  start), 60 FPS on 14.0.18.
 
 ## 14.0.17 (132): the zone left for a base gives way under critical memory pressure; kept zone data not rebuilt at 2 GiB; sampling at the moments that matter
 
