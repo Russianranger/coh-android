@@ -453,7 +453,7 @@ public final class ClientActivity extends Activity {
         soloTaskForces.setChecked(ClientRuntime.soloTaskForcesEnabled(this));
         soloTaskForces.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setSoloTaskForcesEnabled(this,checked);recommendedChanged();});
         controls.addView(soloTaskForces);
-        teammates=new CheckBox(this);teammates.setText("Teammates (test; the VIP Vendor in Atlas Park and Mercy Island has a Teammates page: a Tank, a Melee, a Ranged and a Support hero who fight at your side; needs Unlock all content)");
+        teammates=new CheckBox(this);teammates.setText("Teammates (test; the VIP Vendor in Atlas Park and Mercy Island has a Teammates page: a Tank, a Melee, a Ranged and a Support hero who fight at your side; needs Fast server)");
         teammates.setTextColor(Color.rgb(221,234,245));teammates.setTextSize(13);
         teammates.setChecked(ClientRuntime.teammatesEnabled(this));
         teammates.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setTeammatesEnabled(this,checked);recommendedChanged();});
