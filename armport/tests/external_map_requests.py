@@ -200,8 +200,8 @@ def main():
         # The patch applies to the staged DbServer sources it was written against.
         staged = work / 'staged'
         upstream = ROOT / 'upstream/ouroboros'
-        files = ('DBServer/CMakeLists.txt', 'DBServer/src/clientcomm.c', 'DBServer/src/dbdispatch.c', 'DBServer/src/dbinit.c',
-                 'DBServer/src/launchercomm.c', 'DBServer/src/mapxfer.c')
+        files = ('Common/sql/sqlconn.h', 'DBServer/CMakeLists.txt', 'DBServer/src/clientcomm.c', 'DBServer/src/dbdispatch.c',
+                 'DBServer/src/dbinit.c', 'DBServer/src/launchercomm.c', 'DBServer/src/mapxfer.c')
         for name in files:
             (staged / name).parent.mkdir(parents=True, exist_ok=True)
             (staged / name).write_bytes((upstream / name).read_bytes())
@@ -212,6 +212,12 @@ def main():
             subprocess.run(git + ['--include=' + name for name in files] + ['-'], input=lf(ROOT / layer), cwd=staged, check=True)
         subprocess.run(git + ['--check', '-'], input=lf(PATCH), cwd=staged, check=True)
         subprocess.run(git + ['-'], input=lf(PATCH), cwd=staged, check=True)
+        # 14.0.20: five database connections; the worker count stays a power of two (sql_fifo.c asserts it).
+        connections = (staged / 'Common/sql/sqlconn.h').read_text()
+        assert connections.count('#define SQLCONN_MAX (4+1)\n') == 1 and '#define SQLCONN_MAX (64+1)' not in connections, 'connection count'
+        assert '#define SQLCONN_FOREGROUND 0\n' in connections
+        fifo = (upstream / 'DBServer/src/sql_fifo.c').read_text(errors='replace')
+        assert '#define NUM_SQL_WORKERS (SQLCONN_MAX - 1)' in fifo and 'STATIC_ASSERT((NUM_SQL_WORKERS & (NUM_SQL_WORKERS - 1)) == 0);' in fifo
         loop = (staged / 'DBServer/src/dbinit.c').read_text()
         assert loop.count('NMMonitor(idle_wait);') == 1 and 'cohDbIdleWaitConfigured() ?' in loop, 'idle wait is not in the main loop'
         # 14.0.19: the local market is offered every auction packet first, ticks with the auction monitor,

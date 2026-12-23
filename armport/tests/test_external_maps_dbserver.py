@@ -3,6 +3,7 @@ import copy
 import hashlib
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -231,6 +232,11 @@ class ExternalMapsApkAdmissionTests(unittest.TestCase):
         self.assertIn('-#define SQLCONN_MAX (64+1)\n', patch_text)
         self.assertEqual(patch_text.count('+#define SQLCONN_MAX (4+1)\n'), 1)
         self.assertIn('Common/sql/sqlconn.h', external.PATCHED_FILES)
+        # The workflow's first job applies the patch to a staged copy of exactly the files this
+        # script lists (run 51279331098 failed there: the header was not in its list).
+        fit = (ROOT / 'armport/tests/external_map_requests.py').read_text()
+        listed = fit.split("        files = (", 1)[1].split(')', 1)[0]
+        self.assertEqual(sorted(re.findall(r"'([^']+)'", listed)), sorted(external.PATCHED_FILES))
         # The stock source: the worker count is the constant less the foreground connection, the
         # queue is chosen by the container id, and the server asserts the count it is given.
         stock = ROOT / 'upstream/ouroboros'
