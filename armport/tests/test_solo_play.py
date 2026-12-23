@@ -189,6 +189,31 @@ class ThePatch(unittest.TestCase):
             timing = (stock / 'libs/UtilitiesLib/src/utils/timing.c').read_text(errors='replace')
             self.assertIn('result = vfprintf(fileGetStdout(), format, argptr);', timing)
 
+    def test_every_checked_string_call_is_given_an_array(self):
+        # snprintf, strcpy, strncpy, strcat (and sprintf, strncat, vsnprintf) are the server's macros
+        # over the size of their first argument: a char * there is a compile error (TheUpkeep has the
+        # compiler's word for the teammates' functions; this reads every added line of every file).
+        arrays = {'line': r'char line\[LEN_CONTACT_RESPONSE\];', 'note': r'char note\[256\];', 'name': r'char name\[128\];',
+                  'response.dialog': None, 'pet->name': None}
+        calls = re.findall(r'\b(snprintf|sprintf|vsnprintf|vsprintf|strcpy|strncpy|strcat|strncat|strcatf)\(\s*([^,()]+?)\s*,', self.added)
+        self.assertGreaterEqual(len(calls), 12)
+        self.assertEqual({target for _, target in calls} - set(arrays), set())
+        pnpc = self.parts[producer.PNPC]
+        unlock = (ROOT / producer.UNLOCK_PATCH).read_text()
+        for target, declaration in arrays.items():
+            if declaration:
+                self.assertTrue(re.search(declaration, pnpc) or re.search(declaration, unlock), target)
+        # The two members: arrays in the engine's own headers.
+        stock = ROOT / 'upstream/ouroboros'
+        if (stock / 'Common/entity/entity.h').is_file():
+            self.assertRegex((stock / 'Common/entity/entity.h').read_text(errors='replace'), r'char\s+name\[MAX_NAME_LEN\];')
+            dialog = (stock / 'Common/storyarc/contactCommon.h').read_text(errors='replace')
+            self.assertRegex(dialog, r'char\s+dialog\[LEN_CONTACT_DIALOG\];')
+        # No function of the patch takes a buffer to print into.
+        self.assertNotRegex(self.added, r'\(\s*[^)]*char \*name, int size\)')
+        self.assertNotIn('armportTeamDefName', self.added)
+        self.assertIn('static const char *armportTeamBand(int role, int villain, int level)', self.added)
+
     def test_every_declaration_is_at_the_start_of_its_block(self):
         # The server is built as C by a compiler that takes declarations only there. The teammate
         # functions are also compiled that way below (TheUpkeep); this reads every added line.
@@ -527,7 +552,12 @@ static Entity *character_CreateArenaPet(Entity *owner, char *def, int level)
 static int aiBehaviorGetTopBehaviorByName(Entity *e, void *base, const char *name) { (void)e; (void)base; return behavior_ready && strcmp(name, "Pet") == 0 ? 7 : 0; }
 static void aiBehaviorAddFlag(Entity *e, void *base, int handle, const char *flag) { (void)base; if (handle == 7 && strcmp(flag, "StanceDefensive") == 0) e->stance++; }
 
+@CHECKED_STRINGS@
 @BLOCK@
+#undef snprintf
+#undef strncpy
+#undef strcpy
+#undef strcat
 
 static int failures;
 #define CHECK(condition) do { if (!(condition)) { failures++; printf("FAIL line %d: %s\n", __LINE__, #condition); } } while (0)
@@ -549,14 +579,22 @@ static int here(Entity *e) { int role, n = 0; for (role = 0; role < ARMPORT_TEAM
 int main(int argc, char **argv)
 {
     Entity *e, *pet, *again;
-    char name[128];
     int side, role, level;
     if (argc > 1 && strcmp(argv[1], "names") == 0)
     {
-        for (side = 0; side < 2; side++) for (role = 0; role < ARMPORT_TEAM_ROLES; role++) for (level = 1; level <= 54; level++)
+        /* Every name the upkeep itself would ask the engine for: a hero of each side and level recruits all four. */
+        freopen("/dev/null", "w", stdout);
+        for (side = 0; side < 2; side++) for (level = 1; level <= 54; level++)
         {
-            armportTeamDefName(role, side, level, name, sizeof(name));
-            printf("%d %s %d %s\n", side, armport_team_roles[role].label, level, name);
+            e = hero(1000 + side * 100 + level, level, side, 1); e->pl->token->val = 1 | (15 << 8); enter(e);
+            tick(1);
+            for (role = 0; role < ARMPORT_TEAM_ROLES; role++)
+            {
+                pet = mate(e, role);
+                if (!pet) { fprintf(stderr, "no teammate for side %d role %d level %d\n", side, role, level); return 1; }
+                fprintf(stderr, "%d %s %d %s\n", side, armport_team_roles[role].label, level, pet->villainDef->name);
+                character_DestroyPetByEnt(e, pet);
+            }
         }
         return 0;
     }
@@ -667,6 +705,40 @@ int main(int argc, char **argv)
 '''
 
 
+# The server's own string calls (libs/UtilitiesLib/include/utilitieslib/stdtypes.h): snprintf, strcpy,
+# strncpy and strcat are macros that take the size of their first argument and do not compile for
+# a pointer ("divide or mod by zero": build run 51287001776 stopped at a helper that was handed
+# its buffer as char *). The harness compiles the patch's code under the same rule; "== 4" is the
+# server's pointer size, "sizeof(void*)" this machine's.
+CHECKED_STRINGS = r'''
+#include <stdarg.h>
+#define ARRAY_SIZE_CHECKED(n) (sizeof(n) / ((sizeof(n)==sizeof(void*) || sizeof(n)==4 || sizeof(n)==0)?0:sizeof((n)[0])))
+static int engine_snprintf(char *buffer, size_t buf_size, size_t maxlen, const char *format, ...)
+{
+    va_list ap; int written;
+    va_start(ap, format); written = vsnprintf(buffer, buf_size < maxlen ? buf_size : maxlen, format, ap); va_end(ap);
+    return written;
+}
+static char *engine_strncpy(char *dst, size_t size, const char *src, size_t count)
+{
+    size_t length = strlen(src);
+    if (length > count) length = count;
+    if (length > size - 1) length = size - 1;
+    memcpy(dst, src, length); dst[length] = 0;
+    return dst;
+}
+static char *engine_strcpy(char *dst, size_t size, const char *src) { return engine_strncpy(dst, size, src, size - 1); }
+static char *engine_strcat(char *dst, size_t size, const char *src) { size_t used = strlen(dst); engine_strncpy(dst + used, size - used, src, size - used - 1); return dst; }
+#define snprintf(buffer, maxlen, ...) engine_snprintf(buffer, ARRAY_SIZE_CHECKED(buffer), maxlen, __VA_ARGS__)
+#define strncpy(dst, src, count) engine_strncpy(dst, ARRAY_SIZE_CHECKED(dst), src, count)
+#define strcpy(dst, src) engine_strcpy(dst, ARRAY_SIZE_CHECKED(dst), src)
+#define strcat(dst, src) engine_strcat(dst, ARRAY_SIZE_CHECKED(dst), src)
+'''
+COMPILER = ['cc', '-std=gnu89', '-Wall', '-Wextra', '-Werror=declaration-after-statement', '-Werror=implicit-function-declaration',
+            '-Werror=div-by-zero', '-Wno-unused-parameter', '-Wno-unused-function', '-g', '-fsanitize=address,undefined',
+            '-fno-sanitize-recover=undefined']
+
+
 def teammate_block():
     """The functions the patch adds to pnpc.c, from their banner to the vendor's first page function."""
     part = sections(PATCH.read_text())['MapServer/src/storyarc/pnpc.c']
@@ -688,12 +760,11 @@ class TheUpkeep(unittest.TestCase):
             (root / name).write_text('/* the stand-ins are in the harness */\n')
         block = teammate_block()
         cls.block = block
-        (root / 'harness.c').write_text(HARNESS.replace('@BLOCK@', block))
+        cls.root = root
+        (root / 'harness.c').write_text(HARNESS.replace('@CHECKED_STRINGS@', CHECKED_STRINGS).replace('@BLOCK@', block))
         cls.binary = root / 'harness'
-        # -std=gnu89 -pedantic: a declaration after a statement is an error in the server's compiler.
-        done = subprocess.run(['cc', '-std=gnu89', '-Wall', '-Wextra', '-Werror=declaration-after-statement', '-Werror=implicit-function-declaration',
-                               '-Wno-unused-parameter', '-Wno-unused-function', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined',
-                               '-I', str(root), '-o', str(cls.binary), str(root / 'harness.c')], capture_output=True, text=True)
+        # A declaration after a statement, and a pointer handed to a checked string call, are errors here as in the server's build.
+        done = subprocess.run(COMPILER + ['-I', str(root), '-o', str(cls.binary), str(root / 'harness.c')], capture_output=True, text=True)
         assert done.returncode == 0, done.stderr[-4000:]
         cls.warnings = done.stderr
 
@@ -712,6 +783,38 @@ class TheUpkeep(unittest.TestCase):
                      'void armportTeammatesTick(void)'):
             self.assertIn(name, self.block)
         self.assertEqual(self.warnings.strip(), '')
+
+    def test_a_pointer_handed_to_a_checked_string_call_does_not_compile_here_either(self):
+        # Build run 51287001776: "pnpc.c(645,5): error C2124: divide or mod by zero" at
+        # snprintf(name, size, ...) with name a char * parameter. The stand-in for the engine's
+        # snprintf was the C library's then, so this harness compiled what the server's build refused.
+        sample = '''
+#include <stdio.h>
+#include <string.h>
+%s
+static void by_pointer(char *name, int size) { %s }
+static void by_array(void) { char name[128]; snprintf(name, sizeof(name), "%%s", "x"); strcpy(name, "y"); strcat(name, "z"); strncpy(name, "w", sizeof(name) - 1); (void)name; }
+int main(void) { char buffer[64]; by_pointer(buffer, sizeof(buffer)); by_array(); return 0; }
+'''
+        cases = {'snprintf(name, size, "%s", "x");': False, 'strcpy(name, "x"); (void)size;': False, 'strcat(name, "x"); (void)size;': False,
+                 'strncpy(name, "x", size - 1);': False, '(void)name; (void)size;': True}
+        for index, (body, compiles) in enumerate(cases.items()):
+            with self.subTest(body=body):
+                source = self.root / ('pointer%d.c' % index)
+                source.write_text(sample % (CHECKED_STRINGS, body))
+                done = subprocess.run(COMPILER + ['-o', str(self.root / ('pointer%d' % index)), str(source)], capture_output=True, text=True)
+                self.assertEqual(done.returncode == 0, compiles, done.stderr[-600:])
+                if not compiles:
+                    self.assertIn('division by zero', done.stderr)
+        # The rule is the server's own: these are its definitions.
+        header = ROOT / 'upstream/ouroboros/libs/UtilitiesLib/include/utilitieslib/stdtypes.h'
+        if header.is_file():
+            text = header.read_text(errors='replace')
+            self.assertIn('#define ARRAY_SIZE_CHECKED(n)                    (sizeof(n) / ((sizeof(n)==sizeof(void*) || sizeof(n)==0)?0:sizeof((n)[0])))', text)
+            self.assertIn('#define snprintf(buffer, maxlen, ...) \\\n\tsnprintf_s(buffer, ARRAY_SIZE_CHECKED(buffer), maxlen, __VA_ARGS__)', text)
+            for name in ('strcpy(dst, src) strcpy_s(dst, ARRAY_SIZE_CHECKED(dst), src)', 'strncpy(dst, src, count) strncpy_s(dst, ARRAY_SIZE_CHECKED(dst), src, count)',
+                         'strcat(dst, src) strcat_s(dst, ARRAY_SIZE_CHECKED(dst), src)'):
+                self.assertIn('#    define ' + name, text)
 
     def test_a_heros_day_with_teammates(self):
         done = self.run_harness('day', ARMPORT_TEAMMATES='1')
@@ -742,7 +845,7 @@ class TheUpkeep(unittest.TestCase):
     def names(self):
         done = self.run_harness('names', ARMPORT_TEAMMATES='1')
         self.assertEqual(done.returncode, 0, done.stderr[-2000:])
-        rows = [line.split() for line in done.stdout.splitlines()]
+        rows = [line.split() for line in done.stderr.splitlines()]      # the upkeep's own lines went to /dev/null
         self.assertEqual(len(rows), 2 * 4 * 54)
         return [(int(side), role, int(level), name) for side, role, level, name in rows]
 

@@ -85,7 +85,7 @@ WAYPOINT_PREFIX = 'ARMPORT_WAYPOINT_V1'
 # reported and survived, as on a live server). Always on: an auction request that stores nothing
 # is refused, where it ended the map server (Thor, 2026-12-23: "Assertion failed", AuctionClient.c
 # line 1060). pnpc.c and dbcomm.c carry this patch after the unlock patch.
-SOLO_PLAY_PATCH = 'abcdc55856af53a039ff10f401e2efebe25c69bb8f1b932f3b5055c349b67100'
+SOLO_PLAY_PATCH = '403821386ca80aad52b19431ae11d2b4941be77b896cd007f3a54b10919d8c9d'
 SOLO_PLAY_SOURCES = ('MapServer/src/storyarc/contactDialog.c', 'MapServer/src/taskforce.c',
                      'Common/auction/AuctionClient.c', 'libs/UtilitiesLib/src/utils/SuperAssert.c')
 SOLO_TASK_FORCES_ENV, TEAMMATES_ENV, SOFT_DEVASSERT_ENV = 'ARMPORT_SOLO_TASK_FORCES', 'ARMPORT_TEAMMATES', 'ARMPORT_SOFT_DEVASSERT'

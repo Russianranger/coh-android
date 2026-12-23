@@ -79,7 +79,7 @@ index cc9c9ee..039d7d4 100644
              (0==g_encounterForceTeam || g_encounterForceTeam < contact->minTaskForceSize ) ) //debug hack
              return CANTTF_TEAMTOOSMALL;
 diff --git a/MapServer/src/storyarc/pnpc.c b/MapServer/src/storyarc/pnpc.c
-index 4ee0bd0..05f2395 100644
+index 4ee0bd0..0a7eebd 100644
 --- a/MapServer/src/storyarc/pnpc.c
 +++ b/MapServer/src/storyarc/pnpc.c
 @@ -472,6 +472,7 @@ static const ArmportVendorPower armport_vendor_powers[] = {
@@ -90,7 +90,7 @@ index 4ee0bd0..05f2395 100644
  static const char *armport_vendor_list_names[ARMPORT_VENDOR_LISTS] = { "Costume powers", "Travel powers", "Pets", "Veteran powers", "Other powers" };
  
  static int armportVendorIsDef(const PNPCDef *def)
-@@ -514,6 +515,260 @@ static const char *armportVendorLabel(Entity *e, int index)
+@@ -514,6 +515,263 @@ static const char *armportVendorLabel(Entity *e, int index)
      const char *name = base && base->pchDisplayName ? localizedPrintf(e, base->pchDisplayName) : NULL;
      return name && name[0] ? name : strrchr(armport_vendor_powers[index].name, '.') + 1;
  }
@@ -213,16 +213,17 @@ index 4ee0bd0..05f2395 100644
 +    }
 +    return NULL;
 +}
-+// The definition for a role at a level: the highest band that starts at or below the level, else
-+// the lowest there is (the engine then sets the level asked for).
-+static void armportTeamDefName(int role, int villain, int level, char *name, int size)
++// The level band of a role's definition for a level: the highest band that starts at or below the
++// level, else the lowest there is (the engine then sets the level asked for). The name is put
++// together where its buffer is an array: this build's snprintf refuses a pointer (stdtypes.h,
++// ARRAY_SIZE_CHECKED; build run 51287001776 stopped there).
++static const char *armportTeamBand(int role, int villain, int level)
 +{
 +    const ArmportTeamBand *band = armport_team_roles[role].bands[villain], *best = band;
 +    for (; band->levels; band++)
 +        if (band->low <= level)
 +            best = band;
-+    snprintf(name, size, "%s%s%s", armport_team_roles[role].stem[villain], best->levels, armport_team_roles[role].ending[villain]);
-+    name[size - 1] = 0;
++    return best->levels;
 +}
 +static int armportTeamCount(Entity *e)
 +{
@@ -292,7 +293,9 @@ index 4ee0bd0..05f2395 100644
 +        }
 +        if (state->away[role] || now < state->rest_until[role] || e->pchar->attrCur.fHitPoints <= 0.f)
 +            continue;
-+        armportTeamDefName(role, villain, level, name, sizeof(name));
++        snprintf(name, sizeof(name), "%s%s%s", armport_team_roles[role].stem[villain], armportTeamBand(role, villain, level),
++                 armport_team_roles[role].ending[villain]);
++        name[sizeof(name) - 1] = 0;
 +        if (!villainFindByName(name))
 +            continue;
 +        pet = character_CreateArenaPet(e, name, level);
@@ -351,7 +354,7 @@ index 4ee0bd0..05f2395 100644
  static void armportVendorSend(Entity *e, ContactResponse *response)
  {
      START_PACKET(pak, e, SERVER_CONTACT_DIALOG_OPEN)
-@@ -538,6 +793,36 @@ static void armportVendorHome(Entity *e, const char *note)
+@@ -538,6 +796,36 @@ static void armportVendorHome(Entity *e, const char *note)
          line[sizeof(line) - 1] = 0;
          AddResponse(&response, line, ARMPORT_VENDOR_LINK_LIST + list * 256);
      }
@@ -388,7 +391,7 @@ index 4ee0bd0..05f2395 100644
      AddResponse(&response, "Leave", CONTACTLINK_BYE);
      armportVendorSend(e, &response);
  }
-@@ -662,6 +947,33 @@ int armportVendorAnswer(Entity *e, int link)
+@@ -662,6 +950,33 @@ int armportVendorAnswer(Entity *e, int link)
          LOG_ENT(e, LOG_ENTITY, LOG_LEVEL_IMPORTANT, 0, "ArmPort:VipVendor %s list %d: %d changed, %d refused", kind == ARMPORT_VENDOR_LINK_ALL ? "took all of" : "gave back all of", a, changed, refused);
          armportVendorHome(e, note);
      }
