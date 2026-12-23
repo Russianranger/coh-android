@@ -623,6 +623,115 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## Sweep of 2026-12-23 and the SoloExperienceMod research (analysis only; no code changed)
+
+**Owner, 2026-12-22 23:00 CST**: "do another comprehensive sweep through the repository to see if there are any bugs,
+conflicting logic or optimizations ... integrate features from the solo experience mod that was on nexus mods ... See
+if you can research that further". Tree `3bba98c55`, nothing running. Scripts and tables: `/home/claude/scratch/sweep2`.
+
+**Method.** The device first: every uploaded export (about 70 sessions, 2026-10-27 to 12-22) was read for refusals,
+fallbacks and timeouts (`scan_exports.py`, `scan_gpu.py`, `scan_proot.py`), then the code behind each one. Static:
+mypy over `android/guest` (893 messages; the 60 of a kind that can be a defect were read: none is one), `javac
+-Xlint:all` (6 `[try]` warnings), every switch the app sets against what the guest reads (one is report-only,
+`COH_PROOT_CASEFOLD`), wall-clock deadlines (none). Dynamic: `armport/tests` (855) and `tools/android` (210) with their
+C harnesses built `-fsanitize=address,undefined` through a `cc`/`gcc` wrapper: all pass (the preloaded realpath cache
+with `verify_asan_link_order=0`: 702 calls, exit 0); the market core also under `gcc -fanalyzer -Wconversion -Wshadow
+-Wformat=2`: two reports, both about the test's POSIX stand-in. Not swept: the Java UI line by line, the 152
+`armport/patches`, the native-android tree.
+
+**Defects found, each on the Thor's own reports.**
+1. *The GPU check's Wine prefix cache stops for good at eight copies.* `client_gpu_profile.ProbePrefixCache.checkout`
+   makes a new `gpu-probe-prefix-KEY-RANDOM` directory whenever the saved one is refused (after every device restart:
+   "boot generation differs"), requires `count < 8` first, and nothing ever removes one. Thor: refused on 11-06, -10,
+   -13, -18, -20, -21, -24; seven directories of 970 MB each in the storage report of 12-07 (`largest_kept_session_
+   area`); "GPU prefix retained generation bound reached" in all ten exports from 12-15 18:25 to 12-22. The receipt
+   still names a copy of an earlier boot, so every later launch is refused again. `wine_probe_initialization_and_
+   execution_seconds`: median 5.4 with reuse (64 exports), 25.0 without (20): about 19 s of every full GPU check (the
+   29 s gap after `client_all_zone_audio` on 12-22) and about 7.8 GB. 14.0.18's remembered pass skips the probe on most
+   launches and so hides it. `StorageSweep` does not list these folders (open since 14.0.1). The 12-21 review saw
+   "18 s in November, 30 s now" and did not find this.
+2. *The session's evidence is collected twice.* `client_login_diagnostic.save_evidence` and the `finally` of
+   `character_creation_diagnostic.main` both call `local_server.collect`; `MapLaunchHistory.collect` refuses a console
+   tail that exists, so every device report since 10-27 says `console: {available: false, reason: DiagnosticError}`
+   for every zone server and `complete` false, and the files hold the state before cleanup
+   (`sweep2/repro_double_collect.py`). Evidence only; no gate reads it.
+3. *`cache_inventory` has never run on the Thor* (`client_startup_diagnostic.py:896`): one of `data/{bin,server/bin,
+   geobin}` is a link there; `observation_failures ["Cache inventory: Linked private cache directory refused"]` in
+   every session since 10-27. Nothing reads `private-cache-inventory.json`.
+4. *Same family, not yet reached:* `ServerDataCache` turns itself off at 16 `character-server-data-*` folders
+   (`cache_generation_limit_reached`; only the Storage tab removes them, and nothing tells the player); a launch fails
+   at more than 16 `client-work-*` trees (6.1 GB each; storage fills first).
+
+**Where the processor time goes besides the game (12-22, 2,195 s between the first and last `program_cpu` sample;
+% of one core).** Client 122; **PRoot 24.2; supervisor 15.4**; display 10.9; wineserver 10.1; DbServer 8.2; other Wine
+programs 4.7. PRoot's 11,316,003 stops by program (`PROOT_STOP_COUNTS_V1`): **`python3` 62.7 %**, `wine_sechost_se`
+12.3, MapServer 11.9, wineserver 6.2, client 2.9. The supervisor made 1,316,306 `openat` calls (562 a second) and
+1.96 M `newfstatat`. In every December session `python3` is 37-64 % of the stops (`scan_proot.py`).
+- *Graphs ahead* (the question already open): 40 installs at 11.9 s and 5.6 s of CPU each (median), 231 s of CPU, for
+  42 zones of which the hero visited 3. A new data tree (the first launch of 14.0.18) installs every zone again; a
+  reuse still costs 2.0 s. Every install walks the shared object library's folders again
+  (`zone_beacon_package.scope_rows`; `_check_graph_ahead` drops `state['rows']` after each install).
+- *The Wine ownership scan* (`game_device_diagnostic.observe_live_lineage`; every 15 s, one second allowed): 152 of
+  155 samples ended "Wine lineage sampling timed out"; 2 or 3 samples a session completed in every December export
+  (1 to 21 since 10-27). One thread costs about 21 opens and 4 `readlink` (the supervisor's own identity is read
+  again six times in them); each sample starts at the first `/proc` entry, 74 PostgreSQL processes included. The
+  only Thor report with the supervisor's call profile (0.13.73, 20261118-165518): 192 thousand of its 242 thousand
+  opens were this scan.
+  It was needed once on 12-22 (`permission_observations`: `verified_authenticated_worker_lineage`).
+- Memory samples 350 x 72 ms; the server metrics sampler 459 x 49.7 ms (over its budget 120 times). The rest is not
+  attributed: `COH_CALL_PROFILE` is off on the phone since 14.0.11 and on in CI only with the trap sampler input.
+- *Network look-ups:* 55,856 rtnetlink sockets (24 a second) by a Wine service thread; open since 0.13.74.
+- *DbServer:* `SQLCONN_MAX (64+1)`: 65 database connections for one hero, 74 PostgreSQL processes (RSS sum
+  930-1,000 MiB, shared pages counted in each), 67 DbServer threads. The workers wait on a semaphore (no CPU). The
+  memory this holds is not measured (the samples carry no PSS); its console shows 3 s between "dbserver starting"
+  and "SQL server connected" in a 21.9 s start.
+
+**CI and housekeeping.** `server_pipeline.check_build_run` wants `head_sha == repository_commit`, so a test-script fix
+cost a second 97-minute build in 14.0.19; the package's own `build_input` receipt could decide instead. 191 workflow
+files, 6 live; ten legacy ones still start on a pull request (the reason for `[skip ci]`). The interactive suite's
+standing baseline (101 failed, 71 errors: tests of superseded milestones) is a list outside the repository. No live
+workflow downloads from a fixed old run any more (13 of 13 inputs pinned).
+
+**SoloExperienceMod** (by Dugarr; nexusmods.com/cityofheroes/mods/3; version i1p9, updated 2026-09-19; read from a
+stored copy of the page of 2026-10-05). The owner's two files: `SEModBase31_8...zip` (33 programs: an i25 server set
+and client) and `i1p93i1p9...7z` ("Page 9": 205 `Parse7` bins, 566 textures, 10 zone event scripts, a pigg-packing
+batch file), read as data with `scratch/tools/read7z.py` (no 7z tool here; one LZMA2 folder, every CRC checked).
+- **Nothing of it can be used as it is, and nothing is taken.** Its bins are `Parse7`, ours `Parse6` (as on 11-25).
+  The page forbids re-uploading or using its assets without the author's permission, and this repository is public.
+  Its features are rebuilt from Issue 24's own text data and source, or the author is asked.
+- **What it changes** (nine "pages"): team buffs, heals and resurrections become usable on oneself (50 to 60 powers of
+  Kinetics, Cold, Force Field, Sonic, Thermal, Empathy, Pain, Poison, Storm, Time, Shield; Medicine, Leadership,
+  Sorcery); crashes softened and recharges cut (Unstoppable, Elude, Rage, Kheldians); new inherents (Tanker "LastDitch"
+  and "Calculated Risk", Kheldians without a team); pool prerequisites and travel exclusivity removed; power sets on
+  more archetypes (Scrapper Super Strength and Energy Melee, Tanker Regeneration and Energy Aura, Dominator Illusion);
+  every task force, strike force and trial startable alone; archvillains and giant monsters scaled down, seven giant
+  monsters as ordinary spawns; contacts to level 50 with their phone at once; indoor missions at the hero's level;
+  incarnate trials at level 50 with shorter phases (BAF 40 to 20 defeats, Lambda 60 to 30, Keyes 30 minutes, MoM one
+  final phase, Magisterium 250 to 50); buyable AI teammates in five roles that follow through zones; a store of
+  permanent buffs; a new control set; the Primalist; third-party map and icon packs.
+- **Already in this app:** the five origin pools (in `defs/powers/pool.powersets` behind `ctppexpe`, `ctpppsio`,
+  `ctppgadg`, `ctppsorc`, `ctpputbe`; "Unlock all content" opens them); the Primalist (0.13.85; not compared with the
+  mod's later tuning); archvillains as elite bosses for a hero alone outside task forces (`difficultyDoAVReduction`);
+  flashbacks, which never check team size.
+- **Two small server switches** (our MapServer patch set, no data, no client change): skip the team-size test in
+  `PlayerCantFormTaskForce` (`contactDialog.c:2326`; 41 of 76 contact files ask for 3 to 8 players), and treat a hero
+  alone in a task force like a flashback in the three archvillain tests of `Common/gameComm/VillainDef.c` (1264, 1472,
+  1771; `IgnoreReduction` critters stay). `g_encounterForceTeam` is no substitute: it also sizes every spawn.
+- **Data through the content folder** (`armport/content/single-player`, the Primalist's path: the server parses text,
+  CI compiles the client's bins): the powers, inherents, pools, contact levels (706 contact files; `MaxPlayerLevel`,
+  `FriendCP`), trial scripts (the knobs are in our own 43 scripts: `Count`, `StageActiveRequires ZonePlayers count>`,
+  `SetMaxPlayerLevel`, `EventSize`; the mod's ten differ from ours in 2 to 3,090 lines) and `defs/turnstile_server.def`
+  (53 events; `MinimumPlayers` 4 to 12, `LevelShift 4`). Missions at the hero's level also need the engine's level
+  clamp looked at (`VillainDef.c:1251`); not examined further.
+- **Needs a service this app does not run:** incarnate, low-level and holiday trials start through the queue
+  (TurnstileServer, 3,055 lines; the DbServer's relay `turnstileDb.c` 1,289). It can be answered inside the DbServer
+  for one player as the market is, or run as one more Wine process.
+- **Would be written from nothing:** the AI teammates (critters, AI, summon powers, a vendor: Issue 24 has no "P2W"
+  vendor), the buff store, the new control set. The map and icon packs belong to other authors.
+- **Order suggested:** the two switches (opens the 41 task force and trial contacts); then the team powers, set by
+  set, starting with what the owner plays; then contacts and mission levels; then the trial queue and trial tuning;
+  the teammates last. None of it can be played by CI; each step needs the Thor.
+
 ## 14.0.19 (134): the auction house, answered by the DbServer itself
 
 **Owner, 2026-12-22 11:51 CST**: "Please start work on the auction house based on your recommendation below;
