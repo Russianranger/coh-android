@@ -369,7 +369,7 @@ jobs:
             processor time, for three zones visited. A first trip to any other zone makes its
             graph then (about 12 s, once per zone and app version). (3) The DbServer opens five
             database connections where the stock server opens 65: 60 fewer PostgreSQL processes
-            and DbServer threads. Rebuilt DbServer (run __DBSERVER_RUN__).
+            and DbServer threads. Rebuilt DbServer (run 51280455066).
           - New test option "Solo task forces" (off): one hero may start a task force, strike force
             or trial that asks for a team, and its missions follow the hero's difficulty settings
             as ordinary missions do (an archvillain becomes an elite boss and a lone hero's bosses
