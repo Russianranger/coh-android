@@ -1,0 +1,75 @@
+name: ArmPort release cleanup
+# On 2026-12-25 the repository had 129 releases with 67 GB of files, 120 of them
+# APKs since October. The owner asked for a cleanup ("want to clean up my releases
+# since I have a lot of them") and for a dry run first.
+#
+# armport/housekeeping/release-cleanup.json is the reviewed list: 122 releases to
+# delete, each with its id, tag, file count and bytes as surveyed, and seven to
+# keep. Five of the seven look like leftovers and are not: the build takes files
+# from them (the APK of 0.13.36 every later APK is built on top of, the pipeline
+# inputs, the draft with the reviewed game data, the asset pack, the map pack).
+#
+# dry-run (the default) lists the live releases, prints what a cleanup would do
+# and sends GET requests only. delete removes the listed releases that are still
+# as surveyed, for good; it needs the phrase the dry run printed, runs from the
+# default branch only, and does nothing at all while a release to keep, or a file
+# the build fetches by id, is missing. A release published after the survey is not
+# in the list and is left alone. Git tags are not deleted.
+# No compilation, no APK, no device change. Dispatch only.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: dry-run prints what would be deleted and changes nothing; delete removes the listed releases for good
+        type: choice
+        options: [dry-run, delete]
+        default: dry-run
+      confirm:
+        description: 'For delete only: the phrase the dry run printed, "delete N releases"'
+        type: string
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: armport-release-cleanup
+  cancel-in-progress: false
+jobs:
+  cleanup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      # A draft release is listed only for a token that may write. The dry run
+      # still sends nothing but GET (tools/release_cleanup.py, class GitHub).
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          lfs: false
+          sparse-checkout: |
+            /tools/release_cleanup.py
+            /armport/housekeeping/
+            /armport/ci-inputs/
+            /armport/app/build_thor_apk.py
+            /armport/tests/test_release_cleanup.py
+            /android/app/src/main/java/io/github/russianranger/cohdiagnostic/AssetPackStore.java
+            /.github/workflows/
+          sparse-checkout-cone-mode: false
+      - name: The list, the plan and the refusals without a network
+        run: python3 -m unittest discover -s armport/tests -p 'test_release_cleanup.py' -v
+      - name: What a cleanup would do (GET requests only)
+        if: inputs.mode != 'delete'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/release_cleanup.py plan
+      - name: Deleting runs from the default branch only
+        if: inputs.mode == 'delete' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
+        run: |
+          echo "::error::The cleanup deletes from the default branch only"
+          exit 1
+      - name: Delete the listed releases
+        if: inputs.mode == 'delete'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: python3 tools/release_cleanup.py apply --confirm "$CONFIRM"
