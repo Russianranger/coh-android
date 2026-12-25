@@ -269,12 +269,15 @@ class ThePlan(unittest.TestCase):
 class FakeApi:
     """The API as a list of releases; records every request."""
 
-    def __init__(self, live, fail_delete=None, lag=0):
+    def __init__(self, live, fail_delete=None, lag=0, busy=None):
         self.live, self.calls, self.fail_delete, self.lag, self.bodies = list(live), [], fail_delete, lag, {}
+        self.busy = dict(busy or {})                 # {(method, path): [answers given before the request is carried out]}
 
     def __call__(self, method, url, token, body=None):
         path = url.split('/repos/owner/repo/', 1)[1]
         self.calls.append((method, path))
+        if self.busy.get((method, path)):
+            return self.busy[(method, path)].pop(0)
         if method == 'GET':
             match = re.fullmatch(r'releases\?per_page=(\d+)&page=(\d+)', path)
             size, page = int(match.group(1)), int(match.group(2))
@@ -336,10 +339,11 @@ class TheRequests(unittest.TestCase):
             release_cleanup.GitHub('owner/repo', '')
 
     def apply(self, fake, confirm, listing=None, fetched=None):
-        api = release_cleanup.GitHub('owner/repo', 'token', writes=True, transport=fake)
+        self.pauses = []
+        api = release_cleanup.GitHub('owner/repo', 'token', writes=True, transport=fake, pause=self.pauses.append)
         lines = []
         result = release_cleanup.carry_out(api, listing or small_listing(), FETCHED if fetched is None else fetched, confirm,
-                                           out=lines.append, pause=lambda seconds: None)
+                                           out=lines.append)
         return result, lines
 
     def test_deleting_needs_the_exact_phrase(self):
@@ -362,6 +366,40 @@ class TheRequests(unittest.TestCase):
                          (['file-1'], ['pipeline-inputs-v1'], 2, []))
         self.assertTrue(fake.bodies[1].startswith('> **%s** the inputs' % release_cleanup.LABEL))
         self.assertEqual(record['unlisted'], ['coh-atlas-gameplay-v9.0.3'])
+        self.assertEqual(self.pauses, [release_cleanup.WRITE_SECONDS] * 5, 'a second after each of the five requests that change something')
+
+    def test_an_answer_that_says_too_fast_is_waited_out(self):
+        slow = (403, {'message': 'You have exceeded a secondary rate limit. Please wait.', 'retry_after': 7})
+        fake = FakeApi(small_live(), busy={('DELETE', 'releases/4'): [slow]})
+        (ok, record), lines = self.apply(fake, 'delete 3 releases')
+        self.assertTrue(ok, record)
+        self.assertEqual([path for method, path in fake.calls if method == 'DELETE'],
+                         ['releases/3', 'releases/4', 'releases/4', 'releases/5', 'releases/assets/11'])
+        self.assertEqual(self.pauses, [1, 1, 7, 1, 1, 1, 1])
+        self.assertEqual(sorted(r['id'] for r in fake.live), [1, 2])
+        self.assertEqual(release_cleanup.busy_seconds(429, {'message': '', 'retry_after': 4000}), release_cleanup.BUSY_SECONDS_MOST)
+        self.assertEqual(release_cleanup.busy_seconds(403, {'message': 'API rate limit exceeded', 'retry_after': None}), release_cleanup.BUSY_SECONDS)
+        for status, answer in ((403, None), (403, {'message': 'Resource not accessible by integration', 'retry_after': None}),
+                               (404, {'message': 'Not Found', 'retry_after': 5}), (500, {'message': 'rate limit', 'retry_after': None})):
+            self.assertIsNone(release_cleanup.busy_seconds(status, answer))
+
+    def test_too_fast_three_times_stops_the_run(self):
+        slow = (429, {'message': '', 'retry_after': 2})
+        fake = FakeApi(small_live(), busy={('DELETE', 'releases/4'): [slow] * release_cleanup.BUSY_TRIES})
+        (ok, record), lines = self.apply(fake, 'delete 3 releases')
+        self.assertFalse(ok)
+        self.assertEqual(record['done']['failed'], 'release coh-atlas-gameplay-v9.0.1')
+        self.assertEqual([path for method, path in fake.calls if method != 'GET'], ['releases/3'] + ['releases/4'] * release_cleanup.BUSY_TRIES)
+        self.assertEqual(sorted(r['id'] for r in fake.live), [1, 2, 4, 5])
+        self.assertEqual(self.pauses, [1, 1, 2, 1, 2, 1])
+
+    def test_a_plain_refusal_is_not_tried_again(self):
+        refused = (403, {'message': 'Resource not accessible by integration', 'retry_after': None})
+        fake = FakeApi(small_live(), busy={('DELETE', 'releases/3'): [refused]})
+        (ok, record), lines = self.apply(fake, 'delete 3 releases')
+        self.assertFalse(ok)
+        self.assertEqual([path for method, path in fake.calls if method != 'GET'], ['releases/3'])
+        self.assertEqual(len(fake.live), 5)
 
     def test_a_problem_blocks_every_deletion(self):
         fake = FakeApi([r for r in small_live() if r['id'] != 2])
@@ -386,8 +424,8 @@ class TheRequests(unittest.TestCase):
     def test_a_listing_that_lags_behind_is_read_again(self):
         fake = FakeApi(small_live())
         fake.ghosts = [{'id': 3, 'tag_name': 'coh-atlas-gameplay-v9.0.0', 'name': '', 'draft': False, 'body': '', 'assets': []}]
-        api = release_cleanup.GitHub('owner/repo', 'token', writes=True, transport=fake)
         pauses = []
+        api = release_cleanup.GitHub('owner/repo', 'token', writes=True, transport=fake, pause=pauses.append)
         original = fake.__call__
 
         def lagging(method, url, token, body=None):
@@ -395,9 +433,9 @@ class TheRequests(unittest.TestCase):
                 fake.lag = 2                                   # the two listings after the last deletion still show release 3
             return original(method, url, token, body)
         api.transport = lagging
-        ok, record = release_cleanup.carry_out(api, small_listing(), FETCHED, 'delete 3 releases', out=lambda line: None, pause=pauses.append)
+        ok, record = release_cleanup.carry_out(api, small_listing(), FETCHED, 'delete 3 releases', out=lambda line: None)
         self.assertTrue(ok, record)
-        self.assertEqual(pauses, [release_cleanup.LOOK_SECONDS] * 2)
+        self.assertEqual(pauses, [release_cleanup.WRITE_SECONDS] * 5 + [release_cleanup.LOOK_SECONDS] * 2)
 
     def test_the_command_line_plans_from_a_file_without_a_token(self):
         folder = scratch(self)

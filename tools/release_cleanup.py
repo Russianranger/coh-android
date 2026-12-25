@@ -26,6 +26,11 @@ the build fetches by id (pins.json, the APK builder's donor, a workflow's
 nothing at all while a release to keep, or such a file, is missing.
 Git tags are not deleted: a tag is the only link from a version number to its source.
 
+Each request that changes something is followed by a second's rest, as GitHub asks
+of a client that changes many things. An answer that says the client is too fast is
+waited out, three times at the most; any other refusal stops the run at once, and
+what was not deleted simply stays for a later run.
+
 Only the Python standard library.
 """
 import argparse
@@ -48,6 +53,12 @@ PAGE = 100
 PAGES = 50
 LOOKS = 4
 LOOK_SECONDS = 5
+# GitHub asks for at least a second between requests that change something, and answers 403 or 429
+# with a wait when a client is too fast; such an answer is waited out a few times, any other is final.
+WRITE_SECONDS = 1
+BUSY_TRIES = 3
+BUSY_SECONDS = 60
+BUSY_SECONDS_MOST = 300
 REPOSITORY = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9][A-Za-z0-9._-]{0,99}')
 TAG = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,99}')
 # The only kinds of release the list may ask to delete.
@@ -302,18 +313,37 @@ def urllib_transport(method, url, token, body=None):
             raw = response.read()
             return response.status, (json.loads(raw) if raw else None)
     except urllib.error.HTTPError as error:
-        return error.code, None
+        answer = {'message': '', 'retry_after': None}
+        try:
+            answer['message'] = str(json.loads(error.read() or b'{}').get('message') or '')
+        except (OSError, ValueError, AttributeError):
+            pass
+        wait = error.headers.get('Retry-After') if error.headers else None
+        if wait and wait.strip().isdigit():
+            answer['retry_after'] = int(wait.strip())
+        return error.code, answer
     except (urllib.error.URLError, OSError, ValueError) as error:
         raise CleanupError('The API did not answer: %s' % error)
+
+
+def busy_seconds(status, answer):
+    """How long to wait when the API says the client is too fast; None for any other answer."""
+    if status not in (403, 429) or not isinstance(answer, dict):
+        return None
+    wait = answer.get('retry_after')
+    if not whole(wait) and 'rate limit' not in str(answer.get('message') or '').lower():
+        return None
+    return min(max(wait if whole(wait) else BUSY_SECONDS, 1), BUSY_SECONDS_MOST)
 
 
 class GitHub:
     """The few API calls a cleanup makes. Without `writes` nothing but GET leaves this object."""
 
-    def __init__(self, repository, token, writes=False, transport=urllib_transport, api=API):
+    def __init__(self, repository, token, writes=False, transport=urllib_transport, api=API, pause=time.sleep):
         require(isinstance(repository, str) and REPOSITORY.fullmatch(repository), 'No repository was given')
         require(isinstance(token, str) and token, 'No token was given')
         self.repository, self.token, self.writes, self.transport, self.api = repository, token, bool(writes), transport, api.rstrip('/')
+        self.pause = pause
 
     def call(self, method, path, body=None):
         require(method == 'GET' or self.writes, 'A dry run does not write (%s %s)' % (method, path))
@@ -330,20 +360,30 @@ class GitHub:
                 return rows
         raise CleanupError('The list of releases does not end')
 
+    def write(self, method, path, expected, body=None):
+        """One request that changes something, then a second's rest. True when it was done."""
+        for attempt in range(BUSY_TRIES):
+            status, answer = self.call(method, path, body)
+            self.pause(WRITE_SECONDS)
+            if status == expected:
+                return True
+            wait = busy_seconds(status, answer)
+            if wait is None or attempt == BUSY_TRIES - 1:
+                return False
+            self.pause(wait)
+        return False
+
     def delete_release(self, number):
-        status, _ = self.call('DELETE', 'releases/%d' % number)
-        return status == 204
+        return self.write('DELETE', 'releases/%d' % number, 204)
 
     def delete_file(self, number):
-        status, _ = self.call('DELETE', 'releases/assets/%d' % number)
-        return status == 204
+        return self.write('DELETE', 'releases/assets/%d' % number, 204)
 
     def set_body(self, number, body):
-        status, _ = self.call('PATCH', 'releases/%d' % number, {'body': body})
-        return status == 200
+        return self.write('PATCH', 'releases/%d' % number, 200, {'body': body})
 
 
-def carry_out(api, listing, fetched, confirm, out=print, pause=time.sleep):
+def carry_out(api, listing, fetched, confirm, out=print):
     """Delete what the plan names, then look again. Returns (ok, record)."""
     plan = make_plan(listing, api.releases(), fetched)
     for line in describe(plan, True):
@@ -382,7 +422,7 @@ def carry_out(api, listing, fetched, confirm, out=print, pause=time.sleep):
                  if item['release']['id'] in alive and item['release']['tag'] in done['releases']]
         if not still or attempt == LOOKS - 1:
             break
-        pause(LOOK_SECONDS)
+        api.pause(LOOK_SECONDS)
     after = make_plan(listing, now, fetched)
     done['kept_after'] = len(after['keep'])
     done['problems_after'] = after['problems'] + ['%s was reported deleted and is still listed' % tag for tag in still]
