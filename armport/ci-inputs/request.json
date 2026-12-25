@@ -18,7 +18,8 @@
   {"artifact": "armport-external-maps-dbserver", "run_id": 41883310382, "expires": "2027-02-02", "used_by": "runtime zone travel stage and APK, the DbServer of 0.13.55 to 14.0.17"},
   {"artifact": "armport-external-maps-dbserver", "run_id": 50944397153, "expires": "2027-03-22", "used_by": "runtime zone travel stage and APK, the DbServer of 14.0.18 (idle wait)"},
   {"artifact": "armport-external-maps-dbserver", "run_id": 51153610346, "expires": "2027-03-22", "used_by": "runtime zone travel stage and APK, the DbServer of 14.0.19 (the local market)"},
-  {"artifact": "armport-external-maps-dbserver", "run_id": 51280455066, "expires": "2027-03-23", "used_by": "runtime zone travel stage and APK, the DbServer from 14.0.20 on (five database connections)"},
+  {"artifact": "armport-external-maps-dbserver", "run_id": 51280455066, "expires": "2027-03-23", "used_by": "runtime zone travel stage and APK, the DbServer of 14.0.20 (five database connections)"},
+  {"artifact": "armport-external-maps-dbserver", "run_id": 51721607244, "expires": "2027-03-25", "used_by": "runtime zone travel stage and APK, the DbServer from 14.0.21 on (an untraded auction item is refused)"},
   {"artifact": "coh-navigation-maps", "run_id": 46808367434, "expires": "2027-03-02", "used_by": "runtime mission probe and APK"}
  ]
 }
