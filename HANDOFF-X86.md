@@ -623,11 +623,13 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
-## Housekeeping, 2026-12-25: everything on `main`; the release cleanup as a reviewed list (dry run only)
+## Housekeeping, 2026-12-25: everything on `main`; 122 old releases deleted from a reviewed list, seven kept
 
 **Owner, 2026-12-25 16:02 and 16:36 EST.** "Let's focus on housekeeping first, I would like this on main and want to
 clean up my releases since I have a lot of them", then yes to: bring in pull request #12's document, move `main` and
-`x86-track` forward, add the release-cleanup workflow and run it in dry mode only. Nothing has been deleted.
+`x86-track` forward, add the release-cleanup workflow and run it in dry mode only. At 17:16 he asked whether the asset packs stay (they do:
+`coh-assets-v1.0.0` whole, and map pack 1.2.0, whose manifest holds every one of the 128 files of 1.0.0 and the 192 of
+1.1.0 with the same SHA-256), and at 17:18: "Yes please run the cleanup for real".
 
 **The survey (nothing changed by it).** 64 branches; `main` stood at `04d62616e` (2026-09-25) and was a strict ancestor
 of `x86-track` (1,192 commits ahead, 0 behind), itself a strict ancestor of the working branch (439 more), so `main`
@@ -667,8 +669,8 @@ default). Rules: only a listed release that is still as surveyed is deleted; a r
 and left alone; a release holding a file the build fetches by id is never deleted, whatever the list says; while a
 release to keep or such a file is missing, nothing is deleted; `delete` needs the phrase the dry run printed
 ("delete N releases") and runs from the default branch only; a dry run sends GET only (the token may write because a
-draft is listed for no other). Git tags stay. `armport/tests/test_release_cleanup.py`: 32 tests, and eleven
-deliberate breaks of those rules each fail at least one of them.
+draft is listed for no other). Git tags stay. `armport/tests/test_release_cleanup.py`: 40 tests at the end of the day,
+and 24 deliberate breaks of those rules (the request with the text alone among them) each fail at least one.
 
 **The dry run.** Run 51854753272 on `main` at `9066aebb1`, mode `dry-run`: the 32 tests passed there; the plan step printed `would
 delete 122 releases (50.62 GB) and 1 other file (541 MB); 7 releases stay with 15.83 GB`, with no problem, nothing
@@ -677,8 +679,32 @@ changed since the survey and nothing unlisted (so the token saw the draft); the 
 with the same ids, tags and files (66,988,967,846 bytes), 128 tags, no label written. To carry it out: mode `delete`
 with the confirmation `delete 122 releases`, after the owner's word on the list.
 
-**Open.** The owner's word on the list before `delete`; how many old versions to keep (two proposed); tags (kept);
-then, as proposed to him: the 180 old workflows and their tests into an archive folder, the 32 contained branches
+**The real run (owner, 17:18 EST: "Yes please run the cleanup for real").** Before it, `16f7f40ab` gave each request that
+changes something a second's rest, as GitHub asks, and a bounded wait for an answer that says the client is too fast;
+a second dry run (51858104335) printed the reviewed plan again, line for line. Run 51858183146 on `main`, mode
+`delete`, confirmation `delete 122 releases`: all 122 releases deleted, the incomplete file deleted, five labels
+written, and the run ended red, rightly: its look afterwards found `A release to keep is missing or has another tag:
+reference-assets-2026-09-25`. The label had been written into the draft with a request that carried only the new
+text, and GitHub then replaces a draft's tag name with its placeholder (`untagged-5105ae5e41ef8f13e80d`, which was
+already the address of its page: `docs/ANDROID_ASSET_IMPORT.md`). The draft was still a draft and still held its file.
+Checked from outside the tool: 129 to 7 releases, 66,988,967,846 to 15,825,850,780 bytes (51.16 GB freed), the seven
+with the same files by id, name and size, the latest release still 14.0.21, 128 tags. File 588984151 was downloaded:
+615,541,018 bytes, SHA-256 `28b4aa8f…cc07`, as `assets/reference-inputs-receipt.json` says; the donor APK 635975286
+too: 42,076,692 bytes, `14d88da1…b12f`, as the builder says. The build fetches both by id, so no build depended on
+the name.
+
+**Repair.** `0afd1033b`: a label now carries the release's own tag name, and the draft flag of a draft; mode `repair` puts the listed
+name back on a draft to keep that shows a placeholder (`tag_name` and `draft: true`, nothing else) and deletes nothing; a
+published release, or a draft under any other name, is still a problem and is not touched. Run 51860427522 on `main`,
+mode `repair`: `the draft reference-assets-2026-09-25 has its tag name back`, no problem afterwards, seven kept, 122
+gone. Checked from outside again: release 396839391 has the tag name `reference-assets-2026-09-25`, is a draft and
+holds file 588984151; the seven hold the same files as before the cleanup by id, name and size; five carry the label;
+the latest release is 14.0.21; 128 tags. Lesson for any later tool that edits a release: send the tag name with
+every change, and `draft: true` for a draft.
+
+**Open.** As proposed to the owner, each waiting for his word: the 180 old workflows and their tests into an archive
+folder (358 links in 121 files now point at deleted releases: old handoff text, evidence files, those workflows and
+the 44 per-version APK builders under `tools/android/interactive`; nothing the current chain calls), the 32 contained branches
 (this session may not delete a branch), `README.md` and `ROADMAP.md` (both describe October), the 72 test sheets out of
 the root, `STATUS.md` as 40 short lines, the 101 failures and 71 errors of the large suite, one full chain as proof.
 
