@@ -623,6 +623,65 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## Housekeeping, 2026-12-25: everything on `main`; the release cleanup as a reviewed list (dry run only)
+
+**Owner, 2026-12-25 16:02 and 16:36 EST.** "Let's focus on housekeeping first, I would like this on main and want to
+clean up my releases since I have a lot of them", then yes to: bring in pull request #12's document, move `main` and
+`x86-track` forward, add the release-cleanup workflow and run it in dry mode only. Nothing has been deleted.
+
+**The survey (nothing changed by it).** 64 branches; `main` stood at `04d62616e` (2026-09-25) and was a strict ancestor
+of `x86-track` (1,192 commits ahead, 0 behind), itself a strict ancestor of the working branch (439 more), so `main`
+could move by a plain push: no merge commit, no force. 32 branches are wholly contained in the working branch, 31 hold
+commits of their own (27 `codex/` experiments). 191 workflow files: the release chain uses six (`armport-build`,
+`armport-app-runtime`, `armport-thor-apk`, `armport-external-maps-dbserver`, `armport-pinned-inputs`,
+`armport-zone-beacons`); 180 belong to the two frozen tracks, and 19 of those can start on a push to `main` that lacks
+`[skip ci]` (9 name `main`, 10 have path filters only); none is scheduled. 74 test files under
+`tools/android/interactive` read those old workflow files. 129 releases with 67.0 GB of files.
+
+**`main`.** Pull request #12's branch (`claude/solo-experience-handoff`: one commit, `docs/solo_experience_handoff.md`, 921 lines of
+2026-11-25, which keeps the notes the owner supplied word for word) was merged into the working branch as `5e0104cc5`. On
+2026-12-25 at 22:03 UTC plain pushes of `9066aebb1` moved the working branches, `x86-track` (`91e36a3be..9066aebb1`) and
+`main` (`04d62616e..9066aebb1`, 1,634 commits): no force, and the head commit carries `[skip ci]`, so no workflow started
+(the newest run stayed the APK run 51753563607). GitHub closed pull request #11 as merged at 22:03:42 and #12 at
+22:03:50. `main` now holds the commit of every release; no tag moved. `x86/perf-round3` and `x86/perf-round1` stay the
+working branches until they are renamed (`armport-external-maps-dbserver.yml` and `armport-pinned-inputs.yml` name
+`x86/perf-round3` in a push trigger), and `main` is moved forward to them by the same kind of push.
+
+**Releases: seven stay, and five of them only look like leftovers.**
+- `coh-atlas-gameplay-v0.13.36`: every APK is built on top of its APK (`build_thor_apk.py` `DONOR_ASSET_ID` 635975286;
+  `armport-build.yml`, `armport-thor-apk.yml`, `armport-modern-runtime.yml`).
+- `pipeline-inputs-v1`: the 15 pinned inputs, 16 files fetched by id (`armport/ci-inputs/pins.json`).
+- The draft `reference-assets-2026-09-25` (release id 396839391): `armport-build.yml`, `armport-app-runtime.yml` and
+  `armport-reference.yml` restore the reviewed game data from its file 588984151 when the cache is gone. Its second
+  file, `coh-reference-assets.partial-invalid.zip` (541 MB), is an incomplete upload the documents say to ignore.
+- `coh-assets-v1.0.0` and `coh-navigation-maps-v1.2.0`: the packs the app imports (`AssetPackStore.java`).
+- 14.0.21 and 14.0.20.
+- Outside this repository: `armport-build.yml` takes Wine and the base runtime from the releases `runtime-fex-v3` and
+  `runtime-probe-v1` of `Russianranger/lsb-android` (`android/runtime-lock.json`). They must stay too.
+To delete: 122 releases, 50.62 GB: 45 APKs of October (0.11.0 to 0.13.35, 40.2 GB), 53 APKs 0.13.48 to 0.13.100,
+19 APKs 14.0.1 to 14.0.19, the map packs 1.0.0 and 1.1.0, three builds of the frozen native track.
+
+**The tool.** `tools/release_cleanup.py`, the list `armport/housekeeping/release-cleanup.json` (each release to delete
+with its id, tag, file count and bytes as surveyed), `armport-release-cleanup.yml` (dispatch only; `dry-run` is the
+default). Rules: only a listed release that is still as surveyed is deleted; a release published later is "unlisted"
+and left alone; a release holding a file the build fetches by id is never deleted, whatever the list says; while a
+release to keep or such a file is missing, nothing is deleted; `delete` needs the phrase the dry run printed
+("delete N releases") and runs from the default branch only; a dry run sends GET only (the token may write because a
+draft is listed for no other). Git tags stay. `armport/tests/test_release_cleanup.py`: 32 tests, and eleven
+deliberate breaks of those rules each fail at least one of them.
+
+**The dry run.** Run 51854753272 on `main` at `9066aebb1`, mode `dry-run`: the 32 tests passed there; the plan step printed `would
+delete 122 releases (50.62 GB) and 1 other file (541 MB); 7 releases stay with 15.83 GB`, with no problem, nothing
+changed since the survey and nothing unlisted (so the token saw the draft); the two deleting steps were skipped. Its
+141 plan lines equal, line for line, the plan made here from the survey's snapshot. Read back afterwards: 129 releases
+with the same ids, tags and files (66,988,967,846 bytes), 128 tags, no label written. To carry it out: mode `delete`
+with the confirmation `delete 122 releases`, after the owner's word on the list.
+
+**Open.** The owner's word on the list before `delete`; how many old versions to keep (two proposed); tags (kept);
+then, as proposed to him: the 180 old workflows and their tests into an archive folder, the 32 contained branches
+(this session may not delete a branch), `README.md` and `ROADMAP.md` (both describe October), the 72 test sheets out of
+the root, `STATUS.md` as 40 short lines, the 101 failures and 71 errors of the large suite, one full chain as proof.
+
 ## 14.0.21 (136): the Keyboard box, traders for more items, the vendor as pictures, teammates' share, store accolades, the merit box, second screen powers, the hero to get ready
 
 **Owner, 2026-12-24 21:45 EST**, after the analysis of his 14.0.20 session (below): teammates "should take 10% per
