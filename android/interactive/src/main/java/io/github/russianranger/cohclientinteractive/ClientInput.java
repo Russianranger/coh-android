@@ -128,6 +128,19 @@ public final class ClientInput {
     }
     /** Keyboard dialog, chat mode (0.13.99): the longest chat line or slash command it types. */
     public static final int MAX_CHAT = 64;
+    /**
+     * 14.0.21: how the Keyboard box sends a text. A chat line is Enter, the text, Enter; in a
+     * window of the game with a number field (the auction house's price) the first Enter acts on
+     * the field while it is still empty (Thor, 2026-12-23: a bid without a price, twice). So a
+     * number (digits, with commas, points or spaces between them) is never a chat line: it is
+     * typed into the field the player selected, without Enter, whichever button sent it.
+     */
+    public static boolean keyboardNumber(String value) {
+        return value != null && value.trim().matches("[0-9]+(?:[,. ][0-9]+)*");
+    }
+    public static boolean keyboardSendsChatLine(String value, boolean chatLineAsked) {
+        return chatLineAsked && !keyboardNumber(value);
+    }
     public static boolean validChatLine(String value) {
         if (value == null || value.length() > MAX_CHAT || value.trim().isEmpty()) return false;
         for (int i = 0; i < value.length(); i++) if (value.charAt(i) < 32 || value.charAt(i) > 126) return false;

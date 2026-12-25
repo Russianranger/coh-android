@@ -2051,8 +2051,8 @@ def local_market_requested():
             or mission_probe_requested())
 
 
-SOLO_PLAY_OPTIONS = ('COH_SOLO_TASK_FORCES=1', 'COH_TEAMMATES=1', 'COH_TEAMMATES_SELFTEST=1')
-SOLO_PLAY_SWITCHES = ('ARMPORT_SOLO_TASK_FORCES', 'ARMPORT_TEAMMATES', 'ARMPORT_TEAMMATES_SELFTEST')
+SOLO_PLAY_OPTIONS = ('COH_SOLO_TASK_FORCES=1', 'COH_TEAMMATES=1', 'COH_TEAMMATES_SELFTEST=1', 'COH_ACCOLADES_SELFTEST=1')
+SOLO_PLAY_SWITCHES = ('ARMPORT_SOLO_TASK_FORCES', 'ARMPORT_TEAMMATES', 'ARMPORT_TEAMMATES_SELFTEST', 'ARMPORT_ACCOLADES_SELFTEST')
 SOFT_CHECKS_OPTION, SOFT_CHECKS_SWITCH = 'COH_SOFT_SERVER_CHECKS=1', 'ARMPORT_SOFT_DEVASSERT'
 TEAMMATE_ROLES = ('Tank', 'Melee', 'Ranged', 'Support')
 
@@ -2082,7 +2082,9 @@ def solo_play_lines(report):
     rows = history.get('generations') if isinstance(history, dict) else None
     if not isinstance(rows, list) or not rows:
         return None
-    total = {'zone_servers': 0, 'teammates_made': 0, 'by_role': {}, 'selftests': [], 'auction_requests_refused': 0, 'last': []}
+    total = {'zone_servers': 0, 'teammates_made': 0, 'by_role': {}, 'selftests': [], 'auction_requests_refused': 0, 'last': [],
+             'accolade_removals': 0, 'accolade_selftests': [], 'accolade_selftests_after': [], 'accolade_removals_last': [],
+             'vendor_pages': []}
     for row in rows:
         lines = row.get('solo_play') if isinstance(row, dict) else None
         if not isinstance(lines, dict) or type(lines.get('teammates_made')) is not int:
@@ -2094,6 +2096,10 @@ def solo_play_lines(report):
         total['selftests'] += [test for test in (lines.get('teammate_selftests') or []) if isinstance(test, dict)][:4]
         total['auction_requests_refused'] += lines.get('auction_requests_refused') or 0
         total['last'] = (lines.get('teammates_last') or [])[-4:] or total['last']
+        # 14.0.21: the store's accolades (a 14.0.20 report has none of these keys).
+        total['accolade_removals'] += lines.get('accolade_removals') or 0
+        for key in ('accolade_selftests', 'accolade_selftests_after', 'accolade_removals_last', 'vendor_pages'):
+            total[key] = (total[key] + [row for row in (lines.get(key) or []) if isinstance(row, dict)][:2])[:4]
     total['selftests'] = total['selftests'][:8]
     return total
 
@@ -2135,6 +2141,22 @@ def require_solo_play(report, wanted=False, lines_required=False):
                 'No zone server recruited the four teammates for a hero (ARMPORT_TEAMMATE_V1 selftest): ' + json.dumps(lines)[:400])
         require(lines['teammates_made'] >= len(TEAMMATE_ROLES) and set(lines['by_role']) == set(TEAMMATE_ROLES),
                 'The zone servers did not make a teammate of every role: ' + json.dumps(lines)[:400])
+        # 14.0.21: a hero was given a store accolade as an old version gave it (the badge and its
+        # power), and the login pass took both away again, on the real server.
+        require(any(test.get('known') and test.get('badge_owned') and test.get('power_owned') and not test.get('earned_owned')
+                    for test in lines['accolade_selftests'])
+                and any(row.get('badges', 0) >= 1 and row.get('powers', 0) >= 1 for row in lines['accolade_removals_last'])
+                and lines['accolade_selftests_after']
+                and not any(row.get('badge_owned') or row.get('power_owned') for row in lines['accolade_selftests_after']),
+                'No zone server took a store accolade from a hero (ARMPORT_ACCOLADES_V1): ' + json.dumps(
+                    {key: lines[key] for key in ('accolade_removals', 'accolade_selftests', 'accolade_selftests_after',
+                                                 'accolade_removals_last')})[:500])
+        # 14.0.21: every picture page of the VIP Vendor was built for a hero from the server's own
+        # powers: the home page, the teammates' and each list's (at least five lists), each inside the
+        # dialog's text and its eleven lines. How many powers have no icon of their own is reported, not required.
+        require(any(row.get('built', 0) >= 7 and 0 < row.get('longest', 0) < row.get('room', 0) <= 20000
+                    and row.get('powers', 0) >= 100 and 0 < row.get('responses_most', 0) <= 11 for row in lines['vendor_pages']),
+                "No zone server built the VIP Vendor's pages (ARMPORT_VIP_VENDOR_V1 pages): " + json.dumps(lines['vendor_pages'])[:400])
     return record
 
 

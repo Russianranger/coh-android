@@ -91,6 +91,16 @@ final class CpCompanion implements DisplayManager.DisplayListener {
     private String shownSignature="";
     private Bitmap mapBitmap;private String mapKey;
     private String note="";
+    /** 14.0.21: the Powers page shows the powers the player chose for the hero (CpCompanionPowers); true while they are being chosen. */
+    private boolean choosing;
+    static final String POWERS_PREFERENCES="second-screen-powers";
+    private List<String> chosenPowers(int heroId){
+        return CpCompanionPowers.parse(activity.getSharedPreferences(POWERS_PREFERENCES,Context.MODE_PRIVATE).getString(CpCompanionPowers.key(heroId),""));
+    }
+    private void togglePower(int heroId,String name){
+        List<String> next=CpCompanionPowers.toggle(chosenPowers(heroId),name);
+        activity.getSharedPreferences(POWERS_PREFERENCES,Context.MODE_PRIVATE).edit().putString(CpCompanionPowers.key(heroId),CpCompanionPowers.text(next)).apply();
+    }
 
     CpCompanion(Activity activity,File folder,Host host){
         this.activity=activity;this.folder=folder;this.host=host;
@@ -265,7 +275,10 @@ final class CpCompanion implements DisplayManager.DisplayListener {
     private String signature(CpHudState hud){
         StringBuilder out=new StringBuilder().append(tab).append('|').append(note).append('|');
         switch(tab){
-            case 0:for(String[] power:hud.powers())out.append(power[0]).append('/').append(power[2]).append(';');break;
+            case 0:
+                out.append(choosing).append(hud.heroId).append(String.join(",",chosenPowers(hud.heroId))).append('|');
+                for(String[] power:hud.powers())out.append(power[0]).append('/').append(power[2]).append(';');
+                break;
             case 1:for(String[] insp:hud.inspirations())out.append(insp[0]).append(';');break;
             case 2:out.append(state.zone).append(state.mapPicture).append(mapBitmap!=null);break;
             case 3:
@@ -280,7 +293,7 @@ final class CpCompanion implements DisplayManager.DisplayListener {
     }
 
     private final class Panel extends Presentation {
-        private LinearLayout root,content;private final Button[] tabs=new Button[TABS.length];
+        private LinearLayout root,content,grid;private final Button[] tabs=new Button[TABS.length];
         private MapView map;private TextView status;
         Panel(Context outer,Display display){super(outer,display);}
         @Override protected void onCreate(Bundle saved){
@@ -290,7 +303,7 @@ final class CpCompanion implements DisplayManager.DisplayListener {
             root=new LinearLayout(c);root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(NIGHT);root.setPadding(dp(8),dp(6),dp(8),dp(6));
             LinearLayout row=new LinearLayout(c);root.addView(row,new LinearLayout.LayoutParams(-1,-2));
             for(int i=0;i<TABS.length;i++){final int index=i;
-                tabs[i]=bubble(TABS[i],()->{tab=index;note="";update(true);});
+                tabs[i]=bubble(TABS[i],()->{tab=index;note="";choosing=false;update(true);});
                 LinearLayout.LayoutParams layout=new LinearLayout.LayoutParams(0,-2,1);layout.setMargins(dp(2),dp(2),dp(2),dp(2));row.addView(tabs[i],layout);
             }
             status=label("",12,false);root.addView(status,new LinearLayout.LayoutParams(-1,-2));
@@ -298,6 +311,8 @@ final class CpCompanion implements DisplayManager.DisplayListener {
             scroll.addView(content,new ScrollView.LayoutParams(-1,-2));
             root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
             map=new MapView(c);map.setVisibility(View.GONE);root.addView(map,new LinearLayout.LayoutParams(-1,0,1));
+            // 14.0.21: the chosen powers, all on one screen: a grid that takes the panel's height and never scrolls.
+            grid=new LinearLayout(c);grid.setOrientation(LinearLayout.VERTICAL);grid.setVisibility(View.GONE);root.addView(grid,new LinearLayout.LayoutParams(-1,0,1));
             setContentView(root);
             update(true);
         }
@@ -313,9 +328,22 @@ final class CpCompanion implements DisplayManager.DisplayListener {
             b.setPadding(dp(8),dp(8),dp(8),dp(8));b.setMinHeight(dp(44));b.setMinimumHeight(dp(44));b.setOnClickListener(v->click.run());return b;
         }
         /** A picture over a name, as a tappable tile. */
-        private View tile(String name,String key,final Runnable click){
+        private View tile(String name,String key,final Runnable click){return tile(name,key,false,click);}
+        /** 14.0.21: a tile of the grid: its picture takes whatever height the row has, so twenty fit one screen. */
+        private View fitTile(String name,String key,final Runnable click){
             LinearLayout box=new LinearLayout(getContext());box.setOrientation(LinearLayout.VERTICAL);box.setGravity(Gravity.CENTER_HORIZONTAL);
-            box.setBackground(pill(false,12));box.setPadding(dp(4),dp(6),dp(4),dp(6));
+            box.setBackground(pill(false,12));box.setPadding(dp(4),dp(4),dp(4),dp(4));
+            ImageView image=new ImageView(getContext());image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            Bitmap have=picture(key,image);if(have!=null)image.setImageBitmap(have);
+            box.addView(image,new LinearLayout.LayoutParams(-1,0,1));
+            TextView text=new TextView(getContext());text.setText(name);text.setTextSize(12);text.setTextColor(ClientActivity.COH_TEXT);text.setGravity(Gravity.CENTER);
+            text.setTypeface(ClientActivity.cohFace(true));text.setMaxLines(2);text.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            box.addView(text,new LinearLayout.LayoutParams(-1,-2));
+            box.setOnClickListener(v->click.run());return box;
+        }
+        private View tile(String name,String key,boolean lit,final Runnable click){
+            LinearLayout box=new LinearLayout(getContext());box.setOrientation(LinearLayout.VERTICAL);box.setGravity(Gravity.CENTER_HORIZONTAL);
+            box.setBackground(pill(lit,12));box.setPadding(dp(4),dp(6),dp(4),dp(6));
             ImageView image=new ImageView(getContext());Bitmap have=picture(key,image);if(have!=null)image.setImageBitmap(have);
             box.addView(image,new LinearLayout.LayoutParams(dp(44),dp(44)));
             TextView text=new TextView(getContext());text.setText(name);text.setTextSize(12);text.setTextColor(ClientActivity.COH_TEXT);text.setGravity(Gravity.CENTER);
@@ -347,21 +375,53 @@ final class CpCompanion implements DisplayManager.DisplayListener {
             if(!force&&signature.equals(shownSignature))return;
             shownSignature=signature;
             for(int i=0;i<tabs.length;i++)tabs[i].setBackground(pill(i==tab,22));
-            content.removeAllViews();
-            ((View)content.getParent()).setVisibility(tab==2?View.GONE:View.VISIBLE);map.setVisibility(tab==2?View.VISIBLE:View.GONE);
+            content.removeAllViews();grid.removeAllViews();
+            boolean powersGrid=tab==0&&!choosing;
+            ((View)content.getParent()).setVisibility(tab==2||powersGrid?View.GONE:View.VISIBLE);map.setVisibility(tab==2?View.VISIBLE:View.GONE);
+            grid.setVisibility(powersGrid?View.VISIBLE:View.GONE);
             boolean fed=hud.gameKnown||state!=CpCompanionState.EMPTY;
             status.setText(!note.isEmpty()?note:!fed?"Waiting for the game. The second screen needs \"ConsolePort-style controller\" ticked before Play."
                     :!(hud.inGame||state.inGame)?"No hero is in the game yet.":"");
             switch(tab){
                 case 0:{
-                    int perRow=getContext().getResources().getDisplayMetrics().widthPixels>=dp(700)?6:4;
-                    for(String set:hud.powerSets()){
-                        content.addView(label(set.isEmpty()?"Powers":set,14,true));
-                        List<View> views=new ArrayList<>();
-                        for(final String[] power:hud.powersOf(set))views.add(tile(power[0],power[1],()->use(ClientCommands.Command.USE_POWER,power[0])));
-                        tiles(views,perRow);
+                    boolean wide=getContext().getResources().getDisplayMetrics().widthPixels>=dp(700);
+                    final int heroId=hud.heroId;
+                    final List<String> chosen=chosenPowers(heroId);
+                    if(choosing){
+                        // The chooser is a list and scrolls; the page itself (below) never does.
+                        content.addView(bubble("Done ("+chosen.size()+" of "+CpCompanionPowers.MAX+" chosen)",()->{choosing=false;update(true);}));
+                        content.addView(label("Tap a power to put it on the Powers page, up to "+CpCompanionPowers.MAX+"; tap it again to take it off. They are shown in the order you tap them.",12,false));
+                        for(String set:hud.powerSets()){
+                            content.addView(label(set.isEmpty()?"Powers":set,14,true));
+                            List<View> views=new ArrayList<>();
+                            for(final String[] power:hud.powersOf(set))views.add(tile(power[0],power[1],CpCompanionPowers.has(chosen,power[0]),()->{
+                                if(!CpCompanionPowers.has(chosen,power[0])&&chosen.size()>=CpCompanionPowers.MAX)note=CpCompanionPowers.MAX+" powers are chosen. Take one off first.";
+                                else{note="";togglePower(heroId,power[0]);}
+                                update(true);
+                            }));
+                            tiles(views,wide?6:4);
+                        }
+                        if(hud.powers().isEmpty())content.addView(label("The hero's click and toggle powers appear here once it is in the game.",12,false));
+                        break;
                     }
-                    if(hud.powers().isEmpty())content.addView(label("The hero's click and toggle powers appear here. Tap one to use it.",12,false));
+                    List<String[]> shown=CpCompanionPowers.shown(chosen,hud.powers());
+                    int columns=CpCompanionPowers.columns(shown.size(),wide),rows=CpCompanionPowers.rows(shown.size(),wide);
+                    for(int r=0;r<rows;r++){
+                        LinearLayout row=new LinearLayout(getContext());grid.addView(row,new LinearLayout.LayoutParams(-1,0,1));
+                        for(int c=0;c<columns;c++){
+                            int index=r*columns+c;
+                            LinearLayout.LayoutParams layout=new LinearLayout.LayoutParams(0,-1,1);layout.setMargins(dp(3),dp(3),dp(3),dp(3));
+                            if(index>=shown.size()){row.addView(new View(getContext()),layout);continue;}
+                            final String[] power=shown.get(index);
+                            row.addView(fitTile(power[0],power[1],()->use(ClientCommands.Command.USE_POWER,power[0])),layout);
+                        }
+                    }
+                    if(shown.isEmpty()){
+                        TextView empty=label(hud.powers().isEmpty()?"The hero's click and toggle powers appear here. Tap one to use it."
+                                :"None of the powers chosen for this hero is one it has now. Choose again below.",12,false);
+                        grid.addView(empty,new LinearLayout.LayoutParams(-1,0,1));
+                    }
+                    grid.addView(bubble(CpCompanionPowers.chooseLabel(chosen),()->{choosing=true;note="";update(true);}),new LinearLayout.LayoutParams(-1,-2));
                     break;
                 }
                 case 1:{

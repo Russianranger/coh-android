@@ -270,6 +270,9 @@ public final class ClientRuntime {
     private boolean localMarketRequested=false;
     /** 14.0.20: solo task forces and teammates (test options), zone servers that survive their own checks. */
     private boolean soloTaskForcesRequested=false, teammatesRequested=false, softServerChecksRequested=false;
+    /** 14.0.21: the experimental option (store accolades and veteran reward powers for every hero), and the hero the player wants ready. */
+    private boolean accoladePowersRequested=false;
+    private int expectedHeroRequested=0;
     private boolean idleResidentMapsRequested=false;
     private boolean sharedServerDataRequested=false;
     private boolean clientSkipServerFoldersRequested=false;
@@ -342,7 +345,7 @@ public final class ClientRuntime {
             {"proot-casefold",prootCasefoldEnabled(context),true},{"server-quick-start",serverQuickStartEnabled(context),true},
             {"wineserver-path-cache",wineserverPathCacheEnabled(context),true},{"physx-cooked-cache",physxCacheEnabled(context),true},
             {"spare-zone-server",spareZoneEnabled(context),true},{"server-x87-64bit",serverX87Enabled(context),true},
-            {"zone-load-after-ready",deferZoneLoadsEnabled(context),true},{"keep-previous-zone",keepPreviousZoneEnabled(context),false},{"mission-maps",missionMapsEnabled(context),false},{"unlock-all",unlockAllEnabled(context),false},{"primalist",primalistEnabled(context),false},{"supergroup-bases",supergroupBasesEnabled(context),false},{"local-market",localMarketEnabled(context),true},{"solo-task-forces",soloTaskForcesEnabled(context),false},{"teammates",teammatesEnabled(context),false},{"soft-server-checks",softServerChecksEnabled(context),true},
+            {"zone-load-after-ready",deferZoneLoadsEnabled(context),true},{"keep-previous-zone",keepPreviousZoneEnabled(context),false},{"mission-maps",missionMapsEnabled(context),false},{"unlock-all",unlockAllEnabled(context),false},{"primalist",primalistEnabled(context),false},{"supergroup-bases",supergroupBasesEnabled(context),false},{"local-market",localMarketEnabled(context),true},{"solo-task-forces",soloTaskForcesEnabled(context),false},{"teammates",teammatesEnabled(context),false},{"soft-server-checks",softServerChecksEnabled(context),true},{"accolade-powers",accoladePowersEnabled(context),false},
             {"prestart-next-zone",prestartNextZoneEnabled(context),false},{"idle-resident-maps",idleResidentMapsEnabled(context),false},
             {"shared-server-memory",sharedHeapEnabled(context),false},
             {"client-group-bins",clientGroupBinsEnabled(context),false},
@@ -747,6 +750,69 @@ public final class ClientRuntime {
         if(operationInProgress())return;
         context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
                 .edit().putBoolean("teammates", enabled).apply();
+    }
+    /**
+     * 14.0.21 (owner, 2026-12-23: the powers of accolades and veteran rewards "should be in
+     * 'experimental'. This way characters don't start out earning all these powers just by
+     * existing, but instead have to earn them"). Off (COH_ACCOLADE_POWERS=0): a hero keeps only
+     * the accolades it earned; the eighteen the old store sold, which "Unlock all content" gave
+     * every hero until 14.0.9, are taken from a hero that still holds them when it logs in.
+     * Ticked: every hero holds those accolades and the VIP Vendor's veteran reward powers.
+     */
+    public static boolean accoladePowersEnabled(Context context) {
+        return context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
+                .getBoolean("accolade-powers", false);
+    }
+    public static synchronized void setAccoladePowersEnabled(Context context, boolean enabled) {
+        if(operationInProgress())return;
+        context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
+                .edit().putBoolean("accolade-powers", enabled).apply();
+    }
+    /**
+     * 14.0.21 (Thor, 2026-12-23: the zone prepared while the game started was another hero's in
+     * four sessions of four, and the chosen hero's zone then needed 49 s). The heroes the last
+     * session found in the saved game (ID and name, as the guest's saved_heroes event gave
+     * them), and the one whose zone the next Play prepares: 0 is the hero played last.
+     */
+    static final int SAVED_HEROES_MAX=48;
+    public static List<String[]> savedHeroes(Context context) {
+        List<String[]> heroes=new ArrayList<>();
+        String text=context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE).getString("saved-heroes","");
+        for(String line:text.split("\n")){
+            int tab=line.indexOf('\t');
+            if(tab<=0||tab==line.length()-1||heroes.size()>=SAVED_HEROES_MAX)continue;
+            String id=line.substring(0,tab),name=line.substring(tab+1);
+            if(id.matches("[1-9][0-9]{0,9}")&&ClientAcceptance.characterName(name))heroes.add(new String[]{id,name});
+        }
+        return heroes;
+    }
+    static String savedHeroesText(JSONArray heroes) {
+        StringBuilder text=new StringBuilder();
+        Set<String> seen=new HashSet<>();
+        for(int i=0;heroes!=null&&i<heroes.length()&&seen.size()<SAVED_HEROES_MAX;i++){
+            JSONObject hero=heroes.optJSONObject(i);
+            if(hero==null)continue;
+            long id=hero.optLong("id",-1);String name=hero.optString("name",null);
+            if(id<=0||id>4294967295L||!ClientAcceptance.characterName(name)||!seen.add(Long.toString(id)))continue;
+            text.append(id).append('\t').append(name).append('\n');
+        }
+        return text.toString();
+    }
+    static synchronized void rememberSavedHeroes(Context context, JSONArray heroes) {
+        String text=savedHeroesText(heroes);
+        if(text.isEmpty())return;
+        context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE).edit().putString("saved-heroes",text).apply();
+    }
+    /** The hero the next Play prepares, if the last session still found it; else 0 (the hero played last). */
+    public static int expectedHero(Context context) {
+        int id=context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE).getInt("expected-hero",0);
+        if(id<=0)return 0;
+        for(String[] hero:savedHeroes(context))if(hero[0].equals(Integer.toString(id)))return id;
+        return 0;
+    }
+    public static synchronized void setExpectedHero(Context context, int id) {
+        if(operationInProgress())return;
+        context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE).edit().putInt("expected-hero",Math.max(0,id)).apply();
     }
     public static boolean softServerChecksEnabled(Context context) {
         return context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
@@ -1551,6 +1617,7 @@ public final class ClientRuntime {
         serverQuickStartRequested=serverQuickStartEnabled(context);wineserverPathCacheRequested=wineserverPathCacheEnabled(context);physxCacheRequested=physxCacheEnabled(context);serverX87Requested=serverX87Enabled(context);deferZoneLoadsRequested=deferZoneLoadsEnabled(context);clientGroupBinsRequested=clientGroupBinsEnabled(context);keepPreviousZoneRequested=keepPreviousZoneEnabled(context);missionMapsRequested=missionMapsEnabled(context);unlockAllRequested=unlockAllEnabled(context);primalistRequested=primalistEnabled(context);
         localMarketRequested=localMarketEnabled(context);
         soloTaskForcesRequested=soloTaskForcesEnabled(context);teammatesRequested=teammatesEnabled(context);softServerChecksRequested=softServerChecksEnabled(context);
+        accoladePowersRequested=accoladePowersEnabled(context);expectedHeroRequested=expectedHero(context);
         supergroupBasesRequested=supergroupBasesEnabled(context);quickLoginRequested=quickLoginEnabled(context);loginNameRequested=loginName(context);loginEnvironmentRequested=loginEnvironment(context);
         prootCasefoldRequested=prootCasefoldEnabled(context);prootCasefoldUsed=false;
         optionsOffRecommended=optionsOffRecommended(context);
@@ -1663,6 +1730,9 @@ public final class ClientRuntime {
                     "COH_SOLO_TASK_FORCES="+(soloTaskForcesRequested?"1":"0"),
                     "COH_TEAMMATES="+(teammatesRequested?"1":"0"),
                     "COH_SOFT_SERVER_CHECKS="+(softServerChecksRequested?"1":"0"),
+                    // 14.0.21: the experimental accolade option, and the hero whose zone is prepared first (0: the one played last).
+                    "COH_ACCOLADE_POWERS="+(accoladePowersRequested?"1":"0"),
+                    "COH_EXPECTED_HERO="+expectedHeroRequested,
                     "COH_CLIENT_GL_DIRECT="+(glDirectRequested?"1":"0"),
                     "COH_IDLE_RESIDENT_MAPS="+(idleResidentMapsRequested?"1":"0"),
                     "COH_SHARED_SERVER_DATA="+(sharedServerDataRequested?"1":"0"),
@@ -3185,6 +3255,12 @@ public final class ClientRuntime {
                             recordLifecycle("saved_destination_verified map_id=" + event.optInt("map_id", -1)
                                 + " port=" + event.optInt("port", -1));
                         }
+                        if ("saved_heroes".equals(event.optString("type")) && session.equals(event.optString("session_id"))) {
+                            // 14.0.21: the heroes of the saved game, for the Play tab's "hero to get ready".
+                            rememberSavedHeroes(context, event.optJSONArray("heroes"));
+                            recordLifecycle("saved_heroes count=" + (event.optJSONArray("heroes") == null ? 0 : event.optJSONArray("heroes").length())
+                                + " expected=" + event.optLong("expected_character_id", -1) + " by=" + event.optString("expected_by"));
+                        }
                         if (reopen && "session_hero".equals(event.optString("type")) && session.equals(event.optString("session_id"))
                                 && ClientAcceptance.characterName(event.optString("name", null)) && event.optLong("character_id", -1) > 0
                                 && "COHLOCAL".equals(event.optString("account"))
@@ -3801,7 +3877,7 @@ public final class ClientRuntime {
                     .put("gameplay_60fps_requested", gameplay60Requested).put("frame_cap_40_requested", frameCap40Requested).put("display_compare_requested", displayCompareRequested).put("gpu_check_memory_requested", gpuCheckMemoryRequested).put("server_idle_rest_requested", serverIdleRestRequested).put("shared_server_data_requested", sharedServerDataRequested).put("client_skip_server_folders_requested", clientSkipServerFoldersRequested).put("client_folder_index_requested", clientFolderIndexRequested)
                     .put("client_audio_requested", clientAudioRequested).put("client_audio_bridge", clientAudioReport == null ? JSONObject.NULL : clientAudioReport)
                     .put("navigation_map_pack", navigationMapReport == null ? JSONObject.NULL : navigationMapReport)
-                    .put("shared_heap_requested", sharedHeapRequested).put("stock_travel_requested", stockTravelRequested).put("early_zone_requested", earlyZoneRequested).put("client_gl_direct_requested", glDirectRequested).put("proot_ioctl_filter_requested", prootIoctlFilterRequested).put("proot_ioctl_filter_used", prootIoctlFilterUsed).put("proot_socket_filter_requested", prootSocketFilterRequested).put("proot_socket_filter_used", prootSocketFilterUsed).put("proot_casefold_requested", prootCasefoldRequested).put("proot_casefold_used", prootCasefoldUsed).put("server_quick_start_requested", serverQuickStartRequested).put("wineserver_path_cache_requested", wineserverPathCacheRequested).put("physx_cache_requested", physxCacheRequested).put("server_x87_requested", serverX87Requested).put("defer_zone_loads_requested", deferZoneLoadsRequested).put("keep_previous_zone_requested", keepPreviousZoneRequested).put("mission_maps_requested", missionMapsRequested).put("unlock_all_requested", unlockAllRequested).put("primalist_requested", primalistRequested).put("supergroup_bases_requested", supergroupBasesRequested).put("local_market_requested", localMarketRequested).put("solo_task_forces_requested", soloTaskForcesRequested).put("teammates_requested", teammatesRequested).put("soft_server_checks_requested", softServerChecksRequested).put("quick_login_requested", quickLoginRequested).put("launcher_login_set", !loginNameRequested.isEmpty()).put("client_group_bins_requested", clientGroupBinsRequested).put("options_off_recommended", optionsOffRecommended).put("proot_stop_counts", prootStopCountsText()).put("spare_zone_requested", spareZoneRequested)
+                    .put("shared_heap_requested", sharedHeapRequested).put("stock_travel_requested", stockTravelRequested).put("early_zone_requested", earlyZoneRequested).put("client_gl_direct_requested", glDirectRequested).put("proot_ioctl_filter_requested", prootIoctlFilterRequested).put("proot_ioctl_filter_used", prootIoctlFilterUsed).put("proot_socket_filter_requested", prootSocketFilterRequested).put("proot_socket_filter_used", prootSocketFilterUsed).put("proot_casefold_requested", prootCasefoldRequested).put("proot_casefold_used", prootCasefoldUsed).put("server_quick_start_requested", serverQuickStartRequested).put("wineserver_path_cache_requested", wineserverPathCacheRequested).put("physx_cache_requested", physxCacheRequested).put("server_x87_requested", serverX87Requested).put("defer_zone_loads_requested", deferZoneLoadsRequested).put("keep_previous_zone_requested", keepPreviousZoneRequested).put("mission_maps_requested", missionMapsRequested).put("unlock_all_requested", unlockAllRequested).put("primalist_requested", primalistRequested).put("supergroup_bases_requested", supergroupBasesRequested).put("local_market_requested", localMarketRequested).put("solo_task_forces_requested", soloTaskForcesRequested).put("teammates_requested", teammatesRequested).put("soft_server_checks_requested", softServerChecksRequested).put("accolade_powers_requested", accoladePowersRequested).put("expected_hero_requested", expectedHeroRequested).put("quick_login_requested", quickLoginRequested).put("launcher_login_set", !loginNameRequested.isEmpty()).put("client_group_bins_requested", clientGroupBinsRequested).put("options_off_recommended", optionsOffRecommended).put("proot_stop_counts", prootStopCountsText()).put("spare_zone_requested", spareZoneRequested)
                     .put("character_relocated_observed_uptime_ms", relocatedObservedUptime)
                     .put("character_relocated_frame_watermark", relocatedFrameWatermark)
                     .put("save_logout_requested", saveLogoutRequested)

@@ -35,7 +35,7 @@ GETTERS = {
     # 14.0.19: the auction house, answered by the database server.
     'localMarket': 'localMarketEnabled',
     # 14.0.20: the zone server's patch 0005: two test options, and zone servers that survive their own checks.
-    'soloTaskForces': 'soloTaskForcesEnabled', 'teammates': 'teammatesEnabled',
+    'soloTaskForces': 'soloTaskForcesEnabled', 'teammates': 'teammatesEnabled', 'accoladePowers': 'accoladePowersEnabled',
     'softServerChecks': 'softServerChecksEnabled'}
 
 
@@ -69,24 +69,24 @@ class RecommendedOptions(unittest.TestCase):
         boxes = re.findall(r'(\w+)\.setOnCheckedChangeListener\(\(button,checked\)->\{ClientRuntime\.set\w+Enabled\(this,checked\);'
                            r'recommendedChanged\(\);\}\);', self.activity)
         ticked, unticked = self.screen_lists()
-        self.assertEqual(len(boxes), 37)
+        self.assertEqual(len(boxes), 38)
         self.assertEqual(sorted(boxes), sorted(ticked + unticked))
         self.assertEqual(sorted(boxes), sorted(GETTERS))
-        self.assertEqual(len(set(ticked + unticked)), 37)
+        self.assertEqual(len(set(ticked + unticked)), 38)
         # No option box changes without the line being read again.
         self.assertNotRegex(self.activity, r'->ClientRuntime\.set\w+Enabled\(this,checked\)\);')
 
     def test_the_lists_are_the_stored_defaults(self):
         stored, table = self.stored_defaults(), self.report_table()
         ticked, unticked = self.screen_lists()
-        self.assertEqual(len(table), 37)
+        self.assertEqual(len(table), 38)
         for box, getter in GETTERS.items():
             with self.subTest(box):
                 self.assertIn(getter, stored)
                 self.assertEqual(table[getter], stored[getter])
                 self.assertEqual(box in ticked, stored[getter][1])
                 self.assertEqual(box in unticked, not stored[getter][1])
-        self.assertEqual((len(ticked), len(unticked)), (23, 14))
+        self.assertEqual((len(ticked), len(unticked)), (23, 15))
         # 14.0.19: the auction house, and the guest is told. 14.0.20: on in a new install (the owner
         # went to the auction house on the Thor with the option still off and found it empty).
         self.assertEqual(stored['localMarketEnabled'], ('local-market', True))
@@ -95,6 +95,16 @@ class RecommendedOptions(unittest.TestCase):
         self.assertEqual(stored['softServerChecksEnabled'], ('soft-server-checks', True))
         self.assertEqual(stored['soloTaskForcesEnabled'], ('solo-task-forces', False))
         self.assertEqual(stored['teammatesEnabled'], ('teammates', False))
+        # 14.0.21 (owner, 2026-12-23): "Unlock all content" is named for what it opens, and the powers
+        # of accolades and veteran rewards are an experimental option of their own, off.
+        self.assertEqual(stored['accoladePowersEnabled'], ('accolade-powers', False))
+        self.assertEqual(stored['unlockAllEnabled'], ('unlock-all', False))
+        self.assertIn('unlockAll.setText("Unlock all power sets/costume options (test; ', self.activity)
+        self.assertIn('accoladePowers.setText("Accolade and veteran reward powers for every hero (experimental; ', self.activity)
+        self.assertNotIn('Unlock all content', self.activity)
+        for line in ('"COH_ACCOLADE_POWERS="+(accoladePowersRequested?"1":"0")', '"COH_EXPECTED_HERO="+expectedHeroRequested',
+                     'accoladePowersRequested=accoladePowersEnabled(context);expectedHeroRequested=expectedHero(context);'):
+            self.assertIn(line, self.runtime)
         for line in ('"COH_SOLO_TASK_FORCES="+(soloTaskForcesRequested?"1":"0")', '"COH_TEAMMATES="+(teammatesRequested?"1":"0")',
                      '"COH_SOFT_SERVER_CHECKS="+(softServerChecksRequested?"1":"0")',
                      'soloTaskForcesRequested=soloTaskForcesEnabled(context);teammatesRequested=teammatesEnabled(context);'
@@ -185,7 +195,7 @@ class OptionCategories(unittest.TestCase):
                          'deferZoneLoads', 'localMarket', 'softServerChecks']),
         ('Optional', ['keepPreviousZone', 'frameCap40']),
         ('Test', ['missionMaps', 'unlockAll', 'primalist', 'supergroupBases', 'soloTaskForces', 'teammates', 'displayCompare']),
-        ('Experimental', ['prestartNextZone', 'idleResidentMaps', 'sharedHeap', 'glDirect', 'clientGroupBins']))
+        ('Experimental', ['accoladePowers', 'prestartNextZone', 'idleResidentMaps', 'sharedHeap', 'glDirect', 'clientGroupBins']))
 
     @classmethod
     def setUpClass(cls):

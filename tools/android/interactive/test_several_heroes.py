@@ -8,6 +8,7 @@ whichever hero enters the game: another saved hero keeps the reopen's checks und
 new hero turns the session into a creation.
 """
 import copy
+import os
 from pathlib import Path
 import sys
 import time
@@ -102,6 +103,40 @@ class SeveralHeroesTests(unittest.TestCase):
         self.assertEqual(value.creation_report['baseline']['character_id'], 1)
         ready = [call.kwargs for call in value.ctx.event.call_args_list if call.args == ('existing_character_ready',)]
         self.assertEqual((ready[0]['character_id'], ready[0]['hero_count']), (1, 2))
+        # 14.0.21: why it is the expected one, and the saved heroes by name for the app's Play tab.
+        self.assertEqual((heroes['expected_by'], heroes['player_choice']), ('last_played', None))
+        told = [call.kwargs for call in value.ctx.event.call_args_list if call.args == ('saved_heroes',)]
+        self.assertEqual(len(told), 1)
+        self.assertEqual((told[0]['heroes'], told[0]['expected_character_id'], told[0]['expected_by']),
+                         ([{'id': 1, 'name': 'THORHERO'}, {'id': 2, 'name': 'Second Hero'}], 1, 'last_played'))
+
+    def test_the_hero_picked_on_the_play_tab_is_expected_instead_of_the_one_played_last(self):
+        # Thor, 2026-12-23: the zone made ready while the game started was another hero's in four
+        # sessions of four (the owner plays a different hero each time).
+        from unittest.mock import patch
+        value = self.instance(5)
+        self.heroes(value, second_map=5)
+        with patch.dict(os.environ, {server.EXPECTED_HERO_ENV: '2'}):
+            value.capture_baseline()
+        heroes = value.creation_report['heroes']
+        self.assertEqual((heroes['order'], heroes['expected_character_id'], heroes['expected_by'], heroes['player_choice']),
+                         ([2, 1], 2, 'player_choice', 2))
+        self.assertEqual((value.CHARACTER_ID, server.CHARACTER), (2, 'Second Hero'))
+        told = [call.kwargs for call in value.ctx.event.call_args_list if call.args == ('saved_heroes',)][0]
+        self.assertEqual(([row['id'] for row in told['heroes']], told['expected_character_id'], told['expected_by']), ([2, 1], 2, 'player_choice'))
+
+    def test_a_choice_that_is_no_saved_hero_changes_nothing(self):
+        from unittest.mock import patch
+        for text in ('', '0', '7', '-1', '1.0', 'two', '01', '12345678901'):
+            with self.subTest(choice=text), patch.dict(os.environ, {server.EXPECTED_HERO_ENV: text}):
+                value = self.instance(5)
+                self.inventory[:] = self.inventory[:1]
+                self.heroes(value)
+                value.capture_baseline()
+                heroes = value.creation_report['heroes']
+                self.assertEqual((heroes['order'], heroes['expected_character_id'], heroes['expected_by']), ([1, 2], 1, 'last_played'))
+                self.assertEqual(heroes['player_choice'], 7 if text == '7' else None)
+        self.assertIsNone(server.expected_hero_choice() if server.EXPECTED_HERO_ENV not in os.environ else None)
         # Played last: the other hero is expected and its zone is the one prepared.
         other = self.instance(5)
         self.heroes(other, second_last='2026-11-26 09:00:00')

@@ -59,7 +59,10 @@ class PriceTable(unittest.TestCase):
         text, summary = prices.build()
         self.assertEqual(text.encode(), prices.committed_table())
         self.assertEqual(summary['sha256'], prices.TABLE_SHA256)
-        self.assertEqual(summary['by_kind'], {'salvage': 108, 'recipes': 19989, 'crafted_enhancements': 19917, 'inspirations': 30})
+        self.assertEqual(summary['by_kind'], {'salvage': 108 + 174, 'recipes': 19989, 'enhancements': 19917 + 15423, 'inspirations': 30})
+        # 14.0.21: base salvage, and the enhancements stores trade (291 kinds at the 53 levels the auction house lists).
+        self.assertEqual((summary['base_salvage'], summary['bought_enhancements']), (prices.BASE_SALVAGE_ROWS, prices.BOUGHT_ENHANCEMENT_ROWS))
+        self.assertEqual((prices.BASE_SALVAGE_ROWS, prices.BOUGHT_ENHANCEMENT_ROWS), (174, 291 * prices.BOUGHT_LEVELS))
         # Every recipe whose parts the NPC seller offers was held against what the NPC buyer pays
         # for its product: the best of them returns less than was paid, after the game's tenth.
         self.assertEqual(summary['recipes_checked_for_profit'], 20175)
@@ -119,16 +122,33 @@ class PriceTable(unittest.TestCase):
         self.assertEqual(rows['2 inspirations.medium.good_luck 0'][:3], (400, 201, 0))
         self.assertEqual(rows['2 inspirations.large.phenomenal_luck 0'][:3], (1000, 501, 0))
         self.assertEqual(rows['2 inspirations.super.ultimate 0'][:3], (5000, 1, 0))
+        # 14.0.21. Base salvage: as common invention salvage, what a store pays (100 or 200) times 4.
+        self.assertEqual(rows['11 s_amulet 0'][:3], (400, 100, 0))
+        self.assertEqual(rows['11 s_orichalcum 0'][:3], (400, 100, 0))
+        self.assertEqual(rows['11 s_arcaneessence 0'][:3], (800, 200, 0))
+        # An enhancement stores trade: the middle of what a store pays for it and what a store
+        # charges (items.def: Buy 12,000 and Sell 30,000 for a level 25 single origin one). The NPC
+        # seller never asks less than a store pays, the NPC buyer never more than 85 % of the price.
+        self.assertEqual(rows['5 boosts.science_damage.science_damage 24'][:3], (21000, 12001, 25499))
+        self.assertEqual(rows['5 boosts.generic_damage.generic_damage 0'][:3], (70, 41, 84))
+        self.assertEqual(rows['5 boosts.generic_damage.generic_damage 52'][0], rows['5 boosts.generic_damage.generic_damage 51'][0] + 0)
+        ask, bid = prices.extremes(*rows['5 boosts.science_damage.science_damage 24'][:3])
+        self.assertTrue(12000 < bid * 900 // 1000 < ask < 30000, (ask, bid))       # better than a store both ways, never a profit
 
     def test_what_the_npcs_leave_alone(self):
         kinds = {}
         for name in self.rows:
             kinds[name.split(' ')[0]] = kinds.get(name.split(' ')[0], 0) + 1
-        self.assertEqual(kinds, {'11': 108, '12': 19989, '5': 19917, '2': 30})
-        self.assertTrue(all(name.startswith('5 boosts.crafted_') for name in self.rows if name.startswith('5 ')))
-        for absent in ('11 s_abberanttech 0',                      # base salvage: it only turns into brainstorm ideas
-                       '11 s_enhancementconverter 0', '11 s_meritreward 0', '11 s_architectticket 0',
-                       '5 boosts.natural_accuracy.natural_accuracy 20',
+        self.assertEqual(kinds, {'11': 108 + 174, '12': 19989, '5': 19917 + 15423, '2': 30})
+        bought = sorted({name.split(' ')[1] for name in self.rows if name.startswith('5 ') and not name.startswith('5 boosts.crafted_')})
+        self.assertEqual(len(bought), 291)
+        self.assertTrue(all(sum(1 for level in range(60) if '5 %s %d' % (name, level) in self.rows) == 53 for name in bought))
+        self.assertNotIn('5 boosts.science_damage.science_damage 53', self.rows)      # the auction house lists 0 to 52
+        self.assertIn('11 s_abberanttech 0', self.rows)                              # base salvage (14.0.21)
+        self.assertIn('5 boosts.natural_accuracy.natural_accuracy 20', self.rows)    # single origin (14.0.21)
+        for absent in ('11 s_enhancementconverter 0', '11 s_meritreward 0', '11 s_architectticket 0',
+                       '11 s_candycane 0',                                           # event salvage: no store has a price for it
+                       '5 boosts.hamidon_damage.hamidon_damage 49', '5 boosts.generic_cone.generic_cone 10',   # special; a replaced name
                        '5 boosts.attuned_blasters_wrath_f.attuned_blasters_wrath_f 0',
                        '2 inspirations.small_dual.resurgence 0', '1 temporary_powers.temporary_powers.emp_glove 0'):
             self.assertNotIn(absent, self.rows)
@@ -341,6 +361,22 @@ class GuestSettings(unittest.TestCase):
             output += b'COH_LOCAL_MARKET_V1 login ident=6 slots=2\n'
             value.note_dbserver_acknowledgements('DbServer Ready.')
             self.assertEqual(record['lines']['login'], 2)
+            # 14.0.21: each write of the slots file, a refused item no trader deals in, and the file as it is now.
+            self.assertEqual((record['slots_file']['present_at_last_look'], record['slots_file']['bytes_at_last_look']), (False, 0))
+            self.assertNotIn('slots_written', record)
+            (Path(temporary) / 'profile' / 'local-market.txt').write_bytes(b'x' * 321)
+            output += (b'COH_LOCAL_MARKET_V1 untraded ident=5 item=5 Boosts.Hamidon_Damage.Hamidon_Damage 49\n'
+                       b'COH_LOCAL_MARKET_V1 slots written heroes=2 slots=7\nCOH_LOCAL_MARKET_V1 slots saved again\n'
+                       b'COH_LOCAL_MARKET_V1 slots written heroes=2 slots=8\n')
+            value.note_local_market(output)
+            self.assertEqual((record['slots_written'], record['last_slots_written'], record['lines']['slots']), (2, {'heroes': '2', 'slots': '8'}, 3))
+            self.assertEqual((record['untraded_refused'], record['last_untraded']), (1, '5 Boosts.Hamidon_Damage.Hamidon_Damage 49'))
+            self.assertEqual((record['slots_file']['present_at_last_look'], record['slots_file']['bytes_at_last_look'],
+                              record['slots_file']['present_at_start']), (True, 321, False))
+            # The lines the market prints are these (the DbServer's own source).
+            market = (OVERLAY / 'wine_local_market.c').read_text()
+            self.assertIn('_snprintf(text, sizeof(text), "slots written heroes=%d slots=%d", g_hero_count, slots);', market)
+            self.assertIn('_snprintf(text, sizeof(text), "untraded ident=%d item=%s", ident, request->identifier);', market)
         # A session whose market is off, or a server object without a console, reads nothing.
         value = character.LocalCharacterServer.__new__(character.LocalCharacterServer)
         value.creation_report = {'local_market': {'enabled': False, 'lines': {}}}
@@ -366,12 +402,12 @@ class AppAndCi(unittest.TestCase):
         self.assertEqual(stage_app_assets.local_market_table(), {'market-prices.txt': prices.committed_table()})
         self.assertIn('market-prices.txt', build_thor_apk.ADDED_RUNTIME)
         self.assertEqual((build_thor_apk.VERSION_NAME, build_thor_apk.VERSION_CODE, build_thor_apk.APK_NAME),
-                         ('14.0.20', 135, 'COH-Atlas-Gameplay-14.0.20.apk'))
+                         ('14.0.21', 136, 'COH-Atlas-Gameplay-14.0.21.apk'))
         stage = (ROOT / 'armport/app/stage_app_assets.py').read_text()
         self.assertIn('generated.update(market_payload)\n    zone_payloads = zone_payloads + tuple(market_payload)', stage)
         activity = (JAVA / 'ClientActivity.java').read_text()
         self.assertIn('localMarket.setText("Auction house (NPC traders buy and sell at prices that move each in-game day; '
-                      'type /ah or visit an auctioneer; needs Unlock all content to trade)");', activity)
+                      'type /ah or visit an auctioneer; needs Unlock all power sets/costume options to trade)");', activity)
         # 14.0.20: on by default (owner on the Thor, 2026-12-23, option still off: "it did not list anything").
         runtime = (JAVA / 'ClientRuntime.java').read_text()
         self.assertIn('.getBoolean("local-market", true);', runtime)

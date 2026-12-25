@@ -85,11 +85,19 @@ WAYPOINT_PREFIX = 'ARMPORT_WAYPOINT_V1'
 # reported and survived, as on a live server). Always on: an auction request that stores nothing
 # is refused, where it ended the map server (Thor, 2026-12-23: "Assertion failed", AuctionClient.c
 # line 1060). pnpc.c and dbcomm.c carry this patch after the unlock patch.
-SOLO_PLAY_PATCH = '403821386ca80aad52b19431ae11d2b4941be77b896cd007f3a54b10919d8c9d'
+# 14.0.21, the same patch: the VIP Vendor's pages are pictures; each teammate at the hero's side
+# takes a tenth of a defeat (TeamReward.c); ARMPORT_ACCOLADE_POWERS=1 owns the store's accolade
+# products again (AccountData.c, after the unlock patch) and without it a hero's store accolades
+# are removed at login; the local market's refusal of an untraded item is told to the player.
+SOLO_PLAY_PATCH = '65cb281dbaa8e132fa6b9d78a50319c900326a400082e5ec29d198f6ba8f389c'
 SOLO_PLAY_SOURCES = ('MapServer/src/storyarc/contactDialog.c', 'MapServer/src/taskforce.c',
-                     'Common/auction/AuctionClient.c', 'libs/UtilitiesLib/src/utils/SuperAssert.c')
+                     'Common/auction/AuctionClient.c', 'libs/UtilitiesLib/src/utils/SuperAssert.c',
+                     'MapServer/src/TeamReward.c')
 SOLO_TASK_FORCES_ENV, TEAMMATES_ENV, SOFT_DEVASSERT_ENV = 'ARMPORT_SOLO_TASK_FORCES', 'ARMPORT_TEAMMATES', 'ARMPORT_SOFT_DEVASSERT'
 TEAMMATES_SELFTEST_ENV = 'ARMPORT_TEAMMATES_SELFTEST'
+ACCOLADE_POWERS_ENV, ACCOLADES_SELFTEST_ENV = 'ARMPORT_ACCOLADE_POWERS', 'ARMPORT_ACCOLADES_SELFTEST'
+ACCOLADES_PREFIX = 'ARMPORT_ACCOLADES_V1'
+STORE_ACCOLADES = 18
 TEAMMATE_PREFIX = 'ARMPORT_TEAMMATE_V1'
 TEAMMATE_ROLES = ('Tank', 'Melee', 'Ranged', 'Support')
 AUCTION_REQUEST_PREFIX = 'ARMPORT_AUCTION_REQUEST_V1'
@@ -531,13 +539,25 @@ def solo_play_changed(build):
     upkeep = team.get('upkeep') if isinstance(team, dict) else None
     soft = entry.get('soft_development_checks') if isinstance(entry, dict) else None
     auction = entry.get('auction_request') if isinstance(entry, dict) else None
+    share = team.get('share_of_a_defeat') if isinstance(team, dict) else None
+    accolades = entry.get('store_accolades') if isinstance(entry, dict) else None
+    untraded = auction.get('untraded_abort') if isinstance(auction, dict) else None
     require(not changed or (all(name in patched for name in SOLO_PLAY_SOURCES)
             and source.get('solo_play_patch') == {
                 'path': 'patches/mapserver-single-player/0005-solo-play-and-auction-request.patch',
                 'sha256': SOLO_PLAY_PATCH}
             and isinstance(size, dict) and isinstance(scaling, dict) and isinstance(upkeep, dict)
             and isinstance(soft, dict) and isinstance(auction, dict)
-            and entry.get('environment_variables') == [SOLO_TASK_FORCES_ENV, TEAMMATES_ENV, SOFT_DEVASSERT_ENV]
+            and isinstance(share, dict) and isinstance(accolades, dict) and isinstance(untraded, dict)
+            and entry.get('environment_variables') == [SOLO_TASK_FORCES_ENV, TEAMMATES_ENV, SOFT_DEVASSERT_ENV, ACCOLADE_POWERS_ENV]
+            and share == {'function': 'rewardTeamMember', 'source': 'REWARDSOURCE_DROP', 'percent_each': 10, 'most_percent': 50,
+                          'of': ['experience', 'influence', 'prestige']}
+            and accolades.get('switch') == ACCOLADE_POWERS_ENV and accolades.get('badges') == STORE_ACCOLADES
+            and accolades.get('without_the_switch') == 'removed_at_login_where_the_vip_vendor_is_on'
+            and accolades.get('earned_accolades_kept') is True
+            and accolades.get('record_prefix') == ACCOLADES_PREFIX and accolades.get('selftest_variable') == ACCOLADES_SELFTEST_ENV
+            and entry.get('vendor_pages') == {'form': 'pictures_in_the_dialog_text', 'columns': 4, 'powers_a_page': 12}
+            and untraded == {'function': 'MapHandleXactAuctionFinalize', 'result': 'kXactCmdRes_Waiting', 'told_by': 'sendDialog'}
             and soft.get('function') == 'assertIsDevelopmentMode' and soft.get('other_assertions_changed') is False
             and auction.get('function') == 'VerifyAddInvItem'
             and auction.get('refused_before_the_development_check') == 'stores_nothing_or_both'

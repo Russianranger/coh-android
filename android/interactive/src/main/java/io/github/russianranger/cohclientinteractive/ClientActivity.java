@@ -47,7 +47,7 @@ public final class ClientActivity extends Activity {
     private TextView recommendedStatus,optionsNotice;
     private CheckBox quickLogin,supergroupBases;private TextView basesServerNote;private TextView loginStatus;private EditText loginNameField,loginPasswordField;
     private CheckBox frameCap40,displayCompare,gpuCheckMemory,serverIdleRest,localMarket;private TextView marketUnlockNote;
-    private CheckBox soloTaskForces,teammates,softServerChecks;
+    private CheckBox soloTaskForces,teammates,softServerChecks,accoladePowers;private Button expectedHeroButton;
     private CheckBox performanceGraphics,prootFastMode,prestartNextZone,trustedBins,gameplay60,idleResidentMaps,sharedServerData,clientSkipServerFolders,clientFolderIndex,clientAudio,sharedHeap,stockTravel,earlyZone,spareZone,glDirect,prootIoctlFilter,prootSocketFilter,prootCasefold,serverQuickStart,wineserverPathCache,physxCache,serverX87,deferZoneLoads,clientGroupBins,keepPreviousZone,missionMaps,unlockAll,primalist;
     private Spinner gpuProfile,clientArchitecture,clientScreen;
     private String screenShown; // 14.0.2: the saved game screen size the spinner shows; a session may change it (adoptGameScreen)
@@ -194,7 +194,9 @@ public final class ClientActivity extends Activity {
         run=button("Play",()->request(ClientService.RUN));controls.addView(run);
         createFresh=button("Create fresh character",this::confirmFreshProfile);createFresh.setVisibility(View.GONE);controls.addView(createFresh);
         profileStatus=text("Checking saved character profile…",12,false);controls.addView(profileStatus);
-        controls.addView(text("Play opens the game's own character list: choose a hero, or make a new one in an empty slot. The zone of the hero you played last is prepared first. Sign in as COHLOCAL (offline), or with the login you set on the Options tab.",12,false));
+        controls.addView(text("Play opens the game's own character list: choose a hero, or make a new one in an empty slot. The zone of one hero is prepared while the game starts: the hero you played last, or the one you pick here. Sign in as COHLOCAL (offline), or with the login you set on the Options tab.",12,false));
+        // 14.0.21 (Thor, 2026-12-23: the prepared zone was another hero's in four sessions of four).
+        expectedHeroButton=button("",this::chooseExpectedHero);controls.addView(expectedHeroButton);refreshExpectedHero();
         typeText=button("Send text / L3",this::showTextInput);controls.addView(typeText);
         enterKey=button("Enter / Start",this::sendEnter);controls.addView(enterKey);
         saveLogout=button("Save character / log out",this::saveCharacter);controls.addView(saveLogout);
@@ -206,6 +208,26 @@ public final class ClientActivity extends Activity {
         returnGround=button("Return to safe ground (optional)",()->{releaseControls();if(service!=null)service.requestReturnToSafeGround();});controls.addView(returnGround);
         stop=button("Abort operation",()->{movementSuppressed=true;releaseControls();refreshMovementControls();if(service!=null)startService(new Intent(this,ClientService.class).setAction(ClientService.STOP));});controls.addView(stop);
         controls.addView(text("When ready to save, release controls, tap Save character / log out, wait until the status says Saved, then tap Finish. Show FPS and the FPS caps are on the Options tab. Reports / export makes the ZIP of a session.",12,false));
+    }
+    /** 14.0.21: which hero's zone the next Play prepares. The list is what the last session found in the saved game. */
+    private void refreshExpectedHero(){
+        if(expectedHeroButton==null)return;
+        int chosen=ClientRuntime.expectedHero(this);String name=null;
+        for(String[] hero:ClientRuntime.savedHeroes(this))if(hero[0].equals(Integer.toString(chosen)))name=hero[1];
+        expectedHeroButton.setText("Hero to get ready: "+(name!=null?name:"the one played last"));
+    }
+    private void chooseExpectedHero(){
+        final List<String[]> heroes=ClientRuntime.savedHeroes(this);
+        if(heroes.isEmpty()){Toast.makeText(this,"The heroes of your saved game are listed here after the next Play.",Toast.LENGTH_LONG).show();return;}
+        if(ClientRuntime.operationInProgress()){Toast.makeText(this,"Choose after this session; it has already started.",Toast.LENGTH_SHORT).show();return;}
+        String[] labels=new String[heroes.size()+1];labels[0]="The hero played last";
+        int chosen=ClientRuntime.expectedHero(this),checked=0;
+        for(int i=0;i<heroes.size();i++){labels[i+1]=heroes.get(i)[1];if(heroes.get(i)[0].equals(Integer.toString(chosen)))checked=i+1;}
+        new AlertDialog.Builder(this).setTitle("Hero to get ready")
+                .setSingleChoiceItems(labels,checked,(dialog,which)->{
+                    ClientRuntime.setExpectedHero(this,which==0?0:Integer.parseInt(heroes.get(which-1)[0]));
+                    refreshExpectedHero();dialog.dismiss();
+                }).setNegativeButton("Cancel",null).show();
     }
     /** 0.13.95 (owner, 2026-11-30): buttons that type a chat command into the game, as Save character /
      *  log out does, so the game's chat is needed less. Every text-based command goes on this tab. */
@@ -396,12 +418,12 @@ public final class ClientActivity extends Activity {
         deferZoneLoads.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setDeferZoneLoadsEnabled(this,checked);recommendedChanged();});
         controls.addView(deferZoneLoads);
         // 14.0.19: the auction house, answered by the database server (two NPC traders). 14.0.20: recommended, on.
-        localMarket=new CheckBox(this);localMarket.setText("Auction house (NPC traders buy and sell at prices that move each in-game day; type /ah or visit an auctioneer; needs Unlock all content to trade)");
+        localMarket=new CheckBox(this);localMarket.setText("Auction house (NPC traders buy and sell at prices that move each in-game day; type /ah or visit an auctioneer; needs Unlock all power sets/costume options to trade)");
         localMarket.setTextColor(Color.rgb(221,234,245));localMarket.setTextSize(13);
         localMarket.setChecked(ClientRuntime.localMarketEnabled(this));
         localMarket.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setLocalMarketEnabled(this,checked);recommendedChanged();});
         controls.addView(localMarket);
-        marketUnlockNote=text("Auction house with Unlock all content unticked: you can look at prices, but the game will not let this account bid or sell. Tick Unlock all content.",12,false);
+        marketUnlockNote=text("Auction house with Unlock all power sets/costume options unticked: you can look at prices, but the game will not let this account bid or sell. Tick Unlock all power sets/costume options.",12,false);
         marketUnlockNote.setTextColor(Color.rgb(255,200,90));controls.addView(marketUnlockNote);
         // 14.0.20: a zone server reports a failed development check and goes on (patch 0005; a server that knows the switch).
         softServerChecks=new CheckBox(this);softServerChecks.setText("Zone servers survive their own checks (a zone server that fails one of its development checks reports it and goes on, as a live server did; unticked, it ends, and the session with it; needs Fast server)");
@@ -428,7 +450,9 @@ public final class ClientActivity extends Activity {
         missionMaps.setChecked(ClientRuntime.missionMapsEnabled(this));
         missionMaps.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setMissionMapsEnabled(this,checked);recommendedChanged();});
         controls.addView(missionMaps);
-        unlockAll=new CheckBox(this);unlockAll.setText("Unlock all content (test; store, veteran and pack rewards, locked power sets and archetypes; needs Fast server)");
+        // 14.0.21 (owner, 2026-12-23): the option's name says what it opens; the powers of accolades and
+        // veteran rewards are an option of their own below (off: a hero earns its accolades).
+        unlockAll=new CheckBox(this);unlockAll.setText("Unlock all power sets/costume options (test; every power set, power pool and archetype of character creation and of levelling, and the store's, veteran and pack costume pieces; no accolade or veteran reward power; needs Fast server)");
         unlockAll.setTextColor(Color.rgb(221,234,245));unlockAll.setTextSize(13);
         unlockAll.setChecked(ClientRuntime.unlockAllEnabled(this));
         unlockAll.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setUnlockAllEnabled(this,checked);recommendedChanged();});
@@ -453,7 +477,7 @@ public final class ClientActivity extends Activity {
         soloTaskForces.setChecked(ClientRuntime.soloTaskForcesEnabled(this));
         soloTaskForces.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setSoloTaskForcesEnabled(this,checked);recommendedChanged();});
         controls.addView(soloTaskForces);
-        teammates=new CheckBox(this);teammates.setText("Teammates (test; the VIP Vendor in Atlas Park and Mercy Island has a Teammates page: a Tank, a Melee, a Ranged and a Support hero who fight at your side; needs Fast server)");
+        teammates=new CheckBox(this);teammates.setText("Teammates (test; the VIP Vendor in Atlas Park and Mercy Island has a Teammates page: a Tank, a Melee, a Ranged and a Support hero who fight at your side; each one with you takes a tenth of a defeat's experience and influence, half at the most; needs Fast server)");
         teammates.setTextColor(Color.rgb(221,234,245));teammates.setTextSize(13);
         teammates.setChecked(ClientRuntime.teammatesEnabled(this));
         teammates.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setTeammatesEnabled(this,checked);recommendedChanged();});
@@ -464,7 +488,13 @@ public final class ClientActivity extends Activity {
         displayCompare.setChecked(ClientRuntime.displayCompareEnabled(this));
         displayCompare.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setDisplayCompareEnabled(this,checked);recommendedChanged();});
         controls.addView(displayCompare);
-        category(controls,"Experimental","Tried and showed no clear benefit on the Thor. Kept for comparison; leave unticked.");
+        category(controls,"Experimental","Leave unticked unless you want what one does. The first gives every hero powers it has not earned; the others were tried, showed no clear benefit on the Thor and are kept for comparison.");
+        // 14.0.21 (owner, 2026-12-23: the powers of accolades and veteran rewards "should be in 'experimental'").
+        accoladePowers=new CheckBox(this);accoladePowers.setText("Accolade and veteran reward powers for every hero (experimental; the eighteen accolades the old store sold and the VIP Vendor's veteran reward powers, without earning them. Unticked: a hero keeps only what it earned or took at the vendor, and store accolades from older versions are removed when it logs in; needs Fast server)");
+        accoladePowers.setTextColor(Color.rgb(221,234,245));accoladePowers.setTextSize(13);
+        accoladePowers.setChecked(ClientRuntime.accoladePowersEnabled(this));
+        accoladePowers.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setAccoladePowersEnabled(this,checked);recommendedChanged();});
+        controls.addView(accoladePowers);
         prestartNextZone=new CheckBox(this);prestartNextZone.setText("Start King's Row in the background (zoning)");
         prestartNextZone.setTextColor(Color.rgb(221,234,245));prestartNextZone.setTextSize(13);
         prestartNextZone.setChecked(ClientRuntime.prestartNextZoneEnabled(this));
@@ -641,7 +671,7 @@ public final class ClientActivity extends Activity {
     }
     /** The options as a new install has them: ticked, then unticked (ClientRuntime's defaults). */
     private CheckBox[] recommendedTicked(){return new CheckBox[]{performanceGraphics,prootFastMode,sharedServerData,clientSkipServerFolders,clientFolderIndex,clientAudio,stockTravel,earlyZone,trustedBins,gameplay60,prootIoctlFilter,prootSocketFilter,prootCasefold,serverQuickStart,wineserverPathCache,physxCache,spareZone,serverX87,deferZoneLoads,gpuCheckMemory,serverIdleRest,localMarket,softServerChecks};}
-    private CheckBox[] recommendedUnticked(){return new CheckBox[]{prestartNextZone,idleResidentMaps,sharedHeap,glDirect,clientGroupBins,keepPreviousZone,frameCap40,missionMaps,unlockAll,primalist,supergroupBases,soloTaskForces,teammates,displayCompare};}
+    private CheckBox[] recommendedUnticked(){return new CheckBox[]{prestartNextZone,idleResidentMaps,sharedHeap,glDirect,clientGroupBins,keepPreviousZone,frameCap40,missionMaps,unlockAll,primalist,supergroupBases,soloTaskForces,teammates,accoladePowers,displayCompare};}
     private static String optionName(CheckBox box){String name=String.valueOf(box.getText());int cut=name.indexOf(" (");return cut>0?name.substring(0,cut):name;}
     /** The Optional category (owner, 2026-11-24): the owner's choice either way, so never "off recommended" on the screen. */
     private CheckBox[] optionalOptions(){return new CheckBox[]{keepPreviousZone,frameCap40};}
@@ -1037,9 +1067,10 @@ public final class ClientActivity extends Activity {
     }
     /**
      * Keyboard for the world (0.13.99: the ConsolePort Windows ring and the controller action
-     * "Keyboard: chat line or /command"). With a hero in the world it asks for one chat line or
-     * slash command and types Enter, the line, Enter; unticked, it types into the game field the
-     * player selected, like the text dialog. Anywhere else it is the text dialog.
+     * "Keyboard: chat line or /command"). With a hero in the world it asks for a text and has two
+     * buttons (14.0.21): "Chat line" types Enter, the text, Enter; "Into a field" types the text
+     * alone into the game field the player selected, like the text dialog. A number is never sent
+     * as a chat line (ClientInput.keyboardSendsChatLine). Anywhere else it is the text dialog.
      */
     private void showChatInput(){
         if(!canSendPerformanceCommand()){showTextInput();return;}
@@ -1049,29 +1080,35 @@ public final class ClientActivity extends Activity {
         try {
         EditText field=new EditText(this);field.setSingleLine(true);field.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);field.setSaveEnabled(false);
-        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(ClientInput.MAX_CHAT)});field.setHint("Chat line or /command");
+        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(ClientInput.MAX_CHAT)});field.setHint("Chat line, /command, or a number for a game field");
         field.setImeOptions(EditorInfo.IME_ACTION_SEND);
-        CheckBox chat=new CheckBox(this);chat.setText("Send as a chat line (Enter, the text, Enter). Untick to type into a game field you selected first.");chat.setChecked(true);
-        LinearLayout entry=new LinearLayout(this);entry.setOrientation(LinearLayout.VERTICAL);entry.addView(field);entry.addView(chat);
+        // 14.0.21 (Thor, 2026-12-23): the box had one Send and a ticked "chat line" option, which types
+        // Enter, the text, Enter. In the auction window's price field the first Enter places the
+        // bid, with no price yet (that request ended the zone server in 14.0.19). Now two buttons
+        // say what is sent, and a number is never sent with an Enter: it goes into the selected field.
+        final Runnable[] send=new Runnable[2];
+        for(int way=0;way<2;way++){final boolean asChat=way==0;send[way]=()->{
+            String value=field.getText().toString();
+            boolean line=ClientInput.keyboardSendsChatLine(value,asChat);
+            if(line?!ClientInput.validChatLine(value):!ClientInput.validText(value)){
+                Toast.makeText(this,line?"Use 1–"+ClientInput.MAX_CHAT+" printable English characters.":"Use 1–"+ClientInput.MAX_TEXT+" printable English characters.",Toast.LENGTH_SHORT).show();return;
+            }
+            if(!inputActive||service==null||!targetSession.equals(shownSession))return;
+            boolean queued=line?service.sendChatLine(targetSession,value):service.sendText(targetSession,value,false);
+            if(!queued){service.releaseAllInputs(targetSession);Toast.makeText(this,"The text was not sent. Wait until your hero is in the game, then retry.",Toast.LENGTH_SHORT).show();}
+            else if(asChat&&!line)Toast.makeText(this,"A number is typed into the field you selected, without Enter.",Toast.LENGTH_SHORT).show();
+            field.setText("");
+        };}
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Keyboard")
-                .setMessage("Type a chat line or a slash command, up to "+ClientInput.MAX_CHAT+" English characters. The game takes about a quarter of a second for each one.")
-                .setView(entry).setNegativeButton("Cancel",null).setPositiveButton("Send",(d,w)->{
-                    String value=field.getText().toString();
-                    boolean line=chat.isChecked();
-                    if(line?!ClientInput.validChatLine(value):!ClientInput.validText(value)){
-                        Toast.makeText(this,line?"Use 1–"+ClientInput.MAX_CHAT+" printable English characters.":"Use 1–"+ClientInput.MAX_TEXT+" printable English characters.",Toast.LENGTH_SHORT).show();return;
-                    }
-                    if(!inputActive||service==null||!targetSession.equals(shownSession))return;
-                    boolean queued=line?service.sendChatLine(targetSession,value):service.sendText(targetSession,value,false);
-                    if(!queued){service.releaseAllInputs(targetSession);Toast.makeText(this,"The text was not sent. Wait until your hero is in the game, then retry.",Toast.LENGTH_SHORT).show();}
-                    field.setText("");
-                }).create();
+                .setMessage("Chat line: Enter, your text, Enter (chat and slash commands, up to "+ClientInput.MAX_CHAT+" English characters). Into a field: your text only, into the game field you selected first (a price, a count, a name). A number always goes into the field, without Enter. The game takes about a quarter of a second for each character.")
+                .setView(field).setNegativeButton("Cancel",null).setPositiveButton("Chat line",(d,w)->send[0].run())
+                .setNeutralButton("Into a field",(d,w)->send[1].run()).create();
         activeTextDialog=dialog;
         dialog.setOnDismissListener(d->{textDialogVisible=false;activeTextDialog=null;field.setText("");refreshMovementControls();refreshDeadlineControls();});dialog.show();
-        // The keyboard's own Send key sends, so the dialog needs no second tap.
+        // The keyboard's own Send key sends as "Chat line" does (a number goes into the field), so the dialog needs no second tap.
         field.setOnEditorActionListener((view,id,event)->{
             if(id!=EditorInfo.IME_ACTION_SEND&&!(event!=null&&event.getKeyCode()==KeyEvent.KEYCODE_ENTER&&event.getAction()==KeyEvent.ACTION_DOWN))return false;
-            Button send=dialog.getButton(AlertDialog.BUTTON_POSITIVE);if(send!=null)send.performClick();return true;
+            Button chatLine=dialog.getButton(AlertDialog.BUTTON_POSITIVE);if(chatLine!=null)chatLine.performClick();return true;
         });
         field.requestFocus();if(dialog.getWindow()!=null)dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
         } catch(RuntimeException failure){

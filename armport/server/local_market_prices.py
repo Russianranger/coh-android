@@ -24,10 +24,12 @@ sell again loses money on one day and across days. The same is checked for every
 recipe in the data whose parts the NPC seller offers: what it makes never sells
 for more than the parts, the recipe and the crafting fee cost.
 
-What the NPCs trade: invention salvage, the tradeable Drop recipes, the crafted
-enhancements those recipes make, and the Small to Super inspirations. Base
-salvage, store-bought (training, dual and single origin), attuned and special
-enhancements are not in the table: a listing or a bid for one simply waits.
+What the NPCs trade: invention and base salvage, the tradeable Drop recipes, the
+crafted enhancements those recipes make, the enhancements stores trade (training,
+dual and single origin, at every level the auction house lists) and the Small to
+Super inspirations. Attuned and special enhancements, event salvage and the four
+transporter powers are not in the table: the DbServer refuses a listing or a bid
+for one (14.0.21; until then it took it and it waited for good).
 
   python3 armport/server/local_market_prices.py --out DIR     writes DIR/market-prices.txt
   python3 armport/server/local_market_prices.py --summary     prints counts and the digest
@@ -50,7 +52,7 @@ HEADER = 'COH_LOCAL_MARKET_PRICES_V1'
 
 # Tray item types of the identifiers (Common/gameComm/trayCommon.h).
 TYPE_INSPIRATION, TYPE_ENHANCEMENT, TYPE_SALVAGE, TYPE_RECIPE = 2, 5, 11, 12
-KIND_LABELS = {TYPE_SALVAGE: 'salvage', TYPE_RECIPE: 'recipes', TYPE_ENHANCEMENT: 'crafted_enhancements',
+KIND_LABELS = {TYPE_SALVAGE: 'salvage', TYPE_RECIPE: 'recipes', TYPE_ENHANCEMENT: 'enhancements',
                TYPE_INSPIRATION: 'inspirations'}
 
 # Per mille, written into the table for the DbServer: the half spread between the NPC prices and
@@ -65,6 +67,11 @@ RECIPE_FACTOR = {'Common': 2, 'Uncommon': 20, 'Rare': 50, 'VeryRare': 2000}
 RECIPE_REFERENCE = {'respec_recipe': 10_000_000}
 # A crafted enhancement: the cheapest way to make it (recipe, crafting fee, salvage) plus a tenth.
 CRAFTED_PREMIUM_PM = 1100
+# 14.0.21 (Thor, 2026-12-23: a bid for base salvage was taken and waited for good): base salvage is
+# priced as common invention salvage is, and an enhancement stores trade at the middle of what a
+# store pays for it and what a store charges (items.def Buy and Sell), at the level indexes the
+# auction house lists for an enhancement that is not crafted (AuctionData.c: 0 to 52).
+BOUGHT_LEVELS = 53
 # Inspirations: what a store charges (Small), twice what a store pays (Medium, Large), a flat price.
 INSPIRATION_SETS = ('Small', 'Medium', 'Large', 'Super')
 SUPER_INSPIRATION_REFERENCE = 5000
@@ -75,8 +82,10 @@ MAX_IDENTIFIER = 119
 # The table of the pinned data (upstream/i24 d51533ec). A change of the data or of the rules above
 # changes every price in the game: the builder and the tests refuse another table. The table
 # itself is kept in the repository (COMMITTED), so that staging the app needs no game data.
-TABLE_SHA256 = '87af7839d7f0852daba915eb91e8ad56e34c6564446f0bbab805524916628745'
-TABLE_BYTES, TABLE_ROWS = 2299233, 40044
+TABLE_SHA256 = 'ff50f0edda067decf3a2365510d2e29f4c37e8bfbfb05793fba48791a5439754'
+TABLE_BYTES, TABLE_ROWS = 3369125, 55641
+# Of those rows (14.0.21): base salvage, and enhancements stores trade (291 at 53 levels each).
+BASE_SALVAGE_ROWS, BOUGHT_ENHANCEMENT_ROWS = 174, 15423
 COMMITTED = ROOT / 'armport/content/local-market' / TABLE_NAME
 
 
@@ -210,18 +219,63 @@ def store_prices(data=DATA):
 
 
 def salvage_rows(data=DATA):
-    """[(name, reference, floor)] of the invention salvage a store pays for and the auction house admits."""
+    """[(name, reference, floor)] of the invention and base salvage a store pays for and the auction house admits."""
     rows = []
     for _, fields in blocks(Path(data) / 'defs/invention/salvage.salvage', 'Salvage'):
         name, kind, rarity = first(fields, 'Name'), first(fields, 'Type'), first(fields, 'Rarity')
         vendor = leading_int(first(fields, 'SellAmount'), 0)
         flags = first(fields, 'Flags')
         require(name and re.fullmatch(r'[A-Za-z0-9_]+', name), 'A salvage name is not a plain word: ' + repr(name))
-        # Base salvage stopped dropping and only turns into brainstorm ideas: the NPCs leave it alone.
-        if kind != 'Invention' or 'NoAuction' in flags or 'NoTrade' in flags or vendor <= 0 or rarity not in SALVAGE_FACTOR:
+        # Base salvage stopped dropping, but the auction house lists it and heroes hold it (14.0.21).
+        # Event salvage (Token) has no price of a store to start from: it stays out.
+        if kind not in ('Invention', 'Base') or 'NoAuction' in flags or 'NoTrade' in flags or vendor <= 0 or rarity not in SALVAGE_FACTOR:
             continue
         rows.append((name, vendor * SALVAGE_FACTOR[rarity], vendor))
     require(len({name.lower() for name, _, _ in rows}) == len(rows), 'Salvage is defined twice')
+    return rows
+
+
+def base_salvage_names(data=DATA):
+    return {first(fields, 'Name').lower() for _, fields in blocks(Path(data) / 'defs/invention/salvage.salvage', 'Salvage')
+            if first(fields, 'Type') == 'Base'}
+
+
+def replaced_power_names(data=DATA):
+    """Names the game replaces by others (defs/replacepowernames.def, Power blocks): the auction house leaves such an enhancement out."""
+    text = (Path(data) / 'defs/replacepowernames.def').read_text(encoding='latin-1')
+    return {name.lower() for name in re.findall(r'(?m)^\s*Old\s+(\S+)', text)}
+
+
+def bought_enhancement_rows(stores, data=DATA):
+    """[(full name, level index, reference, floor, cap)] of the enhancements stores trade: training, dual and single origin."""
+    data = Path(data)
+    replaced = replaced_power_names(data)
+    tradeable = {}
+    rows = []
+    for _, fields in blocks(data / 'defs/stores/items.def', 'Item'):
+        power = first(fields, 'Power').split()
+        if len(power) != 4 or power[0] != 'Boosts' or power[1].lower().startswith(('crafted_', 'attuned_')):
+            continue
+        full = '.'.join(power[:3])
+        level = leading_int(power[3], -1)
+        buy, sell = leading_int(first(fields, 'Buy'), 0), leading_int(first(fields, 'Sell'), 0)
+        require(re.fullmatch(r'Boosts\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+', full) and level >= 0, 'Unexpected store enhancement: ' + ' '.join(power))
+        if level >= BOUGHT_LEVELS or power[2].lower() in replaced:
+            continue
+        if full.lower() not in tradeable:
+            # The power's own definition: an account-bound or untradeable one is not listed.
+            path = data / 'defs/powers' / ('boosts_%s.powers' % power[1].lower())
+            require(path.is_file(), 'A store enhancement has no definition: ' + full)
+            found = [body for name, body in blocks(path, 'Power') if name.lower() == full.lower()]
+            require(len(found) == 1, 'A store enhancement is not defined once: ' + full)
+            tradeable[full.lower()] = (first(found[0], 'BoostAccountBound').lower() != 'true'
+                                       and first(found[0], 'BoostTradeable').lower() != 'false')
+        if not tradeable[full.lower()]:
+            continue
+        require(0 < buy < sell, 'A store enhancement is not bought for less than it is sold: ' + full)
+        pays, charges = stores.get((full.lower(), level), (0, 0))
+        rows.append((full, level, (buy + sell) // 2, max(1, pays, buy), (charges or sell) * CAP_PM // 1000))
+    require(len({(name.lower(), level) for name, level, _, _, _ in rows}) == len(rows), 'A store enhancement is listed twice')
     return rows
 
 
@@ -351,6 +405,7 @@ def build_rows(data=DATA):
         rows.append((max(1, entry['inputs'] * CRAFTED_PREMIUM_PM // 1000), max(1, pays), charges * CAP_PM // 1000,
                      TYPE_ENHANCEMENT, entry['name'], level))
     rows += [(reference, floor, cap, TYPE_INSPIRATION, name, 0) for name, reference, floor, cap in inspiration_rows(stores, data)]
+    rows += [(reference, floor, cap, TYPE_ENHANCEMENT, name, level) for name, level, reference, floor, cap in bought_enhancement_rows(stores, data)]
     rows.sort(key=lambda row: identifier_of(*row[3:]).lower())
 
     table = {}
@@ -422,6 +477,8 @@ def build(data=DATA):
                'sha256': hashlib.sha256(text.encode()).hexdigest(),
                'config': dict(config, spread_pm=SPREAD_PM, swing_pm=SWING_PM, day_seconds=DAY_SECONDS),
                'by_kind': {label: sum(1 for row in rows if row[3] == kind) for kind, label in KIND_LABELS.items()},
+               'base_salvage': sum(1 for row in rows if row[3] == TYPE_SALVAGE and row[4].lower() in base_salvage_names(data)),
+               'bought_enhancements': sum(1 for row in rows if row[3] == TYPE_ENHANCEMENT and not row[4].lower().startswith('boosts.crafted_')),
                'recipes_checked_for_profit': routes['checked'], 'best_recipe_return_pm': routes['tightest_pm']}
     return text, summary
 

@@ -620,9 +620,17 @@ static void saveState(void)
 {
     g_dirty = 1;
     if (writeState()) {
+        char text[64];
+        int i, slots = 0;
         if (g_write_failed)
             say("slots saved again");
         g_dirty = g_write_failed = 0;
+        /* 14.0.21: a line for each write, so that a session's console shows the slots were kept. */
+        for (i = 0; i < g_hero_count; i++)
+            slots += liveSlots(&g_heroes[i]);
+        _snprintf(text, sizeof(text), "slots written heroes=%d slots=%d", g_hero_count, slots);
+        text[sizeof(text) - 1] = 0;
+        say(text);
     } else if (!g_write_failed) {
         char text[96];
         _snprintf(text, sizeof(text), "slots not saved error=%lu: nothing new is taken until they are", (unsigned long)GetLastError());
@@ -1008,6 +1016,19 @@ int cohMarketRequest(int ident, const char *name, int type, const CohMarketItem 
                 return COH_MARKET_REQUEST_FAIL;
         } else
             return COH_MARKET_REQUEST_FAIL;
+        /* 14.0.21: nothing goes in for an item no trader deals in: it would wait for good (Thor,
+         * 2026-12-23: 1,000 inf held by a bid for base salvage). An Abort that never ran (its
+         * result is Waiting), by which the map server tells this refusal from full slots. */
+        if (pricesReady() && !findPrice(request->identifier)) {
+            char text[COH_MARKET_IDENTIFIER + 48];
+            context = *request;
+            context.delete_me = 1;
+            fillCommand(command, ident, COH_MARKET_ABORT, g_next_xid++, type, COH_MARKET_WAITING, &context);
+            _snprintf(text, sizeof(text), "untraded ident=%d item=%s", ident, request->identifier);
+            text[sizeof(text) - 1] = 0;
+            say(text);
+            return COH_MARKET_REQUEST_REFUSED;
+        }
         if (!hero && (hero = addHero(ident)) == NULL)
             return COH_MARKET_REQUEST_FAIL;
         nameHero(hero, name);

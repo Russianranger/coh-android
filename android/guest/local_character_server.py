@@ -1078,7 +1078,7 @@ EXTERNAL_MAPS_BASE_LEVELUP_SHA256 = '034734e976f55ad1cddb360126b4455a204b58f329a
 # 14.0.18: the layer also holds the main loop's idle wait (dbinit.c; COH_WINE_DB_IDLE_WAIT_MS, off without it).
 # 14.0.19: and the local market (wine_local_market.c; COH_WINE_DB_LOCAL_MARKET, off without it).
 # 14.0.20: and five database connections where the stock server opens 65 (Common/sql/sqlconn.h).
-EXTERNAL_MAPS_BUILD_INPUT_SHA256 = '677d5603b7cb27e9ee87b97bedf0e92abca51ec2f2c87df10a9af1d93507d40a'
+EXTERNAL_MAPS_BUILD_INPUT_SHA256 = '436e020a8157de89147b0703ee67d60057970018cdceb5d842b3cf9c20e14534'
 # 14.0.19: the app's "Auction house" option; the DbServer layer's three variables for it; the price
 # table the app carries (armport/server/local_market_prices.py) and the saved game's slots file.
 LOCAL_MARKET_ENV = 'COH_LOCAL_MARKET'
@@ -1087,8 +1087,8 @@ DBSERVER_MARKET_PRICES_ENVIRONMENT = 'COH_WINE_DB_LOCAL_MARKET_PRICES'
 DBSERVER_MARKET_STATE_ENVIRONMENT = 'COH_WINE_DB_LOCAL_MARKET_STATE'
 DBSERVER_MARKET_ACK = 'COH_WINE_DB_LOCAL_MARKET=1 active: this DbServer answers the auction house itself'
 DBSERVER_MARKET_LINE = 'COH_LOCAL_MARKET_V1 '
-LOCAL_MARKET_PRICES = {'name': 'market-prices.txt', 'bytes': 2299233,
-                       'sha256': '87af7839d7f0852daba915eb91e8ad56e34c6564446f0bbab805524916628745'}
+LOCAL_MARKET_PRICES = {'name': 'market-prices.txt', 'bytes': 3369125,
+                       'sha256': 'ff50f0edda067decf3a2365510d2e29f4c37e8bfbfb05793fba48791a5439754'}
 LOCAL_MARKET_SLOTS_NAME = 'local-market.txt'
 LOCAL_MARKET_PATH_LIMIT = 199           # the DbServer refuses a path of 200 characters or more
 # 14.0.20: the app's three test options for server patch 0005 (solo_play_environment).
@@ -1096,6 +1096,20 @@ SOLO_TASK_FORCES_ENV = 'COH_SOLO_TASK_FORCES'
 TEAMMATES_ENV = 'COH_TEAMMATES'
 TEAMMATES_SELFTEST_ENV = 'COH_TEAMMATES_SELFTEST'          # CI only
 SOFT_SERVER_CHECKS_ENV = 'COH_SOFT_SERVER_CHECKS'
+# 14.0.21: the app's experimental option (every hero holds the store's accolades and the veteran
+# reward powers); without it a hero's store accolades are removed at login.
+ACCOLADE_POWERS_ENV = 'COH_ACCOLADE_POWERS'
+ACCOLADES_SELFTEST_ENV = 'COH_ACCOLADES_SELFTEST'          # CI only
+# 14.0.21 (Thor, 2026-12-23: the zone prepared while the game started was another hero's in four
+# sessions of four): the ID of the hero the player picked on the app's Play tab; that hero is the
+# expected one instead of the hero played last. Empty, 0 or a hero that is not saved: as before.
+EXPECTED_HERO_ENV = 'COH_EXPECTED_HERO'
+
+
+def expected_hero_choice():
+    """The hero the player picked for this start (its container ID), or None."""
+    value = os.environ.get(EXPECTED_HERO_ENV, '')
+    return int(value) if re.fullmatch(r'[1-9][0-9]{0,9}', value) else None
 
 
 def solo_play_environment(environment, map_package, *, vendor):
@@ -1106,12 +1120,17 @@ def solo_play_environment(environment, map_package, *, vendor):
     vendor itself, where they are recruited). COH_SOFT_SERVER_CHECKS=1: a failed development
     check is reported and survived. Only a zone server whose build says it knows the switches
     is given any; another one runs as before. Never a reason to stop a start.
+    14.0.21, COH_ACCOLADE_POWERS=1: the store's accolades and the veteran reward powers for every
+    hero (only with the vendor, whose login pass gives and removes them). COH_ACCOLADES_SELFTEST=1
+    (CI) lets a server without that switch try its removal on a hero.
     """
     record = {'format': 1, 'scope': 'zone_servers', 'supported_by_the_server': False, 'applied': [], 'reason': None,
               'solo_task_forces_requested': os.environ.get(SOLO_TASK_FORCES_ENV) == '1',
               'teammates_requested': os.environ.get(TEAMMATES_ENV) == '1',
               'soft_checks_requested': os.environ.get(SOFT_SERVER_CHECKS_ENV) == '1',
-              'teammates_selftest_requested': os.environ.get(TEAMMATES_SELFTEST_ENV) == '1'}
+              'teammates_selftest_requested': os.environ.get(TEAMMATES_SELFTEST_ENV) == '1',
+              'accolade_powers_requested': os.environ.get(ACCOLADE_POWERS_ENV) == '1',
+              'accolades_selftest_requested': os.environ.get(ACCOLADES_SELFTEST_ENV) == '1'}
     try:
         import armport_server_metrics_contract as contract
         if not isinstance(map_package, dict) or 'armport_server_metrics' not in map_package:
@@ -1130,12 +1149,19 @@ def solo_play_environment(environment, map_package, *, vendor):
                 record['teammates_reason'] = 'the_vip_vendor_is_not_on'
             if record['soft_checks_requested']:
                 environment[contract.SOFT_DEVASSERT_ENV] = '1'; record['applied'].append(contract.SOFT_DEVASSERT_ENV)
+            if record['accolade_powers_requested'] and vendor:
+                environment[contract.ACCOLADE_POWERS_ENV] = '1'; record['applied'].append(contract.ACCOLADE_POWERS_ENV)
+            elif record['accolade_powers_requested']:
+                record['accolade_powers_reason'] = 'the_vip_vendor_is_not_on'
+            elif record['accolades_selftest_requested'] and vendor:
+                environment[contract.ACCOLADES_SELFTEST_ENV] = '1'; record['applied'].append(contract.ACCOLADES_SELFTEST_ENV)
             if not record['applied']:
                 record['reason'] = 'not_requested'
     except (OSError, ValueError, KeyError, TypeError, AttributeError, base.DiagnosticError) as error:
         if isinstance(error, base.Cancelled):
             raise
-        for name in ('ARMPORT_SOLO_TASK_FORCES', 'ARMPORT_TEAMMATES', 'ARMPORT_TEAMMATES_SELFTEST', 'ARMPORT_SOFT_DEVASSERT'):
+        for name in ('ARMPORT_SOLO_TASK_FORCES', 'ARMPORT_TEAMMATES', 'ARMPORT_TEAMMATES_SELFTEST', 'ARMPORT_SOFT_DEVASSERT',
+                     'ARMPORT_ACCOLADE_POWERS', 'ARMPORT_ACCOLADES_SELFTEST'):
             environment.pop(name, None)
         record.update(applied=[], reason='error', error_type=type(error).__name__)
     return record
@@ -3026,7 +3052,25 @@ class LocalCharacterServer(login.LocalLoginServer):
                 record['off'] = ' '.join(words[1:])[:120]
             elif kind in ('prices', 'inventory') and len(record['lines']) <= 64:
                 record['last_' + kind] = {key: value[:24] for key, value in list(fields.items())[:6]}
+            elif kind == 'slots' and words[1:2] == ['written']:
+                # 14.0.21: the market says so at each write of the slots file.
+                record['slots_written'] = record.get('slots_written', 0) + 1
+                record['last_slots_written'] = {key: fields.get(key, '')[:12] for key in ('heroes', 'slots')}
+            elif kind == 'untraded':
+                # 14.0.21: a listing or a bid for an item no trader deals in, refused.
+                record['untraded_refused'] = record.get('untraded_refused', 0) + 1
+                rest = ' '.join(words[2:])          # "item=<type> <name> <level>": the identifier has spaces
+                record['last_untraded'] = rest[5:125] if rest.startswith('item=') else ''
         self.market_scanned = start
+        # 14.0.21 (Thor, 2026-12-23: the report had the slots file only as it was at the start):
+        # the file as it is at this look; the last look of a session is its end.
+        try:
+            slots = self.profile / LOCAL_MARKET_SLOTS_NAME
+            if isinstance(record.get('slots_file'), dict) and not slots.is_symlink():
+                record['slots_file'].update(present_at_last_look=slots.is_file(),
+                                            bytes_at_last_look=slots.stat().st_size if slots.is_file() else 0)
+        except (OSError, AttributeError, TypeError):
+            pass
         return record
 
     def dbserver_idle_wait_environment(self, environment):
@@ -4355,7 +4399,8 @@ class LocalCharacterServer(login.LocalLoginServer):
         environment.pop(PHYSX_CACHE_VARIABLE, None)
         environment.pop(DEFER_ZONE_LOADS_VARIABLE, None)
         for name in ('ARMPORT_UNLOCK_ALL', 'ARMPORT_PRIMALIST', 'ARMPORT_CREATION_SETS', 'ARMPORT_POWER_VENDOR', 'ARMPORT_VENDOR_SELFTEST', 'ARMPORT_LEVEL_COMMAND',
-                     'ARMPORT_SOLO_TASK_FORCES', 'ARMPORT_TEAMMATES', 'ARMPORT_TEAMMATES_SELFTEST', 'ARMPORT_SOFT_DEVASSERT'):
+                     'ARMPORT_SOLO_TASK_FORCES', 'ARMPORT_TEAMMATES', 'ARMPORT_TEAMMATES_SELFTEST', 'ARMPORT_SOFT_DEVASSERT',
+                     'ARMPORT_ACCOLADE_POWERS', 'ARMPORT_ACCOLADES_SELFTEST'):
             environment.pop(name, None)
         unlock = {'format': 1, 'unlock_all_requested': os.environ.get('COH_UNLOCK_ALL') == '1',
                   'primalist_active': bool(getattr(self, 'primalist', False)),
@@ -5339,6 +5384,12 @@ class LocalCharacterReopenServer(LocalCharacterServer):
             "WHERE lower(authname)=lower('COHLOCAL') ORDER BY containerid;", game=True)
         require(account == str(auth_id) + '|' + ACCOUNT, 'Preserved character account differs from SQL')
         order = self.hero_order(heroes)
+        # 14.0.21: the player's own choice comes before the hero played last (the first read only:
+        # a switch between heroes in the game's list follows the game).
+        choice = expected_hero_choice() if switch_to is None else None
+        picked = choice is not None and choice in order
+        if picked:
+            order = [choice] + [value for value in order if value != choice]
         all_rows = self.heroes_rows(order)
         enhancements = native_producer_matches(self.creation_report.get('mapserver_producer', {}))
         self.hero_baselines = {}
@@ -5370,6 +5421,8 @@ class LocalCharacterReopenServer(LocalCharacterServer):
         # Every saved hero is read before the client can log in; the one played last is expected.
         self.creation_report['heroes'] = {'format': 1, 'count': len(heroes), 'order': order,
             'expected_character_id': order[0], 'chosen_character_id': None, 'choice': None,
+            # 14.0.21: why that hero is the expected one, and what the Play tab asked for (None: nothing).
+            'expected_by': 'player_choice' if picked else 'last_played', 'player_choice': choice,
             'policy': 'the_hero_that_enters_the_game_is_the_session_hero_v1',
             'sql_game_mutations_performed': False}
         self.use_hero_baseline(order[0])
@@ -5380,6 +5433,11 @@ class LocalCharacterReopenServer(LocalCharacterServer):
             character_id=self.CHARACTER_ID, auth_id=auth_id, account=ACCOUNT, name=CHARACTER,
             existing_character_verified=True, before_login_count=self.baseline_snapshot['login_count'],
             hero_count=len(heroes))
+        # 14.0.21: the saved heroes by name, for the app's "hero to get ready" (in the order above).
+        names = {row['containerid']: row.get('name') for row in heroes}
+        self.ctx.event('saved_heroes', session_id=self.owner.args.session_id,
+            heroes=[{'id': identifier, 'name': names[identifier]} for identifier in order if type(names.get(identifier)) is str][:48],
+            expected_character_id=order[0], expected_by='player_choice' if picked else 'last_played')
 
     def inventory(self):
         rows = super().inventory()

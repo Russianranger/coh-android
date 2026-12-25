@@ -1,0 +1,79 @@
+diff --git a/Game/src/gameComm/itemselect.c b/Game/src/gameComm/itemselect.c
+index 8c91e22..07a8a0d 100644
+--- a/Game/src/gameComm/itemselect.c
++++ b/Game/src/gameComm/itemselect.c
+@@ -207,6 +207,50 @@ int cursorFind3D(Vec3 start, Vec3 end, ItemSelect *item, Mat4 matWorld, bool *hi
+     return 0;
+ }
+ 
++// ---- ArmPort 14.0.21 (patch 0152): the merit vendor's click box ----------------------------------
++// Owner, 2026-12-23: "reduce the click box for the traditional merit vendor menu by 75% so I can
++// click on these vendors easier". A merit vendor is an NPC that stands in an unseen box of the
++// map (the box's group has the property Workshop = Worktable_Merit); a click on the box opens the
++// merit window. The ray of a click stops at the box, and entCursorFind above leaves out an entity
++// that is further than the point the ray met, so the NPC in the box could hardly be picked.
++// For that worktable only:
++//   - an NPC under the pointer that stands within the box's own size behind its face is picked;
++//   - the box itself answers only in the middle half of the width and of the height of the face
++//     the ray met: a quarter of the face it had.
++// Every other worktable, door and plaque is picked as before.
++#include "group/grouputil.h"
++static int armportMeritBox(DefTracker *tracker)
++{
++    char *workshop = (tracker && tracker->def) ? groupDefFindPropertyValue(tracker->def, "Workshop") : NULL;
++    return workshop && stricmp(workshop, "Worktable_Merit") == 0;
++}
++// 1 when hit (a point of the box, in the world) is in the middle half of the face it lies on.
++static int armportMeritBoxMiddle(DefTracker *tracker, Vec3 hit)
++{
++    Mat4 inverse;
++    Vec3 local;
++    F32 offset[3], largest = 0;
++    int i, face = 0;
++    invertMat4Copy(tracker->mat, inverse);
++    mulVecMat4(hit, inverse, local);
++    for (i = 0; i < 3; i++)
++    {
++        F32 half = (tracker->def->max[i] - tracker->def->min[i]) * 0.5f;
++        F32 middle = (tracker->def->max[i] + tracker->def->min[i]) * 0.5f;
++        // A box that is flat this way is a panel: this is the way its face looks.
++        offset[i] = half > 0.01f ? (local[i] > middle ? local[i] - middle : middle - local[i]) / half : 1;
++        if (offset[i] > largest)
++        {
++            largest = offset[i];
++            face = i;
++        }
++    }
++    for (i = 0; i < 3; i++)
++        if (i != face && offset[i] > 0.5f)
++            return 0;
++    return 1;
++}
++
+ int cursorFind(int x,int y,F32 dist,ItemSelect *item_sel,Vec3 end,Mat4 matWorld,bool *hitWorld, int defMaxDistance, Vec3 probe)
+ {
+     Vec3    start,dv,startCam;
+@@ -230,6 +274,23 @@ int cursorFind(int x,int y,F32 dist,ItemSelect *item_sel,Vec3 end,Mat4 matWorld,
+     gfxWindowScreenPos(startCam, mouseCursor);
+     item_sel->ent_id = entCursorFind(start,end,mouseCursor,tracker);
+ 
++    // ArmPort 14.0.21: the merit vendor's box (see above).
++    if (armportMeritBox(tracker))
++    {
++        if (item_sel->ent_id <= 0)
++        {
++            Vec3 direction, beyond;
++            subVec3(end, start, direction);
++            if (normalVec3(direction) > 0.001f)
++            {
++                scaleAddVec3(direction, tracker->radius * 2 + 1, end, beyond);
++                item_sel->ent_id = entCursorFind(start, beyond, mouseCursor, NULL);
++            }
++        }
++        if (item_sel->ent_id <= 0 && !armportMeritBoxMiddle(tracker, end))
++            tracker = NULL;     // outside its middle the box is not there for a click
++    }
++
+     if (tracker)
+     {
+         copyMat4(tracker->mat, item_sel->mat);

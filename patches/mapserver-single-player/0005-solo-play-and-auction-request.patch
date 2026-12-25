@@ -1,5 +1,35 @@
+diff --git a/Common/account/AccountData.c b/Common/account/AccountData.c
+index c64e6a3..a6e0b0b 100644
+--- a/Common/account/AccountData.c
++++ b/Common/account/AccountData.c
+@@ -63,6 +63,15 @@ int armport_creation_sets(void)
+     return armport_switch("ARMPORT_CREATION_SETS", &state);
+ }
+ 
++// ArmPort 14.0.21 (owner, 2026-12-23: the powers of accolades and veteran rewards "should be in
++// experimental"): ARMPORT_ACCOLADE_POWERS=1 owns the store's accolade products again, whatever the
++// other switches say (see armport_accolade_sku below and MapServer/src/storyarc/pnpc.c).
++int armport_accolade_powers(void)
++{
++    static int state = -1;
++    return armport_switch("ARMPORT_ACCOLADE_POWERS", &state);
++}
++
+ // ArmPort 14.0.7 (owner, 2026-12-12: "work on removal of powers that are granted as veteran rewards
+ // and place them on vendors"): with ARMPORT_POWER_VENDOR=1 the store products that only open a
+ // power (the BuyRequires of 40 costume powers in temporary_powers_temporary_powers.powers and of 40
+@@ -798,6 +807,9 @@ bool AccountHasStoreProduct(AccountInventorySet* invSet, SkuId sku_id)
+         return armport_primalist() != 0;
+     if (armport_power_vendor() && armport_vendor_sku(sku_id.c))
+         return armport_vendor_granting != 0;
++    // 14.0.21: an accolade product is owned with its own switch and never by the unlock switch.
++    if (armport_accolade_sku(sku_id.c) && (armport_accolade_powers() || armport_unlock_all()))
++        return armport_accolade_powers() != 0;
+     if (armport_unlock_all())
+         return !armport_accolade_sku(sku_id.c);
+     // ArmPort 14.0.4 (owner, 2026-12-08: "Powersets at character creation should always be unlocked"):
 diff --git a/Common/auction/AuctionClient.c b/Common/auction/AuctionClient.c
-index 4e2ad9f..ab04594 100644
+index 4e2ad9f..90e02a8 100644
 --- a/Common/auction/AuctionClient.c
 +++ b/Common/auction/AuctionClient.c
 @@ -1057,6 +1057,22 @@ static bool VerifyAddInvItem(Entity *e, XactCmd *cmd, AuctionInvItem *itm, Aucti
@@ -25,6 +55,59 @@ index 4e2ad9f..ab04594 100644
      if(!devassert(!!itm->infStored ^ !!itm->amtStored)) // currently, we only support just infStored for bidding, and just amtStored for storing
      {
          acLog("AuctionClient:Put", e, cmd, itm, NULL, "Bad AuctionAddInv, tried to store %s items and influence", (itm->amtOther && itm->infStored ? "both" : "no"));
+@@ -1587,6 +1603,14 @@ static void MapHandleXactAuctionFinalize(Entity *e, XactCmd *cmd, XactUpdateType
+                 dbLog("AuctionClient", e, "Auction inventory full");
+                 sendDialog(e,localizedPrintf(e,"AuctionInventoryFull"));
+             }
++            // ArmPort 14.0.21: the local market (the DbServer's wine_local_market.c) sends an Abort that
++            // never ran (its result is still Waiting) for an item no trader deals in. Nothing was
++            // taken from the hero; without a word the bid or the listing would only vanish.
++            else if(e && e->pchar && cmd->res == kXactCmdRes_Waiting)
++            {
++                dbLog("AuctionClient", e, "No trader deals in the item");
++                sendDialog(e, "No trader here deals in that item, so nothing was listed and nothing was taken from you.");
++            }
+         }
+     }
+ }
+diff --git a/MapServer/src/TeamReward.c b/MapServer/src/TeamReward.c
+index 17560a3..98cfd0e 100644
+--- a/MapServer/src/TeamReward.c
++++ b/MapServer/src/TeamReward.c
+@@ -56,6 +56,11 @@
+ #include "auth/authUserData.h"
+ #include "svr/svr_player.h"
+ 
++// ArmPort 14.0.21 (owner, 2026-12-24: teammates "should take 10% per teammate in the party, up to
++// 50% max"): the hundredths of a defeat's experience, influence and prestige a hero keeps
++// (storyarc/pnpc.c). 100 without the Teammates switch; asked only for a defeat's reward.
++extern int armportTeammateKeepPercent(Entity *e);
++
+ #define TAB "  "
+ 
+ #define XP_CAP_LEVELS 4
+@@ -1472,6 +1477,12 @@ bool rewardTeamMember(Entity *e,      // Team member to reward
+ 
+         // Figure out how much of it is mine and give me my bonus.
+         fTempScale = fPercent * fSizeBonusPercent * fTeamPercent * fBonus * fRewardScale;
++        // ArmPort 14.0.21: recruited teammates take their part of a defeat (see the top of this file).
++        if (source == REWARDSOURCE_DROP && armportTeammateKeepPercent(e) < 100)
++        {
++            fTempScale = fTempScale * armportTeammateKeepPercent(e) / 100.0f;
++            LOG_ENT(e, LOG_REWARDS, LOG_LEVEL_IMPORTANT, 0, "ArmPort:Teammates take %d%% of this defeat", 100 - armportTeammateKeepPercent(e));
++        }
+         accum.experience = ceil(accum.experience * fTempScale);
+         accum.wisdom = ceil(accum.wisdom * fTempScale);
+         accum.influence = ceil(accum.influence * fTempScale);
+@@ -1484,6 +1495,8 @@ bool rewardTeamMember(Entity *e,      // Team member to reward
+         if(e->pl->supergroup_mode)
+         {
+             accum.prestige = ceil(accum.prestige*fPercent*fTeamPercent*fBonus*fRewardScale);
++            if (source == REWARDSOURCE_DROP && armportTeammateKeepPercent(e) < 100)
++                accum.prestige = ceil(accum.prestige * armportTeammateKeepPercent(e) / 100.0f);
+         }
+         else
+         {
 diff --git a/MapServer/src/dbcomm/dbcomm.c b/MapServer/src/dbcomm/dbcomm.c
 index f9f4977..28b53e1 100644
 --- a/MapServer/src/dbcomm/dbcomm.c
@@ -79,7 +162,7 @@ index cc9c9ee..039d7d4 100644
              (0==g_encounterForceTeam || g_encounterForceTeam < contact->minTaskForceSize ) ) //debug hack
              return CANTTF_TEAMTOOSMALL;
 diff --git a/MapServer/src/storyarc/pnpc.c b/MapServer/src/storyarc/pnpc.c
-index 4ee0bd0..0a7eebd 100644
+index 4ee0bd0..4bab66d 100644
 --- a/MapServer/src/storyarc/pnpc.c
 +++ b/MapServer/src/storyarc/pnpc.c
 @@ -472,6 +472,7 @@ static const ArmportVendorPower armport_vendor_powers[] = {
@@ -90,7 +173,7 @@ index 4ee0bd0..0a7eebd 100644
  static const char *armport_vendor_list_names[ARMPORT_VENDOR_LISTS] = { "Costume powers", "Travel powers", "Pets", "Veteran powers", "Other powers" };
  
  static int armportVendorIsDef(const PNPCDef *def)
-@@ -514,6 +515,263 @@ static const char *armportVendorLabel(Entity *e, int index)
+@@ -514,78 +515,502 @@ static const char *armportVendorLabel(Entity *e, int index)
      const char *name = base && base->pchDisplayName ? localizedPrintf(e, base->pchDisplayName) : NULL;
      return name && name[0] ? name : strrchr(armport_vendor_powers[index].name, '.') + 1;
  }
@@ -119,6 +202,7 @@ index 4ee0bd0..0a7eebd 100644
 +typedef struct ArmportTeamRole
 +{
 +    const char *label;              // on the vendor's page and over the teammate's head
++    const char *icon[2];            // 14.0.21: the archetype's picture on the vendor's page: for a hero, for a villain
 +    const char *stem[2];            // the definition's name without its level band: for a hero, for a villain
 +    const char *ending[2];
 +    ArmportTeamBand bands[2][9];    // the bands the data have, lowest first; { 0, NULL } ends a list
@@ -126,16 +210,16 @@ index 4ee0bd0..0a7eebd 100644
 +// Every name below is a VillainDef of defs/villains/genericheroes.villain or genericvillains.villain
 +// (class Class_Boss_Grunt, rank Boss): stem + band + ending.
 +static const ArmportTeamRole armport_team_roles[ARMPORT_TEAM_ROLES] = {
-+    { "Tank", { "GenericHeroes_SS_Tanker_", "GenericVillains_Brute_SS_" }, { "", "" },
++    { "Tank", { "archetypeicon_Tanker.tga", "archetypeicon_brute.tga" }, { "GenericHeroes_SS_Tanker_", "GenericVillains_Brute_SS_" }, { "", "" },
 +      { { { 11, "11-20" }, { 21, "21-30" }, { 31, "31-40" }, { 41, "41-54" }, { 0, NULL } },
 +        { { 11, "11-20" }, { 21, "21-30" }, { 31, "31-40" }, { 41, "41-54" }, { 0, NULL } } } },
-+    { "Melee", { "GenericHeroes_MA_Scrapper_", "GenericVillains_Stalker_MA_" }, { "_Female", "_Female" },
++    { "Melee", { "archetypeicon_Scrapper.tga", "archetypeicon_stalker.tga" }, { "GenericHeroes_MA_Scrapper_", "GenericVillains_Stalker_MA_" }, { "_Female", "_Female" },
 +      { { { 6, "6-10" }, { 11, "11-15" }, { 16, "16-20" }, { 21, "21-25" }, { 26, "26-30" }, { 31, "31-35" }, { 36, "36-40" }, { 41, "41-54" }, { 0, NULL } },
 +        { { 6, "6-10" }, { 11, "11-15" }, { 16, "16-20" }, { 21, "21-25" }, { 26, "26-30" }, { 31, "31-35" }, { 36, "36-40" }, { 41, "41-54" }, { 0, NULL } } } },
-+    { "Ranged", { "GenericHeroes_Energy_Blaster_", "GenericVillains_Corruptor_Fire_" }, { "", "" },
++    { "Ranged", { "archetypeicon_Blaster.tga", "archetypeicon_corruptor.tga" }, { "GenericHeroes_Energy_Blaster_", "GenericVillains_Corruptor_Fire_" }, { "", "" },
 +      { { { 1, "01-10" }, { 11, "11-15" }, { 16, "16-20" }, { 20, "20-25" }, { 0, NULL } },
 +        { { 1, "01-10" }, { 11, "11-15" }, { 16, "16-20" }, { 21, "21-30" }, { 31, "31-40" }, { 41, "41-54" }, { 0, NULL } } } },
-+    { "Support", { "GenericHeroes_Radiation_Defender_", "GenericVillains_Corruptor_Radiation_" }, { "_Female", "_Female" },
++    { "Support", { "archetypeicon_Defender.tga", "archetypeicon_corruptor.tga" }, { "GenericHeroes_Radiation_Defender_", "GenericVillains_Corruptor_Radiation_" }, { "_Female", "_Female" },
 +      { { { 21, "21-30" }, { 31, "31-40" }, { 41, "41-54" }, { 0, NULL } },
 +        { { 21, "21-30" }, { 31, "31-40" }, { 41, "41-54" }, { 0, NULL } } } },
 +};
@@ -231,6 +315,19 @@ index 4ee0bd0..0a7eebd 100644
 +    for (role = 0; role < ARMPORT_TEAM_ROLES; role++)
 +        count += (roster >> role) & 1;
 +    return count;
++}
++// 14.0.21 (owner, 2026-12-24: "they should take 10% per teammate in the party, up to 50% max"):
++// the hundredths of a defeat's experience, influence and prestige the hero keeps (TeamReward.c,
++// rewardTeamMember): 100 alone, 10 less for each teammate at its side on this map, never under 50.
++int armportTeammateKeepPercent(Entity *e)
++{
++    int role, with = 0;
++    if (!armport_teammates() || !e || !e->pl || !e->pchar || ENTTYPE(e) != ENTTYPE_PLAYER)
++        return 100;
++    for (role = 0; role < ARMPORT_TEAM_ROLES; role++)
++        if (armportTeamFind(e, role))
++            with++;
++    return 100 - 10 * (with > 5 ? 5 : with);
 +}
 +static void armportTeamUpkeep(Entity *e, U32 now)
 +{
@@ -354,47 +451,293 @@ index 4ee0bd0..0a7eebd 100644
  static void armportVendorSend(Entity *e, ContactResponse *response)
  {
      START_PACKET(pak, e, SERVER_CONTACT_DIALOG_OPEN)
-@@ -538,6 +796,36 @@ static void armportVendorHome(Entity *e, const char *note)
-         line[sizeof(line) - 1] = 0;
-         AddResponse(&response, line, ARMPORT_VENDOR_LINK_LIST + list * 256);
+         ContactResponseSend(response, pak);
+     END_PACKET
+ }
+-static void armportVendorHome(Entity *e, const char *note)
++// ---- ArmPort 14.0.21: the vendor's pages are pictures ---------------------------------------------
++// Owner, 2026-12-23: "more GUI based rather than text based, where there are icons for the powers
++// to buy". A page is a table in the dialog's own text: each cell a picture and a name, both one
++// link (the client answers a link in the text as it answers a line under it: uiContactDialog.c,
++// SelectionCallback, the link's number). A power shows its own icon (BasePower.pchIconName, the
++// texture the tray draws), a teammate its archetype's. The lines under the text only move about.
++#define ARMPORT_VENDOR_COLUMNS 4
++#define ARMPORT_VENDOR_GRID 12                  // a page: three rows of four
++static void armportPageAppend(ContactResponse *response, const char *piece)
+ {
+-    ContactResponse response;
+-    int list, i;
+-    char line[LEN_CONTACT_RESPONSE];
+-    memset(&response, 0, sizeof(ContactResponse));
+-    strcat(response.dialog, "<b>VIP Vendor</b><BR><BR>");
+-    if (note && note[0]) { strcat(response.dialog, note); strcat(response.dialog, "<BR><BR>"); }
+-    strcat(response.dialog, "Everything here is free. Take a power and it is yours; give it back and it is gone until you take it again.<BR>");
++    size_t used = strlen(response->dialog), more = strlen(piece);
++    if (used + more + 1 <= sizeof(response->dialog))
++        memcpy(response->dialog + used, piece, more + 1);
++}
++static void armportPageBegin(ContactResponse *response, const char *title, const char *note, const char *lead)
++{
++    char piece[700];
++    memset(response, 0, sizeof(ContactResponse));
++    snprintf(piece, sizeof(piece), "<b>%.150s</b><BR>", title);
++    piece[sizeof(piece) - 1] = 0;
++    armportPageAppend(response, piece);
++    if (note && note[0])
++    {
++        snprintf(piece, sizeof(piece), "<color #ffd83a>%.300s</color><BR>", note);
++        piece[sizeof(piece) - 1] = 0;
++        armportPageAppend(response, piece);
++    }
++    snprintf(piece, sizeof(piece), "%.600s<BR>", lead);
++    piece[sizeof(piece) - 1] = 0;
++    armportPageAppend(response, piece);
++    armportPageAppend(response, "<linkhoverbg #118866aa><link white><linkhover white><table>");
++}
++// One cell; `cell` counts from 0 over the page (a row is opened and closed here). `lit` marks
++// what the hero has: its name and the words under it are green.
++static void armportPageTile(ContactResponse *response, int cell, int columns, const char *icon, const char *name, const char *under,
++                            int link, int lit)
++{
++    char piece[700];
++    if (cell % columns == 0)
++        armportPageAppend(response, "<tr highlight=0 border=0>");
++    snprintf(piece, sizeof(piece),
++             "<td width=%d align=center valign=top highlight=0 border=0><a href=%d><img src=%.80s width=40 height=40 border=2 highlight=2></a><BR>"
++             "<link %s><a href=%d>%.60s</a></link>",
++             100 / columns, link, icon && icon[0] ? icon : "white.tga", lit ? "#7dff7a" : "white", link, name);
++    piece[sizeof(piece) - 1] = 0;
++    armportPageAppend(response, piece);
++    if (under && under[0])
++    {
++        snprintf(piece, sizeof(piece), "<BR><color %s>%.80s</color>", lit ? "#7dff7a" : "#9fb4c8", under);
++        piece[sizeof(piece) - 1] = 0;
++        armportPageAppend(response, piece);
++    }
++    armportPageAppend(response, "</td>");
++    if (cell % columns == columns - 1)
++        armportPageAppend(response, "</tr>");
++}
++// Fills the last row with empty cells and closes the table.
++static void armportPageEnd(ContactResponse *response, int cells, int columns)
++{
++    char piece[80];
++    snprintf(piece, sizeof(piece), "<td width=%d highlight=0 border=0></td>", 100 / columns);
++    piece[sizeof(piece) - 1] = 0;
++    for (; cells % columns; cells++)
++    {
++        armportPageAppend(response, piece);
++        if (cells % columns == columns - 1)
++            armportPageAppend(response, "</tr>");
++    }
++    armportPageAppend(response, "</table>");
++}
++static const char *armportVendorIcon(int index)
++{
++    const BasePower *base = armportVendorBase(index);
++    return base && base->pchIconName && base->pchIconName[0] ? base->pchIconName : "white.tga";
++}
++// Each page is built by one function and sent by another: ARMPORT_ACCOLADES_SELFTEST (CI) builds them all without sending one.
++static void armportVendorHomePage(Entity *e, const char *note, ContactResponse *response)
++{
++    int list, i, cells = 0;
++    char under[80];
++    armportPageBegin(response, "VIP Vendor", note,
++                     "Everything here is free. Tap a picture to open its list; a power you take is yours until you give it back.");
+     for (list = 0; list < ARMPORT_VENDOR_LISTS; list++)
+     {
+-        int total = 0, have = 0;
++        int total = 0, have = 0, first = -1;
+         for (i = 0; i < ARMPORT_VENDOR_COUNT; i++)
+-            if (armport_vendor_powers[i].list == list && armportVendorBase(i)) { total++; have += armportVendorHas(e, i); }
+-        snprintf(line, sizeof(line), "%s (you have %d of %d)", armport_vendor_list_names[list], have, total);
+-        line[sizeof(line) - 1] = 0;
+-        AddResponse(&response, line, ARMPORT_VENDOR_LINK_LIST + list * 256);
++            if (armport_vendor_powers[i].list == list && armportVendorBase(i))
++            {
++                if (first < 0) first = i;
++                total++;
++                have += armportVendorHas(e, i);
++            }
++        snprintf(under, sizeof(under), "%d of %d yours", have, total);
++        under[sizeof(under) - 1] = 0;
++        armportPageTile(response, cells++, 3, first >= 0 ? armportVendorIcon(first) : "white.tga", armport_vendor_list_names[list], under,
++                        ARMPORT_VENDOR_LINK_LIST + list * 256, have > 0);
      }
+-    AddResponse(&response, "Leave", CONTACTLINK_BYE);
 +    if (armport_teammates())
 +    {
-+        snprintf(line, sizeof(line), "Teammates (%d with you)", armportTeamCount(e));
-+        line[sizeof(line) - 1] = 0;
-+        AddResponse(&response, line, ARMPORT_VENDOR_LINK_TEAM);
++        int with = armportTeamCount(e);
++        snprintf(under, sizeof(under), "%d with you", with);
++        under[sizeof(under) - 1] = 0;
++        armportPageTile(response, cells++, 3, armport_team_roles[0].icon[ENT_IS_VILLAIN(e) ? 1 : 0], "Teammates", under, ARMPORT_VENDOR_LINK_TEAM, with > 0);
 +    }
-+    AddResponse(&response, "Leave", CONTACTLINK_BYE);
-+    armportVendorSend(e, &response);
++    armportPageEnd(response, cells, 3);
++    AddResponse(response, "Leave", CONTACTLINK_BYE);
 +}
-+// 14.0.20: the Teammates page.
-+static void armportVendorTeam(Entity *e, const char *note)
++static void armportVendorHome(Entity *e, const char *note)
 +{
 +    ContactResponse response;
-+    int role, roster = armportTeamRoster(e);
-+    char line[LEN_CONTACT_RESPONSE];
-+    memset(&response, 0, sizeof(ContactResponse));
-+    strcat(response.dialog, "<b>VIP Vendor: Teammates</b><BR><BR>");
-+    if (note && note[0]) { strcat(response.dialog, note); strcat(response.dialog, "<BR><BR>"); }
-+    strcat(response.dialog, "A teammate fights at your side at your level and goes with you into missions and to other zones. "
-+                            "A defeated one is back in half a minute. They cost nothing. Their orders are in the pet window; "
-+                            "Dismiss there sends one away until you change zone.<BR>");
-+    for (role = 0; role < ARMPORT_TEAM_ROLES; role++)
-+    {
-+        snprintf(line, sizeof(line), "%s: %s", armport_team_roles[role].label, (roster & (1 << role)) ? "let go (with you)" : "recruit");
-+        line[sizeof(line) - 1] = 0;
-+        AddResponse(&response, line, ARMPORT_VENDOR_LINK_TEAM + (role + 1) * 256);
-+    }
-+    AddResponse(&response, "Recruit all four", ARMPORT_VENDOR_LINK_TEAM + 5 * 256);
-+    AddResponse(&response, "Let all go", ARMPORT_VENDOR_LINK_TEAM + 6 * 256);
-+    AddResponse(&response, "Back to the lists", ARMPORT_VENDOR_LINK_HOME);
-     AddResponse(&response, "Leave", CONTACTLINK_BYE);
++    armportVendorHomePage(e, note, &response);
      armportVendorSend(e, &response);
  }
-@@ -662,6 +950,33 @@ int armportVendorAnswer(Entity *e, int link)
-         LOG_ENT(e, LOG_ENTITY, LOG_LEVEL_IMPORTANT, 0, "ArmPort:VipVendor %s list %d: %d changed, %d refused", kind == ARMPORT_VENDOR_LINK_ALL ? "took all of" : "gave back all of", a, changed, refused);
-         armportVendorHome(e, note);
+-static void armportVendorList(Entity *e, int list, int page, const char *note)
++// 14.0.20: the Teammates page (14.0.21: as pictures, with what a teammate costs).
++static void armportVendorTeamPage(Entity *e, const char *note, ContactResponse *response)
++{
++    int role, roster = armportTeamRoster(e), villain = ENT_IS_VILLAIN(e) ? 1 : 0;
++    armportPageBegin(response, "VIP Vendor: Teammates", note,
++                     "Tap a teammate to recruit it, or to let it go. A teammate fights at your side at your level, in missions and in "
++                     "other zones, and is back half a minute after a defeat. Each one with you takes a tenth of the experience and "
++                     "influence of every defeat, half at the most. Their orders are in the pet window; Dismiss there sends one away "
++                     "until you change zone.");
++    for (role = 0; role < ARMPORT_TEAM_ROLES; role++)
++        armportPageTile(response, role, ARMPORT_VENDOR_COLUMNS, armport_team_roles[role].icon[villain], armport_team_roles[role].label,
++                        (roster & (1 << role)) ? "with you" : "recruit", ARMPORT_VENDOR_LINK_TEAM + (role + 1) * 256, (roster & (1 << role)) != 0);
++    armportPageEnd(response, ARMPORT_TEAM_ROLES, ARMPORT_VENDOR_COLUMNS);
++    AddResponse(response, "Recruit all four", ARMPORT_VENDOR_LINK_TEAM + 5 * 256);
++    AddResponse(response, "Let all go", ARMPORT_VENDOR_LINK_TEAM + 6 * 256);
++    AddResponse(response, "Back to the lists", ARMPORT_VENDOR_LINK_HOME);
++    AddResponse(response, "Leave", CONTACTLINK_BYE);
++}
++static void armportVendorTeam(Entity *e, const char *note)
+ {
+     ContactResponse response;
+-    int i, seen = 0, shown = 0, total = 0;
+-    char line[LEN_CONTACT_RESPONSE];
+-    if (list < 0 || list >= ARMPORT_VENDOR_LISTS) { armportVendorHome(e, NULL); return; }
++    armportVendorTeamPage(e, note, &response);
++    armportVendorSend(e, &response);
++}
++// A page of one list into *response; how many pages the list has (0: there is no such list, nothing is built).
++static int armportVendorListPage(Entity *e, int list, int page, const char *note, ContactResponse *response)
++{
++    int i, seen = 0, shown = 0, total = 0, pages;
++    char line[LEN_CONTACT_RESPONSE], title[160];
++    if (list < 0 || list >= ARMPORT_VENDOR_LISTS)
++        return 0;
+     for (i = 0; i < ARMPORT_VENDOR_COUNT; i++)
+         if (armport_vendor_powers[i].list == list && armportVendorBase(i)) total++;
+-    if (page < 0 || page * ARMPORT_VENDOR_PAGE >= total) page = 0;
+-    memset(&response, 0, sizeof(ContactResponse));
+-    snprintf(response.dialog, 512, "<b>VIP Vendor: %s</b> (page %d of %d)<BR><BR>", armport_vendor_list_names[list], page + 1,
+-             total ? (total + ARMPORT_VENDOR_PAGE - 1) / ARMPORT_VENDOR_PAGE : 1);
+-    if (note && note[0]) { strcat(response.dialog, note); strcat(response.dialog, "<BR><BR>"); }
+-    strcat(response.dialog, "Choose a power to take it, or to give it back if you have it.<BR>");
++    pages = total ? (total + ARMPORT_VENDOR_GRID - 1) / ARMPORT_VENDOR_GRID : 1;
++    if (page < 0 || page >= pages) page = 0;
++    snprintf(title, sizeof(title), "VIP Vendor: %s (page %d of %d)", armport_vendor_list_names[list], page + 1, pages);
++    title[sizeof(title) - 1] = 0;
++    armportPageBegin(response, title, note, "Tap a picture to take the power, or to give it back if it is yours.");
+     for (i = 0; i < ARMPORT_VENDOR_COUNT; i++)
+     {
++        int has;
+         if (armport_vendor_powers[i].list != list || !armportVendorBase(i)) continue;
+-        if (seen++ < page * ARMPORT_VENDOR_PAGE || shown >= ARMPORT_VENDOR_PAGE) continue;
+-        snprintf(line, sizeof(line), "%.60s: %s", armportVendorLabel(e, i), armportVendorHas(e, i) ? "give back (you have it)" : "take");
++        if (seen++ < page * ARMPORT_VENDOR_GRID || shown >= ARMPORT_VENDOR_GRID) continue;
++        has = armportVendorHas(e, i);
++        armportPageTile(response, shown++, ARMPORT_VENDOR_COLUMNS, armportVendorIcon(i), armportVendorLabel(e, i), has ? "yours" : "",
++                        ARMPORT_VENDOR_LINK_POWER + i * 256 + page, has);
++    }
++    armportPageEnd(response, shown, ARMPORT_VENDOR_COLUMNS);
++    if (pages > 1)
++    {
++        int next = page + 1 >= pages ? 0 : page + 1;
++        snprintf(line, sizeof(line), "Next page (%d of %d)", next + 1, pages);
+         line[sizeof(line) - 1] = 0;
+-        AddResponse(&response, line, ARMPORT_VENDOR_LINK_POWER + i * 256 + page);
+-        shown++;
++        AddResponse(response, line, ARMPORT_VENDOR_LINK_LIST + list * 256 + next);
      }
+-    // Eight powers and three more lines fill the dialog (MAX_CONTACT_RESPONSES is 11).
+-    if (total > ARMPORT_VENDOR_PAGE)
+-        AddResponse(&response, "More of this list", ARMPORT_VENDOR_LINK_LIST + list * 256 + ((page + 1) * ARMPORT_VENDOR_PAGE >= total ? 0 : page + 1));
+-    else
+-        AddResponse(&response, "Take all in this list", ARMPORT_VENDOR_LINK_ALL + list * 256 + page);
+-    AddResponse(&response, "Back to the lists (take all and give back all are there)", ARMPORT_VENDOR_LINK_HOME + 1 + list);
+-    AddResponse(&response, "Leave", CONTACTLINK_BYE);
+-    armportVendorSend(e, &response);
++    AddResponse(response, "Take all in this list", ARMPORT_VENDOR_LINK_ALL + list * 256 + page);
++    AddResponse(response, "Give back all in this list", ARMPORT_VENDOR_LINK_NONE + list * 256 + page);
++    AddResponse(response, "Back to the lists", ARMPORT_VENDOR_LINK_HOME);
++    AddResponse(response, "Leave", CONTACTLINK_BYE);
++    return pages;
+ }
+-// The page of one list that offers the two "all" lines (reached from a list's "Back" line).
+-static void armportVendorAllPage(Entity *e, int list)
++static void armportVendorList(Entity *e, int list, int page, const char *note)
+ {
+     ContactResponse response;
+-    memset(&response, 0, sizeof(ContactResponse));
+-    snprintf(response.dialog, 512, "<b>VIP Vendor: %s</b><BR><BR>All of this list at once, or back to the lists.<BR>", armport_vendor_list_names[list]);
+-    AddResponse(&response, "Take all in this list", ARMPORT_VENDOR_LINK_ALL + list * 256);
+-    AddResponse(&response, "Give back all in this list", ARMPORT_VENDOR_LINK_NONE + list * 256);
+-    AddResponse(&response, "Look at this list again", ARMPORT_VENDOR_LINK_LIST + list * 256);
+-    AddResponse(&response, "The other lists", ARMPORT_VENDOR_LINK_HOME);
+-    AddResponse(&response, "Leave", CONTACTLINK_BYE);
++    if (!armportVendorListPage(e, list, page, note, &response))
++    {
++        armportVendorHome(e, NULL);
++        return;
++    }
+     armportVendorSend(e, &response);
+ }
++// ARMPORT_ACCOLADES_SELFTEST=1 (CI only; the switch of the accolades' self-test further down): every
++// page the vendor has is built for the hero, none is sent, and one console line says what was
++// built. The real server's own powers, names and icons go through the page code before a player does.
++static void armportVendorPagesSelftest(Entity *e)
++{
++    static ContactResponse response;
++    int list, page, pages, i, built = 0, longest = 0, most = 0, powers = 0, without_icon = 0;
++    armportVendorHomePage(e, NULL, &response);
++    built++;
++    longest = (int)strlen(response.dialog);
++    most = response.responsesFilled;
++    armportVendorTeamPage(e, "A note as long as the ones the vendor writes: Support joins you in a moment.", &response);
++    built++;
++    if ((int)strlen(response.dialog) > longest) longest = (int)strlen(response.dialog);
++    if (response.responsesFilled > most) most = response.responsesFilled;
++    for (list = 0; list < ARMPORT_VENDOR_LISTS; list++)
++    {
++        pages = armportVendorListPage(e, list, 0, NULL, &response);
++        for (page = 0; page < pages; page++)
++        {
++            armportVendorListPage(e, list, page, "A note as long as the ones the vendor writes: a power cannot be given to this hero.", &response);
++            built++;
++            if ((int)strlen(response.dialog) > longest) longest = (int)strlen(response.dialog);
++            if (response.responsesFilled > most) most = response.responsesFilled;
++        }
++    }
++    for (i = 0; i < ARMPORT_VENDOR_COUNT; i++)
++    {
++        if (!armportVendorBase(i)) continue;
++        powers++;
++        if (strcmp(armportVendorIcon(i), "white.tga") == 0) without_icon++;
++    }
++    printf("ARMPORT_VIP_VENDOR_V1 pages built=%d longest=%d room=%d powers=%d without_icon=%d responses_most=%d\n", built, longest,
++           (int)sizeof(response.dialog), powers, without_icon, most);
++}
+ // A click on a persistent NPC: 1 when it was the VIP Vendor.
+ static int armportVendorTouched(Entity *e, Entity *npc)
+ {
+@@ -620,8 +1045,7 @@ int armportVendorAnswer(Entity *e, int link)
+     note[0] = 0;
+     if (kind == ARMPORT_VENDOR_LINK_HOME)
+     {
+-        if (page >= 1 && page <= ARMPORT_VENDOR_LISTS) armportVendorAllPage(e, page - 1);
+-        else armportVendorHome(e, NULL);
++        armportVendorHome(e, NULL);
+     }
+     else if (kind == ARMPORT_VENDOR_LINK_LIST)
+         armportVendorList(e, a, page, NULL);
+@@ -660,12 +1084,155 @@ int armportVendorAnswer(Entity *e, int link)
+             snprintf(note, sizeof(note), "%d given back.", changed);
+         note[sizeof(note) - 1] = 0;
+         LOG_ENT(e, LOG_ENTITY, LOG_LEVEL_IMPORTANT, 0, "ArmPort:VipVendor %s list %d: %d changed, %d refused", kind == ARMPORT_VENDOR_LINK_ALL ? "took all of" : "gave back all of", a, changed, refused);
+-        armportVendorHome(e, note);
++        armportVendorList(e, a, page, note);
++    }
 +    else if (kind == ARMPORT_VENDOR_LINK_TEAM && armport_teammates())
 +    {
 +        // 14.0.20: a = 0 the page, 1 to 4 a role taken or let go, 5 all four, 6 none.
@@ -421,10 +764,150 @@ index 4ee0bd0..0a7eebd 100644
 +                strcpy(note, "This hero cannot recruit yet. Leave the zone and come back once.");
 +        }
 +        armportVendorTeam(e, note);
-+    }
+     }
      else
          armportVendorHome(e, NULL);
      return 1;
+ }
++// ---- ArmPort 14.0.21: the store's accolades ------------------------------------------------------
++// Owner, 2026-12-23: "I still have all accolade powers ... characters don't start out earning all
++// these powers just by existing, but instead have to earn them". The store sold eighteen accolades
++// (defs/badges/badges_update2500.def: StoreBought*, each "<ctpsac..> Productowned?" at level 3 and
++// the reward of the accolade a hero earns). Until 14.0.9 "Unlock all content" owned those products,
++// so heroes of that time hold the badges and the powers; nothing took them away (Revoke 0).
++//   Without ARMPORT_ACCOLADE_POWERS=1 (the app's experimental option) a hero that logs in loses each
++// StoreBought badge it holds, and that accolade's power unless it holds the earned badge too.
++// With the switch the products are owned again (Common/account/AccountData.c) and every hero also
++// holds the catalogue's veteran reward powers (list 3 above).
++// A test compares the table with the definitions.
++#include "player/badges.h"
++#include "player/badges_server.h"
++#include <utilitieslib/components/bitfield.h>
++extern int armport_accolade_powers(void);
++typedef struct ArmportStoreAccolade { const char *bought, *earned, *power; } ArmportStoreAccolade;
++static const ArmportStoreAccolade armport_store_accolades[] = {
++    { "StoreBoughtAtlasSet", "AtlasSet", "Temporary_Powers.Accolades.The_Atlas_Medallion" },
++    { "StoreBoughtMarshal", "Marshal", "Temporary_Powers.Accolades.Marshall" },
++    { "StoreBoughtCreySet", "CreySet", "Temporary_Powers.Accolades.Crey_CBX-9_Pistol" },
++    { "StoreBoughtHeadlineStealer", "HeadlineStealer", "Temporary_Powers.Accolades.Stolen_Immobilizer_Ray" },
++    { "StoreBoughtDimensionalHopperSet", "DimensionalHopperSet", "Temporary_Powers.Accolades.Portal_Jockey" },
++    { "StoreBoughtBornInBattle", "BornInBattle", "Temporary_Powers.Accolades.Born_In_Battle" },
++    { "StoreBoughtFreedomPhalanxSet", "FreedomPhalanxSet", "Temporary_Powers.Accolades.Freedom_Phalanx_Reserve" },
++    { "StoreBoughtHighPainThreshold", "HighPainThreshold", "Temporary_Powers.Accolades.High_Pain_Threshold" },
++    { "StoreBoughtMagusSet", "MagusSet", "Temporary_Powers.Accolades.Eye_Of_The_Magus" },
++    { "StoreBoughtDemonic", "Demonic", "Temporary_Powers.Accolades.Demonic_Aura" },
++    { "StoreBoughtRiktiWarSet", "RiktiWarSet", "Temporary_Powers.Accolades.Vanguard_Medal" },
++    { "StoreBoughtMegalomaniac", "Megalomaniac", "Temporary_Powers.Accolades.Megalomaniac" },
++    { "StoreBoughtRIWEAccolade", "RIWEAccolade", "Temporary_Powers.Accolades.RIWE_Accolade_Power" },
++    { "StoreBoughtGeasoftheKindOnes", "GeasoftheKindOnes", "Temporary_Powers.Accolades.Geas_Of_The_Kind_Ones" },
++    { "StoreBoughtMayhemForceOfNature", "MayhemForceOfNature", "Temporary_Powers.Accolades.Force_Of_Nature" },
++    { "StoreBoughtInventorAccolade", "InventorAccolade", "Temporary_Powers.Accolades.Portable_Workbench" },
++    { "StoreBoughtTaskForceCommander", "TaskForceCommander", "Temporary_Powers.Accolades.Task_Force_Commander" },
++    { "StoreBoughtMayhemInvader", "MayhemInvader", "Temporary_Powers.Accolades.Invader" },
++};
++#define ARMPORT_STORE_ACCOLADES ((int)(sizeof(armport_store_accolades) / sizeof(armport_store_accolades[0])))
++static void armportAccoladeLogin(Entity *e)
++{
++    int i, badges = 0, powers = 0, earned = 0, veteran = 0;
++    static int selftest = -1;
++    const ArmportStoreAccolade *tried = NULL;
++    if (selftest < 0)
++    {
++        // ARMPORT_ACCOLADES_SELFTEST=1 (CI only): the hero is first given one store accolade the way
++        // an old version gave it (the badge, and with it the reward's power), so that the pass
++        // below has something to take on the real server.
++        const char *value = getenv("ARMPORT_ACCOLADES_SELFTEST");
++        selftest = (value && value[0] == '1' && value[1] == 0) ? 1 : 0;
++    }
++    if (selftest)
++        armportVendorPagesSelftest(e);
++    if (selftest && !armport_accolade_powers())
++    {
++        const BasePower *base;
++        const BadgeDef *def;
++        tried = &armport_store_accolades[ENT_IS_VILLAIN(e) ? 1 : 0];
++        base = powerdict_GetBasePowerByFullNameEx(&g_PowerDictionary, tried->power, false);
++        def = badge_GetBadgeByName(tried->bought);
++        // The badge's bits as badge_Award sets them, without its reward (that may come later by
++        // the hero's database id); the power is given here instead.
++        if (def && def->iIdx > 0 && def->iIdx < BADGE_ENT_MAX_BADGES)
++        {
++            e->pl->aiBadges[def->iIdx] = BADGE_FULL_OWNERSHIP | BADGE_CHANGED_MASK;
++            BitFieldSet(e->pl->aiBadgesOwned, BADGE_ENT_BITFIELD_SIZE, def->iIdx, 1);
++        }
++        if (base && !character_OwnsPower(e->pchar, base))
++            character_AddRewardPower(e->pchar, base);
++        printf("ARMPORT_ACCOLADES_V1 selftest db_id=%d badge=%s known=%d badge_owned=%d power_owned=%d earned_owned=%d\n", e->db_id, tried->bought,
++               (def && def->iIdx > 0) ? 1 : 0, badge_OwnsBadge(e, tried->bought) ? 1 : 0, (base && character_OwnsPower(e->pchar, base)) ? 1 : 0,
++               badge_OwnsBadge(e, tried->earned) ? 1 : 0);
++    }
++    if (armport_accolade_powers())
++    {
++        for (i = 0; i < ARMPORT_VENDOR_COUNT; i++)
++            if (armport_vendor_powers[i].list == 3 && armportVendorBase(i) && !armportVendorHas(e, i) && armportVendorTake(e, i))
++                veteran++;
++        if (veteran)
++        {
++            LOG_ENT(e, LOG_ENTITY, LOG_LEVEL_IMPORTANT, 0, "ArmPort:Accolades veteran reward powers given: %d", veteran);
++            printf("ARMPORT_ACCOLADES_V1 given db_id=%d veteran=%d\n", e->db_id, veteran);
++        }
++        return;
++    }
++    for (i = 0; i < ARMPORT_STORE_ACCOLADES; i++)
++    {
++        const ArmportStoreAccolade *row = &armport_store_accolades[i];
++        const BasePower *base;
++        if (!badge_OwnsBadge(e, row->bought))
++            continue;
++        badge_Revoke(e, row->bought);
++        badges++;
++        if (badge_OwnsBadge(e, row->earned))
++        {
++            earned++;
++            continue;
++        }
++        base = powerdict_GetBasePowerByFullNameEx(&g_PowerDictionary, row->power, false);
++        if (base && character_OwnsPower(e->pchar, base))
++        {
++            character_RemoveBasePower(e->pchar, base);
++            powers++;
++        }
++    }
++    if (badges)
++    {
++        LOG_ENT(e, LOG_ENTITY, LOG_LEVEL_IMPORTANT, 0, "ArmPort:Accolades store accolades removed: %d badges, %d powers, %d kept as earned", badges, powers, earned);
++        printf("ARMPORT_ACCOLADES_V1 removed db_id=%d badges=%d powers=%d earned_kept=%d\n", e->db_id, badges, powers, earned);
++    }
++    if (tried)
++    {
++        const BasePower *base = powerdict_GetBasePowerByFullNameEx(&g_PowerDictionary, tried->power, false);
++        printf("ARMPORT_ACCOLADES_V1 after db_id=%d badge_owned=%d power_owned=%d\n", e->db_id, badge_OwnsBadge(e, tried->bought) ? 1 : 0,
++               (base && character_OwnsPower(e->pchar, base)) ? 1 : 0);
++    }
++}
+ // Once for a hero, at a login with the switch on (dbcomm.c, where the account's inventory has
+ // arrived and automatic powers are given): the catalogue powers the hero has are removed.
+ // ARMPORT_VENDOR_SELFTEST=1 (CI only) then takes one costume power, gives it back and takes one
+@@ -678,7 +1245,11 @@ void armportVendorLogin(Entity *e)
+         return;
+     for (i = 0; i < ARMPORT_VENDOR_COUNT; i++) known += armportVendorBase(i) != NULL;
+     if (getRewardToken(e, ARMPORT_VENDOR_TOKEN))
++    {
++        armportAccoladeLogin(e);            // 14.0.21: at every login
++        fflush(fileGetStdout());
+         return;
++    }
+     for (i = 0; i < ARMPORT_VENDOR_COUNT; i++)
+         if (armportVendorHas(e, i)) { armportVendorGiveBack(e, i); removed++; }
+     giveRewardToken(e, ARMPORT_VENDOR_TOKEN);
+@@ -702,6 +1273,7 @@ void armportVendorLogin(Entity *e)
+         printf("ARMPORT_VIP_VENDOR_V1 selftest db_id=%d costume_taken=%d costume_after_give_back=%d veteran_taken=%d catalogue_powers_now=%d\n",
+                e->db_id, took, after_back, took_veteran, left);
+     }
++    armportAccoladeLogin(e);                // 14.0.21: after the first login's removal too
+     fflush(fileGetStdout());    // never the C runtime's stdout here: file.h defines fflush as the game's own
+ }
+ 
 diff --git a/MapServer/src/taskforce.c b/MapServer/src/taskforce.c
 index a2b3169..0752272 100644
 --- a/MapServer/src/taskforce.c

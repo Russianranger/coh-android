@@ -101,14 +101,18 @@ WAYPOINT_SOURCES = (BEACON,)
 # recruited ones at the hero's side on every map; ARMPORT_SOFT_DEVASSERT=1 lets the server report
 # and survive a failed development check, as a live server does. Always on: an auction request
 # that stores nothing is refused instead of ending the map server (Thor, 2026-12-23).
-# CONTACTDIALOG, TASKFORCE, AUCTIONCLIENT and SUPERASSERT, and PNPC and DBCOMM after the unlock
-# patch's changes to the same files.
+# 14.0.21, the same patch: the VIP Vendor's pages are pictures; a hero's teammates take a share of
+# every defeat (TEAMREWARD); ARMPORT_ACCOLADE_POWERS=1 owns the store's accolade products again and
+# without it a hero's store accolades are removed at login; an untraded auction item is refused.
+# CONTACTDIALOG, TASKFORCE, AUCTIONCLIENT, SUPERASSERT and TEAMREWARD, and ACCOUNTDATA, PNPC and
+# DBCOMM after the unlock patch's changes to the same files.
 SOLO_PLAY_PATCH = 'patches/mapserver-single-player/0005-solo-play-and-auction-request.patch'
 CONTACTDIALOG = 'MapServer/src/storyarc/contactDialog.c'
 TASKFORCE = 'MapServer/src/taskforce.c'
 AUCTIONCLIENT = 'Common/auction/AuctionClient.c'
 SUPERASSERT = 'libs/UtilitiesLib/src/utils/SuperAssert.c'
-SOLO_PLAY_SOURCES = (CONTACTDIALOG, TASKFORCE, AUCTIONCLIENT, SUPERASSERT)
+TEAMREWARD = 'MapServer/src/TeamReward.c'
+SOLO_PLAY_SOURCES = (CONTACTDIALOG, TASKFORCE, AUCTIONCLIENT, SUPERASSERT, TEAMREWARD)
 FILES = METRIC_FILES + (TEXTPARSER, SPARE_HEADER, GROUPFILELIB, NWWRAPPER, PHYSX_HEADER, INITCOMMON, MESSAGESTORE,
                         LOAD_PROFILE_HEADER) + LOAD_PROFILE_SOURCES + (DEFERRED_HEADER,) + DEFERRED_SOURCES + SINGLE_PLAYER_SOURCES + UNLOCK_SOURCES + WAYPOINT_SOURCES + SOLO_PLAY_SOURCES
 ADDED_FILES = (HEADER, IMPL, SPARE_HEADER, PHYSX_HEADER, LOAD_PROFILE_HEADER, DEFERRED_HEADER)
@@ -232,7 +236,7 @@ CONTRACT = {
         'database_rows_written_by_the_patch': False,
     },
     'solo_play': {
-        'environment_variables': ['ARMPORT_SOLO_TASK_FORCES', 'ARMPORT_TEAMMATES', 'ARMPORT_SOFT_DEVASSERT'],
+        'environment_variables': ['ARMPORT_SOLO_TASK_FORCES', 'ARMPORT_TEAMMATES', 'ARMPORT_SOFT_DEVASSERT', 'ARMPORT_ACCOLADE_POWERS'],
         'enabled_value': '1', 'disabled_by_default': True, 'read': 'once_per_process', 'client_changed': False,
         'solo_task_forces': {'team_size': {'function': 'PlayerCantFormTaskForce', 'check_left_out': 'CANTTF_TEAMTOOSMALL',
                                            'other_requirements_changed': False},
@@ -244,12 +248,24 @@ CONTRACT = {
                       'upkeep': {'function': 'armportTeammatesTick', 'called_from': 'dbComm', 'seconds': 1},
                       'rest_seconds_after_a_defeat': 30,
                       'record_prefix': 'ARMPORT_TEAMMATE_V1', 'selftest_variable': 'ARMPORT_TEAMMATES_SELFTEST',
+                      # 14.0.21: each teammate at the hero's side takes a tenth of a defeat, half at the most.
+                      'share_of_a_defeat': {'function': 'rewardTeamMember', 'source': 'REWARDSOURCE_DROP', 'percent_each': 10,
+                                            'most_percent': 50, 'of': ['experience', 'influence', 'prestige']},
                       'data_files_changed': False},
+        # 14.0.21: the store's eighteen accolades follow their own switch; without it a hero that
+        # logs in where the VIP Vendor is on loses the ones an older version gave it.
+        'store_accolades': {'switch': 'ARMPORT_ACCOLADE_POWERS', 'badges': 18,
+                            'without_the_switch': 'removed_at_login_where_the_vip_vendor_is_on',
+                            'earned_accolades_kept': True, 'with_the_switch': 'owned_and_veteran_reward_powers_given',
+                            'record_prefix': 'ARMPORT_ACCOLADES_V1', 'selftest_variable': 'ARMPORT_ACCOLADES_SELFTEST'},
+        'vendor_pages': {'form': 'pictures_in_the_dialog_text', 'columns': 4, 'powers_a_page': 12},
         'soft_development_checks': {'function': 'assertIsDevelopmentMode', 'with_the_switch': 'a_failed_devassert_is_reported_and_survived',
                                     'other_assertions_changed': False},
         # Always on: the one change of this patch that needs no switch.
         'auction_request': {'function': 'VerifyAddInvItem', 'refused_before_the_development_check': 'stores_nothing_or_both',
-                            'record_prefix': 'ARMPORT_AUCTION_REQUEST_V1', 'accepted_requests_changed': False},
+                            'record_prefix': 'ARMPORT_AUCTION_REQUEST_V1', 'accepted_requests_changed': False,
+                            # 14.0.21: the local market's Abort that never ran (an item no trader deals in) is told to the player.
+                            'untraded_abort': {'function': 'MapHandleXactAuctionFinalize', 'result': 'kXactCmdRes_Waiting', 'told_by': 'sendDialog'}},
         'gameplay_decisions_changed_when_unset': False,
     },
     'trusted_bounds_files': {
@@ -399,7 +415,7 @@ def waypoint_patch_bytes():
 def solo_play_patch_bytes():
     data = (ROOT / SOLO_PLAY_PATCH).read_bytes().replace(b'\r\n', b'\n')
     names = [line[6:] for line in data.decode().splitlines() if line.startswith('+++ b/')]
-    require(names == [AUCTIONCLIENT, DBCOMM, CONTACTDIALOG, PNPC, TASKFORCE, SUPERASSERT], 'Solo play patch file set differs')
+    require(names == [ACCOUNTDATA, AUCTIONCLIENT, TEAMREWARD, DBCOMM, CONTACTDIALOG, PNPC, TASKFORCE, SUPERASSERT], 'Solo play patch file set differs')
     return data
 
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build COH Atlas Gameplay 14.0.20 with the ARM64 client option.
+"""Build COH Atlas Gameplay 14.0.21 with the ARM64 client option.
 
 User approval (2026-10-26, Claude lead session): build and sign this APK for the
 M5 Thor play test. It is an in-place update of the installed 0.13.36 app: same
@@ -16,7 +16,7 @@ Inputs are pinned:
 Changes against the donor:
 - classes.dex is recompiled from this repository's app sources (0.13.36
   sources plus the reviewed M4 ARM64-option diff);
-- version metadata becomes 14.0.20 / 135, and the binary manifest is checked
+- version metadata becomes 14.0.21 / 136, and the binary manifest is checked
   to differ only in its version fields;
 - stage_app_assets adds the ARM64 client, its guest helpers and the manifest
   entries and the explicitly listed guest helpers;
@@ -46,8 +46,8 @@ import server_pipeline
 ROOT = Path(__file__).resolve().parents[2]
 APP_ID = 'io.github.russianranger.cohclientinteractive'
 ANDROID = '{http://schemas.android.com/apk/res/android}'
-VERSION_NAME, VERSION_CODE = '14.0.20', 135
-APK_NAME = 'COH-Atlas-Gameplay-14.0.20.apk'
+VERSION_NAME, VERSION_CODE = '14.0.21', 136
+APK_NAME = 'COH-Atlas-Gameplay-14.0.21.apk'
 DONOR_NAME = 'COH-Atlas-Gameplay-0.13.36.apk'
 DONOR_RELEASE = 'coh-atlas-gameplay-v0.13.36'
 DONOR_ASSET_ID = 635975286
@@ -133,6 +133,8 @@ ADDED_JAVA_SOURCES = frozenset({
     # 14.0.9: the second-screen companion (the panel, and what the game reports for it).
     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpCompanion.java',
     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpCompanionState.java',
+    # 14.0.21: the rules of the second screen's Powers page (which powers, how many, the grid).
+    'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpCompanionPowers.java',
     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientCrash.java',
     # 14.0.18: ClientFrameRate.java (the game's frame rate, told to Android). The first APK run of
     # 14.0.18 (50991005109) stopped here: the file was new and not in this list.

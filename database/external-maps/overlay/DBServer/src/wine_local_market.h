@@ -105,7 +105,8 @@ void cohMarketFree(void *memory);
 /* A request of the hero's map server (owner: the lock id of that map server's link).
  * COH_MARKET_REQUEST_RUN: send *command (a Run) and wait for cohMarketUpdate.
  * COH_MARKET_REQUEST_DONE: nothing to send (a slot count).
- * COH_MARKET_REQUEST_REFUSED: send *command (an Abort): the hero's slots are full.
+ * COH_MARKET_REQUEST_REFUSED: send *command (an Abort): the hero's slots are full (result
+ *     No), or no trader deals in the item (14.0.21; result Waiting: it never ran).
  * COH_MARKET_REQUEST_FAIL: answer DBSERVER_AUCTION_XACT_FAIL; nothing changed. */
 enum { COH_MARKET_REQUEST_FAIL = 0, COH_MARKET_REQUEST_RUN = 1, COH_MARKET_REQUEST_DONE = 2, COH_MARKET_REQUEST_REFUSED = 3 };
 int cohMarketRequest(int ident, const char *name, int type, const CohMarketItem *request, int size,

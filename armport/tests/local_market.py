@@ -608,7 +608,7 @@ def trading_cases(exe, work, table, rows):
 def custody_cases(exe, work, table):
     """What is in the file, and what a market that starts again makes of it."""
     state = work / 'custody-slots.txt'
-    thing = '11 S_TestOnlyThing 0'      # in no table: no NPC touches it
+    thing = '11 S_TestOnlyThing 0'      # priced so that no NPC ever trades it (desk_table)
     now = 700000 * DAY
     market = Market(exe, table, state)
     side = MapSide(items=20, inf=50000)
@@ -641,7 +641,8 @@ def custody_cases(exe, work, table):
     # items are back in the slot (the hero may have them as well), the bid was never withdrawn.
     market.stop()
     market = Market(exe, table, state)
-    assert market.mode() == 1 and market.said == ['put_back ident=5 slot=1 items=5 inf=0', 'ACK', 'ready heroes=1 slots=2 put_back=1'], market.said
+    assert market.mode() == 1 and market.said == ['put_back ident=5 slot=1 items=5 inf=0', 'ACK', 'ready heroes=1 slots=2 put_back=1',
+                                              'slots written heroes=1 slots=2'], market.said      # what was put back is written at once
     assert [(slot['id'], slot['stored'], slot['inf']) for slot in market.inventory(5, now)[1]] == [(1, 8, 0), (2, 0, 3000)]
     assert ' 5 0 0 0 ' + thing not in state.read_text(), 'the note stayed in the file after the amount went back'
     # Without a stop: the note goes when the record is in the database, and only then.
@@ -720,6 +721,17 @@ def custody_cases(exe, work, table):
     market = Market(exe, table, state)
     assert market.mode() == 1 and len(market.inventory(5, now)[1]) == 1
 
+    # 14.0.21: an item no trader deals in is refused before anything is taken: an Abort that never
+    # ran (its result is Waiting, where full slots say No), nothing pending, nothing in the slots.
+    before = (side.items, side.inf, market.inventory(5, now)[1], state.read_text())
+    for request in (dict(status=STORED, stored=2), dict(status=BIDDING, other=2, price=500, inf=1000)):
+        code, command = market.request(5, ADD, now, identifier='11 S_NoSuchThing 0', **request)
+        assert code == REFUSED and (command['update'], command['res'], command['del'], command['type'], command['subid']) == (ABORT, WAITING, 1, ADD, 2), command
+        side.finish(command)
+        assert market.ask('pending') == [] and market.said[-1] == 'untraded ident=5 item=11 S_NoSuchThing 0', market.said[-3:]
+    assert before == (side.items, side.inf, market.inventory(5, now)[1], state.read_text())
+    assert market.request(5, ADD, now, status=BIDDING, other=2, price=0, inf=0, identifier='11 S_NoSuchThing 0')[0] == FAIL    # a bad request is still only a bad request
+
     # Slot counts: only ever larger, 0 is "not limited" (200 here); a full hero gets an Abort.
     assert market.ask('size 5 2') == ['request=2'] and market.inventory(5, now)[0] == 2
     assert market.ask('size 5 1') == ['request=2'] and market.inventory(5, now)[0] == 2
@@ -730,6 +742,8 @@ def custody_cases(exe, work, table):
     assert market.ask('size 9 -1') == ['request=0'] and market.ask('size 9 3') == ['request=2']
     market.ask('saving 9')
     assert 'hero 9 3 0 0 - Tester' in state.read_text()
+    # 14.0.21: each write of the slots file says so on the console (a session's record shows they were kept).
+    assert market.said[-1] == 'slots written heroes=2 slots=2', market.said[-3:]
     side = MapSide(items=400, inf=0)
     for _ in range(198):
         assert transact(market, side, 5, ADD, now, status=STORED, stored=1, identifier=thing)[1] == YES
@@ -791,7 +805,7 @@ def batch_case(exe, work, table, rows):
 def stops_case(exe, work, table, seed, steps):
     """Random use with stops at any moment: nothing a hero owned is ever lost.
 
-    The item is in no table, so no NPC trades: what the hero and the market hold together can
+    The item is one no NPC ever trades (desk_table): what the hero and the market hold together can
     only change through the listing fee (counted) and through a stop while a hero record is on
     its way to the database, which may double a thing."""
     random.seed(seed)
@@ -936,6 +950,19 @@ def npc_money_case(exe, work, table, rows, seed, steps):
     return trades, spent, earned
 
 
+INERT = ('11 S_Nothing 0', '11 S_TestOnlyThing 0')
+
+
+def desk_table(raw):
+    """The app's table with two rows more, for things only the hero ever moves: the NPC seller asks
+    100,000,000 for one and the NPC buyer pays nothing. (Until 14.0.21 the scenarios used names
+    that were in no table; the market now refuses those.)"""
+    lines = raw.decode('ascii').split('\n')
+    body = lines[3:-2] + ['1 100000000 0 %s %s %s' % tuple(name.split(' ')) for name in INERT]
+    body.sort(key=lambda line: ' '.join(line.split(' ')[3:]).lower())
+    return '\n'.join(lines[:3] + body + ['end %d' % len(body), '']).encode('ascii')
+
+
 def main():
     # Windows keeps a program's file locked while one instance of it still ends: the scenarios'
     # result does not depend on the folder going away.
@@ -945,9 +972,9 @@ def main():
         # The table the app carries (armport/content/local-market; equal to what the game data gives:
         # armport/tests/test_local_market.py).
         table = work / prices.TABLE_NAME
-        table.write_bytes(prices.committed_table())
+        table.write_bytes(desk_table(prices.committed_table()))
         rows = prices.read_table(table)
-        assert len(rows) == prices.TABLE_ROWS
+        assert len(rows) == prices.TABLE_ROWS + len(INERT)
         settings = settings_cases(exe, work, table)
         trust = slots_file_cases(exe, work, table)
         said = trading_cases(exe, work, table, rows)
