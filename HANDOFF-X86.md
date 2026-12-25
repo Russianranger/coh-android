@@ -623,6 +623,135 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 14.0.21 (136): the Keyboard box, traders for more items, the vendor as pictures, teammates' share, store accolades, the merit box, second screen powers, the hero to get ready
+
+**Owner, 2026-12-24 21:45 EST**, after the analysis of his 14.0.20 session (below): teammates "should take 10% per
+teammate in the party, up to 50% max. Please make the changes You mentioned plus these", then his notes of
+2026-12-23 (release notes of 50 lines or fewer; vendor menus "more GUI based rather than text based, where there are
+icons for the powers to buy"; "reduce the click box for the traditional merit vendor menu by 75%"; second screen:
+"manually add the powers I want, up to 20, all on the same screen without having to scroll"; "Unlock all content"
+split so that "the actual powers you obtain through accolades or veteran rewards should be in 'experimental'").
+"You may start development now".
+
+**The Thor session of 2026-12-23 (14.0.20, session `1a525135…`, 19:57:23 to 20:05:07 UTC; exports `20261223-200515`
+(setup only) and `-200532`).** Ralakar (hero 1, villain, level 5), Mercy Island, quit from the game's menu with the
+save read back.
+- Worked on the device: 7 of 8 probe folders removed in 4.4 s; both console tails readable; ownership scan 30 of 30
+  samples; 14 PostgreSQL processes (74), DbServer 259 MiB (427); graphs ahead 10.9 s of processor time; 40 FPS held.
+- Teammate: the Tank was made a second after the vendor's choice (level 5, `GenericVillains_Brute_SS_11-20`); 7
+  activations, 7 hits; enemies targeted it 5 times and the hero once; both kills paid the hero in full (a pet's kills
+  are its owner's).
+- Auction: the request that ended 14.0.19's server came again (`ARMPORT_AUCTION_REQUEST_V1 refused inf=0 items=0
+  price=0 other=1`) and was refused. **Its cause is the app's Keyboard box**: its ticked "chat line" option types
+  Enter, the text, Enter, and Enter in the auction window's price field places the bid (`uiAuction.c`, "if enter is
+  pressed, send bid", with no check of the price; only the Make Offer button is greyed for 0). `chat_line_dispatch
+  characters=3` is in the same second as the refusal, and in 14.0.19's session in the same second as the assertion.
+  The second Enter then placed the real bid, twice: 2 × `11 S_Amulet 0` at 500 hold 1,000 of his 1,131 inf.
+  `S_Amulet` (and 14.0.19's `S_Orichalcum`) are base salvage, which the price table did not cover: such a slot
+  waited for good.
+- Accolades: his `Badges[0].Owned` bits 1963…1979 are the ten villain `StoreBought*` badges
+  (`defs/badges/badges_update2500.def`: `<ctpsac..> Productowned?` at level 3, `Revoke 0`, the reward of the earned
+  accolade). 14.0.9 stopped owning those products; nothing took them from a hero that already had them.
+- The zone prepared at start was another hero's in four sessions of four (the hero played last is expected; he
+  plays a different one each time): 48.8 s from selection to the world.
+
+**App.**
+- Keyboard box (`ClientActivity.showChatInput`): no tick box; **Chat line** (Enter, text, Enter) and **Into a
+  field** (the text alone). `ClientInput.keyboardSendsChatLine(value, asked)`: a number (`[0-9]+([,. ][0-9]+)*`)
+  is never a chat line, whichever button or the keyboard's own Send key sent it.
+- Options: `unlock-all` is labelled "Unlock all power sets/costume options"; new **Experimental** option
+  `accolade-powers` ("Accolade and veteran reward powers for every hero", `COH_ACCOLADE_POWERS`, off). 38 options,
+  23 ticked in a new install.
+- Play tab: **Hero to get ready** (`ClientRuntime.savedHeroes`, `expectedHero`, preferences `saved-heroes` and
+  `expected-hero`; `COH_EXPECTED_HERO=<id>`, 0 for the hero played last). The list is the guest's new
+  `saved_heroes` event (ID and name of every saved hero, in the expected order).
+- Second screen (`CpCompanion`, new `CpCompanionPowers`): the Powers page is a grid of the powers chosen for the
+  hero (at most 20, kept in `second-screen-powers` by `hero-<id>`), in a container beside the scrolling list with
+  rows of equal weight, so nothing scrolls; "Choose the powers shown here" opens a scrolling chooser. With nothing
+  chosen the hero's first 20 powers are shown.
+
+**Zone server, patch 0005** (eight files now: `Common/account/AccountData.c` and `MapServer/src/TeamReward.c`
+joined; `SOLO_PLAY_SOURCES` has `TeamReward.c`; contract `SOLO_PLAY_PATCH = 65cb281d…389c`; scratch tree
+`/home/claude/scratch/v21/solo`). The claim has `store_accolades`, `vendor_pages`,
+`teammates.share_of_a_defeat` and `auction_request.untraded_abort`; `environment_variables` has
+`ARMPORT_ACCOLADE_POWERS`.
+- Vendor pages (`pnpc.c`): a page is a table in the dialog's own text. `armportPageTile` writes
+  `<td …><a href=LINK><img src=ICON width=40 height=40 border=2 highlight=2></a><BR><link COLOR><a href=LINK>name</a></link>…</td>`;
+  the client answers a link in the text with its number (`uiContactDialog.c`, `SelectionCallback`: `atoi`). Icon:
+  `BasePower.pchIconName` (the texture the tray draws; `white.tga` without one); a teammate's is its archetype's
+  (`archetypeicon_Tanker.tga` …). Home: a tile for each list and for Teammates (3 columns); a list: 12 powers a
+  page (4 × 3), lines "Next page", "Take all in this list", "Give back all in this list", "Back to the lists".
+  Every piece goes through `armportPageAppend` (bounded by the 20,000 characters of `dialog`). Each page has a
+  builder (`armportVendorHomePage`, `…TeamPage`, `…ListPage`) apart from its sender. `pow:` as an image source is
+  not used: the client dereferences an unknown power there.
+- Teammates' share: `armportTeammateKeepPercent(e)` is 100 less 10 for each teammate present on the map, never
+  under 50; `rewardTeamMember` multiplies a defeat's scale (and prestige) by it for `REWARDSOURCE_DROP` only and
+  logs "ArmPort:Teammates take N% of this defeat".
+- Store accolades: `armport_accolade_powers()` (`ARMPORT_ACCOLADE_POWERS=1`) owns the `ctpsac*` products;
+  `armportAccoladeLogin` runs at every login where the vendor is on: without the switch each `StoreBought*` badge a
+  hero holds is revoked (`badge_Revoke`) and its accolade power removed unless the earned badge is held too
+  (table of 18: bought badge, earned badge, power; a test compares it with the definitions); with the switch the
+  catalogue's veteran reward powers are given. Console `ARMPORT_ACCOLADES_V1 removed|given`.
+  `ARMPORT_ACCOLADES_SELFTEST=1` (CI): the hero is given one store accolade, the pass takes it
+  (`selftest`, `removed`, `after` lines), and every page of the vendor is built and none sent
+  (`ARMPORT_VIP_VENDOR_V1 pages built= longest= room= powers= without_icon= responses_most=`).
+- Auction: in `MapHandleXactAuctionFinalize`, an Abort of "put this in" whose result is still Waiting is the local
+  market's refusal of an untraded item: `sendDialog` "No trader here deals in that item…".
+
+**Game client, patch 0152** (`Game/src/gameComm/itemselect.c`, `cursorFind`; the series has 152). The merit
+vendors, which the server names "VIP Vendor", stand in an unseen box of the map (`Omni/Door_Boxes/
+_misdirected_portal_door` with `Property "Workshop" "Worktable_Merit"`); a click on the box opens the merit
+window, and `entCursorFind` leaves out an entity further than the point the ray met. For that worktable only: an
+entity under the pointer within the box's own size past its face is picked; the box answers only where the hit is
+in the middle half of the two other axes of the face (`armportMeritBoxMiddle`, in the group's own space).
+No switch.
+
+**Database server and prices.** `wine_local_market.c`: an ADD whose identifier is in no row of the table is
+answered with an Abort whose result is Waiting (`COH_MARKET_REQUEST_REFUSED`; nothing was taken), console
+`untraded ident= item=`; `slots written heroes= slots=` at each write. Build input `436e020a…4534`. Price table
+(`local_market_prices.py`): base salvage as common invention salvage (what a store pays × 4), and the enhancements
+stores trade (291 kinds at level indexes 0 to 52) at the middle of `items.def` Buy and Sell, floor what a store
+pays, cap 85 % of a store's price. 55,641 rows, `ff50f0ed…9754`. Still without traders: event salvage, attuned and
+special enhancements, dual and team inspirations, the transporter powers.
+
+**Guest and CI.** `solo_play_environment`: `COH_ACCOLADE_POWERS` and `COH_ACCOLADES_SELFTEST` (both need the
+vendor). `EXPECTED_HERO_ENV`, `expected_hero_choice()`; `capture_baseline` puts the choice first
+(`heroes.expected_by`, `player_choice`). `note_local_market`: `slots_written`, `last_slots_written`,
+`untraded_refused`, `slots_file.present_at_last_look` and `bytes_at_last_look`. `character_zoning.solo_play_lines`:
+`accolade_*`, `vendor_pages`. `interactive_host.require_solo_play` (the single-player probe) requires the accolade
+self-test and the pages line.
+
+**Tests.** `test_solo_play.py` (a second C harness: pages, accolades, share, under the server's string rule; the
+blocks are cut from the patched `pnpc.c`), `test_merit_click_box.py`, `test_release_notes.py`,
+`test_second_screen_powers.py` (the rules run on a desktop JVM), `test_several_heroes.py`, `local_market.py`
+(two inert rows for the custody scenarios; the untraded refusal), `test_local_market.py`.
+
+**CI at `c76868e56`.** DbServer 51721607244 (at `a8553b998`: `DbServer.exe` `7112887e…5b3c`, 1,699,328 bytes; the
+market scenarios under MSVC with the desk's figures, 38 console lines and 470 stops in 4,800 steps), pinned by
+51722544594 (asset 938452497; `pins.json` has 15 inputs). Build 51722741228: client Release and OptDebug with 0152,
+MapServer with 0005 (in the changed files only the old C5287 at `AuctionClient.c(1100)`). Primalist 51734963834 with
+both self-tests: `StoreBoughtAtlasSet` known, badge and power owned, not earned; `removed badges=1 powers=1`; after
+it neither is owned (the hook is the account-information handler, so it runs more than once for a login);
+`pages built=13 longest=3232 room=20000 powers=109 without_icon=0 responses_most=5`; four teammates at each
+zone-server start; the DbServer's `prices rows=55641 bytes=3369125`. Mission and controller 51738663304 (default
+options: no removal for a new hero, no pages line), runtime 51743052952, dry APK 51747228669, two heroes 51747610545
+(`expected_by` `last_played`, `player_choice` null: CI never picks a hero). APK 51753563607: release
+`coh-atlas-gameplay-v14.0.21` (latest), 94,560,934 bytes, sha256 `cab2ae851aaf6774e4645ff6f0346f35ce0dc23b24f6f2649106b4d34f9d9e9d`;
+read back from the file: 54 guest files equal the commit, `startup-dbserver.exe`, `market-prices.txt`, the Fast
+server's `MapServer.exe` with ten new strings of 0005 (the 0.13.36 one has none), `classes.dex` with
+`CpCompanionPowers` and the new labels. Lost on the way: `a44ac736d` was pushed with one sparse guard failing (the
+class-icon test read `upstream/i24/data/defs/classes` unguarded; `sparseguards.sh` reports in its last line, its
+exit status does not stop a chain); fixed in `a8553b998` before any workflow ran. Local at the code commit:
+`armport/tests` 901 OK, `tools/android` 210 OK, interactive at its baseline (101 failed, 71 errors), javac 244.
+
+**Release notes.** From this release the notes are the release's own changes, 50 lines at the most
+(`test_release_notes.py`); the block of earlier versions is gone from the workflow.
+
+**Not seen.** The vendor's pages, the click area and the second screen's grid have not been seen drawn. No bid, no refusal of an
+untraded item, no fight with a teammate and no hero picked on the Play tab ran on the real servers (desk tests and
+harnesses only). The forty
+costume powers share one icon in the game's data. The removal of store accolades tells the hero nothing.
+
 ## 14.0.20 (135): the auction crash, probe folders removed, less background work, solo task forces and teammates (test)
 
 **Owner, 2026-12-22 23:51 CST**: "Yes - please do 14.0.20 with the GPU folder fix, the two record fixes, the
