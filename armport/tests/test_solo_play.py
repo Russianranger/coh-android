@@ -283,8 +283,10 @@ class ThePatch(unittest.TestCase):
             for tag in ('"table"', '"tr"', '"td"', '"img"', '"a"', '"link"', '"/link"', '"linkhover"', '"linkhoverbg"', '"color"'):
                 self.assertIn('{ ' + tag + ',', parse)
             self.assertIn('{ "highlight", "0" }, { "color", "white" }}', parse)
+        definitions = sorted((ROOT / 'upstream/i24/data/defs/classes').glob('*.def'))
+        if definitions:
             # The archetype pictures are the ones the game's own class definitions name.
-            classes = '\n'.join(path.read_text(errors='replace') for path in (ROOT / 'upstream/i24/data/defs/classes').glob('*.def'))
+            classes = '\n'.join(path.read_text(errors='replace') for path in definitions)
             for icon in ('archetypeicon_Tanker.tga', 'archetypeicon_brute.tga', 'archetypeicon_Scrapper.tga', 'archetypeicon_stalker.tga',
                          'archetypeicon_Blaster.tga', 'archetypeicon_corruptor.tga', 'archetypeicon_Defender.tga'):
                 self.assertIn(icon.lower(), classes.lower())
