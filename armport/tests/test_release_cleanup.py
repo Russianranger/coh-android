@@ -63,6 +63,20 @@ def small_live():
 
 
 FETCHED = {10: 'pins.json'}
+PLACEHOLDER = 'untagged-5105ae5e41ef8f13e80d'
+
+
+def draft_listing():
+    """small_listing with its first release to keep a draft, as the one with the reviewed game data is."""
+    listing = small_listing()
+    listing['keep'][0].update(tag='reference-assets-2026-09-25', draft=True)
+    return listing
+
+
+def draft_live(tag='reference-assets-2026-09-25', body=''):
+    live = small_live()
+    live[0] = release(1, tag, draft=True, body=body)
+    return live
 
 
 def scratch(test):
@@ -241,6 +255,25 @@ class ThePlan(unittest.TestCase):
         self.assertEqual(self.plan(live)['files_left'][0]['reason'], 'it is gone already')
         self.assertEqual(len(self.plan(fetched={10: 'pins.json', 11: 'a workflow'})['files_left']), 1)
 
+    def test_a_draft_that_shows_its_placeholder_is_a_repair_not_a_missing_release(self):
+        plan = self.plan(draft_live(PLACEHOLDER), listing=draft_listing())
+        self.assertEqual(plan['problems'], [])
+        self.assertEqual([(item['entry']['tag'], item['release']['tag']) for item in plan['retag']],
+                         [('reference-assets-2026-09-25', PLACEHOLDER)])
+        self.assertEqual(len(plan['keep']), 2)
+        self.assertIn('REPAIR: the draft reference-assets-2026-09-25 shows the placeholder %s' % PLACEHOLDER,
+                      '\n'.join(release_cleanup.describe(plan, False)))
+        self.assertEqual(self.plan(draft_live(), listing=draft_listing())['retag'], [])
+        # Only a draft, listed as a draft, under a placeholder: anything else with another tag is still a problem.
+        published = small_live(); published[0] = release(1, PLACEHOLDER)
+        for plan in (self.plan(published, listing=draft_listing()),                        # not a draft any more
+                     self.plan(draft_live('some-other-name'), listing=draft_listing()),    # no placeholder
+                     self.plan(draft_live(PLACEHOLDER))):                                  # the list does not call it a draft
+            self.assertEqual(plan['retag'], [])
+            self.assertEqual(len(plan['problems']), 1, plan['problems'])
+            self.assertIn('is missing or has another tag', plan['problems'][0])
+            self.assertEqual(len(plan['keep']), 1)
+
     def test_a_label_is_written_once(self):
         live = small_live(); live[0] = release(1, 'pipeline-inputs-v1', body='> **%s** the inputs\n\nold text' % release_cleanup.LABEL)
         self.assertEqual(self.plan(live)['labels'], [])
@@ -272,6 +305,7 @@ class FakeApi:
     def __init__(self, live, fail_delete=None, lag=0, busy=None):
         self.live, self.calls, self.fail_delete, self.lag, self.bodies = list(live), [], fail_delete, lag, {}
         self.busy = dict(busy or {})                 # {(method, path): [answers given before the request is carried out]}
+        self.patches = []
 
     def __call__(self, method, url, token, body=None):
         path = url.split('/repos/owner/repo/', 1)[1]
@@ -300,10 +334,17 @@ class FakeApi:
             return 204, None
         if method == 'PATCH':
             number = int(path.rsplit('/', 1)[1])
-            self.bodies[number] = body['body']
+            self.patches.append((number, dict(body)))
             for r in self.live:
                 if r['id'] == number:
-                    r['body'] = body['body']
+                    if 'body' in body:
+                        r['body'] = self.bodies[number] = body['body']
+                    if 'draft' in body:
+                        r['draft'] = body['draft']
+                    if 'tag_name' in body:
+                        r['tag'] = body['tag_name']
+                    elif r['draft']:
+                        r['tag'] = PLACEHOLDER          # what GitHub did to the draft on 2026-12-25
             return 200, {}
         raise AssertionError(method)
 
@@ -314,7 +355,9 @@ class TheRequests(unittest.TestCase):
         api = release_cleanup.GitHub('owner/repo', 'token', transport=fake)
         plan = release_cleanup.make_plan(small_listing(), api.releases(), FETCHED)
         self.assertEqual(len(plan['delete']), 3)
-        for call in (lambda: api.delete_release(3), lambda: api.delete_file(11), lambda: api.set_body(1, 'x')):
+        renamed = release(1, PLACEHOLDER, draft=True)
+        for call in (lambda: api.delete_release(3), lambda: api.delete_file(11), lambda: api.set_body(small_live()[0], 'x'),
+                     lambda: api.set_tag(renamed, 'reference-assets-2026-09-25')):
             with self.assertRaises(release_cleanup.CleanupError):
                 call()
         self.assertEqual({method for method, path in fake.calls}, {'GET'})
@@ -367,6 +410,64 @@ class TheRequests(unittest.TestCase):
         self.assertTrue(fake.bodies[1].startswith('> **%s** the inputs' % release_cleanup.LABEL))
         self.assertEqual(record['unlisted'], ['coh-atlas-gameplay-v9.0.3'])
         self.assertEqual(self.pauses, [release_cleanup.WRITE_SECONDS] * 5, 'a second after each of the five requests that change something')
+
+    def test_a_label_carries_the_tag_name_so_a_draft_keeps_its_name(self):
+        fake = FakeApi(draft_live())
+        (ok, record), lines = self.apply(fake, 'delete 3 releases', listing=draft_listing())
+        self.assertTrue(ok, record)
+        number, change = fake.patches[0]
+        self.assertEqual((number, change['tag_name'], change['draft']), (1, 'reference-assets-2026-09-25', True))
+        self.assertTrue(change['body'].startswith('> **%s** the inputs' % release_cleanup.LABEL))
+        kept = next(r for r in fake.live if r['id'] == 1)
+        self.assertEqual((kept['tag'], kept['draft']), ('reference-assets-2026-09-25', True))
+        self.assertEqual(record['done']['problems_after'], [])
+        # A published release gets its tag name too, and no draft flag.
+        fake = FakeApi(small_live())
+        self.apply(fake, 'delete 3 releases')
+        self.assertEqual(sorted(fake.patches[0][1]), ['body', 'tag_name'])
+        self.assertEqual(fake.patches[0][1]['tag_name'], 'pipeline-inputs-v1')
+
+    def repair(self, fake, listing=None):
+        self.pauses = []
+        api = release_cleanup.GitHub('owner/repo', 'token', writes=True, transport=fake, pause=self.pauses.append)
+        lines = []
+        return release_cleanup.mend(api, listing or draft_listing(), FETCHED, out=lines.append), lines
+
+    def test_repair_gives_the_draft_its_name_back_and_deletes_nothing(self):
+        fake = FakeApi(draft_live(PLACEHOLDER, body='> **%s** the inputs\n\nold' % release_cleanup.LABEL))
+        (ok, record), lines = self.repair(fake)
+        self.assertTrue(ok, record)
+        self.assertEqual(fake.patches, [(1, {'tag_name': 'reference-assets-2026-09-25', 'draft': True})])
+        self.assertEqual({method for method, path in fake.calls}, {'GET', 'PATCH'})
+        kept = next(r for r in fake.live if r['id'] == 1)
+        self.assertEqual((kept['tag'], kept['draft'], kept['body'][:3]), ('reference-assets-2026-09-25', True, '> *'))
+        self.assertEqual(len(fake.live), 5, 'the releases still listed for deletion are not touched by a repair')
+        self.assertEqual((record['mode'], record['done']['retagged'], record['done']['problems_after'], record['retag']),
+                         ('repair', ['reference-assets-2026-09-25'], [], []))
+        again = FakeApi(fake.live)
+        (ok, record), lines = self.repair(again)
+        self.assertTrue(ok)
+        self.assertEqual({method for method, path in again.calls}, {'GET'}, 'nothing to repair, nothing written')
+
+    def test_repair_touches_nothing_but_a_draft_under_a_placeholder(self):
+        for live in (draft_live('some-other-name'), [release(1, PLACEHOLDER)] + small_live()[1:], small_live()[1:]):
+            fake = FakeApi(live)
+            (ok, record), lines = self.repair(fake)
+            self.assertFalse(ok)
+            self.assertEqual({method for method, path in fake.calls}, {'GET'})
+            self.assertTrue(record['done']['problems_after'])
+        api = release_cleanup.GitHub('owner/repo', 'token', writes=True, transport=FakeApi(small_live()), pause=lambda seconds: None)
+        for bad in (release(1, 'reference-assets-2026-09-25', draft=True), release(1, PLACEHOLDER)):
+            with self.assertRaises(release_cleanup.CleanupError):
+                api.set_tag(bad, 'reference-assets-2026-09-25')
+
+    def test_a_refused_repair_is_reported(self):
+        refused = (403, {'message': 'Resource not accessible by integration', 'retry_after': None})
+        fake = FakeApi(draft_live(PLACEHOLDER), busy={('PATCH', 'releases/1'): [refused]})
+        (ok, record), lines = self.repair(fake)
+        self.assertFalse(ok)
+        self.assertEqual(record['done']['failed'], 'tag name of reference-assets-2026-09-25')
+        self.assertEqual(record['done']['problems_after'], ['reference-assets-2026-09-25 still shows a placeholder'])
 
     def test_an_answer_that_says_too_fast_is_waited_out(self):
         slow = (403, {'message': 'You have exceeded a secondary rate limit. Please wait.', 'retry_after': 7})
@@ -471,7 +572,7 @@ class TheWorkflow(unittest.TestCase):
         head = self.text.split('\npermissions:', 1)[0]
         triggers = re.findall(r'(?m)^  ([a-z_]+):', head.split('\non:\n', 1)[1])
         self.assertEqual(triggers, ['workflow_dispatch'])
-        self.assertIn('        options: [dry-run, delete]\n        default: dry-run\n', head)
+        self.assertIn('        options: [dry-run, delete, repair]\n        default: dry-run\n', head)
         for word in ('push:', 'pull_request', 'schedule:', 'workflow_run'):
             self.assertNotIn(word, self.text)
 
@@ -479,16 +580,21 @@ class TheWorkflow(unittest.TestCase):
         steps = self.text.split('\n      - ')
         plan = next(step for step in steps if 'release_cleanup.py plan' in step)
         apply_step = next(step for step in steps if 'release_cleanup.py apply' in step)
-        self.assertIn("if: inputs.mode != 'delete'\n", plan)
+        self.assertIn("if: inputs.mode != 'delete' && inputs.mode != 'repair'\n", plan)
         self.assertIn("if: inputs.mode == 'delete'\n", apply_step)
+        repair = next(step for step in steps if 'release_cleanup.py repair' in step)
+        self.assertIn("if: inputs.mode == 'repair'\n", repair)
+        self.assertEqual(self.text.count('release_cleanup.py repair'), 1)
         self.assertIn('CONFIRM: ${{ inputs.confirm }}\n', apply_step)
         self.assertIn('apply --confirm "$CONFIRM"', apply_step)
         self.assertNotIn('${{ inputs', apply_step.split('run:', 1)[1], 'an input reaches the shell only through the environment')
         self.assertEqual(self.text.count('release_cleanup.py apply'), 1)
         guard = next(step for step in steps if 'default branch only' in step.split('\n', 1)[0])
-        self.assertIn("if: inputs.mode == 'delete' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch)", guard)
+        self.assertIn("if: (inputs.mode == 'delete' || inputs.mode == 'repair') && github.ref != "
+                      "format('refs/heads/{0}', github.event.repository.default_branch)", guard)
         self.assertIn('exit 1', guard)
         self.assertLess(self.text.index(guard), self.text.index(apply_step))
+        self.assertLess(self.text.index(guard), self.text.index(repair))
 
     def test_the_tests_run_before_any_request_and_the_checkout_has_what_they_read(self):
         self.assertLess(self.text.index("-p 'test_release_cleanup.py'"), self.text.index('release_cleanup.py plan'))

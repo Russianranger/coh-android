@@ -15,14 +15,19 @@ name: ArmPort release cleanup
 # default branch only, and does nothing at all while a release to keep, or a file
 # the build fetches by id, is missing. A release published after the survey is not
 # in the list and is left alone. Git tags are not deleted.
+#
+# repair deletes nothing: it gives a draft to keep its listed tag name back. The
+# first real run (51858183146) wrote the "in use" label into the draft with a
+# request that carried only the text, and GitHub replaced the draft's tag name
+# with its placeholder; the draft and its file were untouched.
 # No compilation, no APK, no device change. Dispatch only.
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: dry-run prints what would be deleted and changes nothing; delete removes the listed releases for good
+        description: dry-run prints what would be deleted and changes nothing; delete removes the listed releases for good; repair gives a draft its tag name back
         type: choice
-        options: [dry-run, delete]
+        options: [dry-run, delete, repair]
         default: dry-run
       confirm:
         description: 'For delete only: the phrase the dry run printed, "delete N releases"'
@@ -58,14 +63,14 @@ jobs:
       - name: The list, the plan and the refusals without a network
         run: python3 -m unittest discover -s armport/tests -p 'test_release_cleanup.py' -v
       - name: What a cleanup would do (GET requests only)
-        if: inputs.mode != 'delete'
+        if: inputs.mode != 'delete' && inputs.mode != 'repair'
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 tools/release_cleanup.py plan
-      - name: Deleting runs from the default branch only
-        if: inputs.mode == 'delete' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
+      - name: Anything but a dry run runs from the default branch only
+        if: (inputs.mode == 'delete' || inputs.mode == 'repair') && github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
         run: |
-          echo "::error::The cleanup deletes from the default branch only"
+          echo "::error::The cleanup changes releases from the default branch only"
           exit 1
       - name: Delete the listed releases
         if: inputs.mode == 'delete'
@@ -73,3 +78,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CONFIRM: ${{ inputs.confirm }}
         run: python3 tools/release_cleanup.py apply --confirm "$CONFIRM"
+      - name: Give a draft to keep its tag name back (deletes nothing)
+        if: inputs.mode == 'repair'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/release_cleanup.py repair

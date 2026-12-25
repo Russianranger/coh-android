@@ -17,6 +17,7 @@ delete with its id, tag, file count and bytes as surveyed, and the seven to keep
   plan    the live releases and the list -> what `apply` would do; sends GET only
   apply   deletes the listed releases that are still as surveyed; needs
           --confirm "delete N releases", the phrase `plan` printed
+  repair  gives a draft to keep its tag name back (see below); deletes nothing
 
 Nothing outside the list is touched. A release published after the survey is
 reported as unlisted and left alone. A listed release whose tag, file count or
@@ -30,6 +31,15 @@ Each request that changes something is followed by a second's rest, as GitHub as
 of a client that changes many things. An answer that says the client is too fast is
 waited out, three times at the most; any other refusal stops the run at once, and
 what was not deleted simply stays for a later run.
+
+The first real run (51858183146, 2026-12-25) deleted the 122 releases and the one
+file, and then wrote the "in use" label into the five releases the build or the
+app needs. One of them is a draft, and a request that carries only the new text
+makes GitHub replace a draft's tag name with its placeholder ("untagged-..."). The
+draft, its file and the file's id were untouched (the build fetches by id), but the
+run rightly ended red: a release to keep had another tag. Since then a label
+carries the release's own tag name, and the draft flag of a draft, and `repair`
+puts the listed name back on a draft that shows its placeholder.
 
 Only the Python standard library.
 """
@@ -74,6 +84,8 @@ FETCHED_BY_ID = (
     re.compile(r'''ASSET_ID\s*[:=]\s*['"]?(\d+)'''),
 )
 LABEL = 'In use, do not delete.'
+# What GitHub calls a draft whose tag name it has dropped.
+UNTAGGED = re.compile(r'untagged-[0-9a-f]{6,40}')
 KEEP_KEYS = {'id', 'tag', 'assets', 'bytes', 'why', 'draft', 'must_hold', 'label'}
 DELETE_KEYS = {'id', 'tag', 'assets', 'bytes'}
 FILE_KEYS = {'release_id', 'asset_id', 'name', 'bytes', 'why'}
@@ -186,12 +198,15 @@ def make_plan(listing, live, fetched):
         by_id[release['id']] = release
     holder = {asset['id']: release for release in live for asset in release['assets']}
     plan = {'keep': [], 'delete': [], 'changed': [], 'gone': [], 'unlisted': [], 'files': [], 'files_left': [],
-            'labels': [], 'problems': []}
+            'labels': [], 'retag': [], 'problems': []}
     listed = set()
     for entry in listing['keep']:
         listed.add(entry['id'])
         release = by_id.get(entry['id'])
-        if release is None or release['tag'] != entry['tag']:
+        if release is not None and release['tag'] != entry['tag'] and entry.get('draft') and release['draft'] \
+                and UNTAGGED.fullmatch(release['tag']):
+            plan['retag'].append({'entry': entry, 'release': release})
+        elif release is None or release['tag'] != entry['tag']:
             plan['problems'].append('A release to keep is missing or has another tag: %s' % entry['tag'])
             continue
         missing = [number for number in entry.get('must_hold', []) if number not in {asset['id'] for asset in release['assets']}]
@@ -270,6 +285,9 @@ def describe(plan, doing):
                                                               item['release']['tag'], item['entry']['why']))
     for item in plan['labels']:
         lines.append('  label   %-34s "%s"' % (item['release']['tag'], LABEL))
+    for item in plan['retag']:
+        lines.append('  REPAIR: the draft %s shows the placeholder %s as its tag name; mode repair puts the name back'
+                     % (item['entry']['tag'], item['release']['tag']))
     for item in plan['changed']:
         lines.append('  LEFT ALONE, listed but changed: %s (%s)' % (item['entry']['tag'], item['reason']))
     for item in plan['files_left']:
@@ -283,8 +301,10 @@ def describe(plan, doing):
     lines.append('Git tags are not deleted.')
     if plan['problems']:
         lines.append('With a problem above, apply deletes nothing.')
-    elif not doing:
+    elif not doing and (plan['delete'] or plan['files'] or plan['labels']):
         lines.append('To carry this out: mode delete with the confirmation "%s".' % confirmation(plan))
+    elif not doing:
+        lines.append('Nothing is left to delete.')
     return lines
 
 
@@ -293,6 +313,7 @@ def summary(plan, mode, done=None):
               'keep': len(plan['keep']),
               'kept_bytes': plan['kept_bytes'], 'changed': len(plan['changed']), 'gone': len(plan['gone']),
               'unlisted': [release['tag'] for release in plan['unlisted']], 'files': len(plan['files']),
+              'retag': [item['entry']['tag'] for item in plan['retag']],
               'labels': len(plan['labels']), 'problems': plan['problems'], 'confirmation': confirmation(plan)}
     if done is not None:
         record['done'] = done
@@ -379,8 +400,19 @@ class GitHub:
     def delete_file(self, number):
         return self.write('DELETE', 'releases/assets/%d' % number, 204)
 
-    def set_body(self, number, body):
-        return self.write('PATCH', 'releases/%d' % number, 200, {'body': body})
+    def set_body(self, release, body):
+        """New notes for a release. Its own tag name goes along, and the draft flag of a draft: a request
+        with the text alone makes GitHub replace a draft's tag name with a placeholder."""
+        change = {'tag_name': release['tag'], 'body': body}
+        if release['draft']:
+            change['draft'] = True
+        return self.write('PATCH', 'releases/%d' % release['id'], 200, change)
+
+    def set_tag(self, release, tag):
+        """The listed tag name back on a draft that shows its placeholder; it stays a draft."""
+        require(release['draft'] and UNTAGGED.fullmatch(release['tag']) and TAG.fullmatch(tag),
+                'Only a draft that shows its placeholder gets a tag name back')
+        return self.write('PATCH', 'releases/%d' % release['id'], 200, {'tag_name': tag, 'draft': True})
 
 
 def carry_out(api, listing, fetched, confirm, out=print):
@@ -410,7 +442,7 @@ def carry_out(api, listing, fetched, confirm, out=print):
     if done['failed'] is None:
         for item in plan['labels']:
             text = '> **%s** %s\n\n%s' % (LABEL, item['entry']['why'], item['release']['body'])
-            if api.set_body(item['release']['id'], text.rstrip('\n') + '\n'):
+            if api.set_body(item['release'], text.rstrip('\n') + '\n'):
                 done['labels'].append(item['release']['tag'])
             else:
                 out('The label of %s was not written' % item['release']['tag'])
@@ -430,6 +462,26 @@ def carry_out(api, listing, fetched, confirm, out=print):
     return ok, summary(plan, 'delete', done)
 
 
+def mend(api, listing, fetched, out=print):
+    """Give each draft to keep its listed tag name back, then look again. Deletes nothing. Returns (ok, record)."""
+    plan = make_plan(listing, api.releases(), fetched)
+    for line in describe(plan, False):
+        out(line)
+    done = {'retagged': [], 'failed': None}
+    for item in plan['retag']:
+        if api.set_tag(item['release'], item['entry']['tag']):
+            done['retagged'].append(item['entry']['tag'])
+            out('the draft %s has its tag name back (it showed %s)' % (item['entry']['tag'], item['release']['tag']))
+        else:
+            done['failed'] = 'tag name of %s' % item['entry']['tag']
+            break
+    after = make_plan(listing, api.releases(), fetched)
+    done['kept_after'] = len(after['keep'])
+    done['problems_after'] = after['problems'] + ['%s still shows a placeholder' % item['entry']['tag'] for item in after['retag']]
+    ok = done['failed'] is None and not done['problems_after'] and len(after['keep']) == len(listing['keep'])
+    return ok, summary(after, 'repair', done)
+
+
 def annotate(record):
     print('::notice title=ArmPort release cleanup::' + json.dumps(record, sort_keys=True))
     target = os.environ.get('GITHUB_STEP_SUMMARY')
@@ -440,7 +492,7 @@ def annotate(record):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Old releases removed from a fixed, reviewed list')
-    parser.add_argument('command', choices=('plan', 'apply'))
+    parser.add_argument('command', choices=('plan', 'apply', 'repair'))
     parser.add_argument('--list', dest='listing')
     parser.add_argument('--repository', default=os.environ.get('GITHUB_REPOSITORY'))
     parser.add_argument('--confirm', default='')
@@ -460,9 +512,12 @@ def main(argv=None):
                 print(line)
             annotate(summary(plan, 'dry-run'))
             return 1 if plan['problems'] else 0
-        require(not arguments.live, 'apply reads the releases from the API')
+        require(not arguments.live, '%s reads the releases from the API' % arguments.command)
         api = GitHub(arguments.repository, os.environ.get('GH_TOKEN') or os.environ.get('GITHUB_TOKEN') or '', writes=True)
-        ok, record = carry_out(api, listing, fetched, arguments.confirm)
+        if arguments.command == 'repair':
+            ok, record = mend(api, listing, fetched)
+        else:
+            ok, record = carry_out(api, listing, fetched, arguments.confirm)
         annotate(record)
         return 0 if ok else 1
     except CleanupError as error:
