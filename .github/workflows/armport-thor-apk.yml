@@ -359,7 +359,7 @@ jobs:
             server's console has a line for each write of it.
 
           Tested by CI on the real servers and client; none of it has been tried on a Thor yet.
-          Navigation map pack: ${pack} (unchanged). Test sheet: THOR-TEST-14.0.21.md.
+          Navigation map pack: ${pack} (unchanged). Test sheet: docs/thor-tests/THOR-TEST-14.0.21.md.
           EOF
           if [ "$SERVER_OPTION" = true ]; then
             echo "Servers: the CI-built MapServer with trusted prepared data by default (device-run in 0.13.69); unticking Fast server runs the 0.13.36 MapServer." >> notes.md

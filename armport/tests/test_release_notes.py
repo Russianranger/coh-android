@@ -32,7 +32,7 @@ class ReleaseNotes(unittest.TestCase):
         version = build_thor_apk.VERSION_NAME
         self.assertTrue(lines[0].startswith('COH Atlas Gameplay %s for the AYN Thor' % version))
         self.assertIn('Changes in ' + version, lines)
-        self.assertIn('Test sheet: THOR-TEST-%s.md.' % version, lines[-1])
+        self.assertIn('Test sheet: docs/thor-tests/THOR-TEST-%s.md.' % version, lines[-1])
         # Only this release: no block carried over from an earlier one.
         self.assertEqual([line for line in lines if re.match(r'(From|New in) \d+\.\d+', line)], [])
         earlier = {match for line in lines for match in re.findall(r'\b\d+\.\d+\.\d+\b', line)} - {version}

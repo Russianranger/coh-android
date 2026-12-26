@@ -277,7 +277,7 @@ and closing the four draft PRs, this agent stops. Claude continues development.
 ## 0.13.50: ARM64 client primary, King's Row and client start (Claude, 2026-11-03)
 
 User decision (2026-11-03 11:38 CST): keep the ARM64 client, shelve x86 as the
-reversion path. Test sheet: [THOR-TEST-0.13.50.md](THOR-TEST-0.13.50.md).
+reversion path. Test sheet: [THOR-TEST-0.13.50.md](docs/thor-tests/THOR-TEST-0.13.50.md).
 
 - **ARM64 is the default client**; `x86 client (fallback)` stays selectable.
 - **Shared read-only server data** (option, on): both zone servers omit 15
@@ -324,7 +324,7 @@ User follow-up to 0.13.50: in King's Row, NPCs, cars and the monorail train
 jump from spot to spot; Atlas is fluid on first load and on return. The 76 °C is
 the device's own reading (it idles at 40-43 °C). User approved the cache fix,
 the station cap and evidence, and an earlier client start. Test sheet:
-[THOR-TEST-0.13.51.md](THOR-TEST-0.13.51.md).
+[THOR-TEST-0.13.51.md](docs/thor-tests/THOR-TEST-0.13.51.md).
 
 - **Cache reuse** (`38cb5dee8`): `verify_changed_directories` skips the shared
   top-level folders at the root when the generation did not record them; a
