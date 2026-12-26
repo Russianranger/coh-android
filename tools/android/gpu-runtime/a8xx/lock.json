@@ -1,0 +1,54 @@
+{
+  "format": 2,
+  "package": "adreno8xx",
+  "archive": "hardware-renderer-a8xx.zip",
+  "gpu_family": "Adreno8xx",
+  "kgsl_chip_ids": ["0x44050000", "0x44050001"],
+  "experimental": true,
+  "platform": "linux-arm64-gnu-bookworm",
+  "debian_image": "debian@sha256:a1b86db52ce3daef089e45aabe36dfec4091f82464c25c1fdcf03de197cbe82a",
+  "mesa": {
+    "version": "26.3.3",
+    "url": "https://archive.mesa3d.org/mesa-26.3.3.tar.xz",
+    "bytes": null,
+    "sha256": null
+  },
+  "glslang": {
+    "version": "15.1.0",
+    "url": "https://codeload.github.com/KhronosGroup/glslang/tar.gz/refs/tags/15.1.0",
+    "sha256": "4bdcd8cdb330313f0d4deed7be527b0ac1c115ff272e492853a6e98add61b4bc"
+  },
+  "meson": "1.7.0",
+  "cmake": "3.31.6",
+  "driver": "turnip_kgsl",
+  "mesa_options": [
+    "--buildtype=release", "-Dplatforms=x11", "-Dvulkan-drivers=freedreno",
+    "-Dfreedreno-kmds=kgsl", "-Dgallium-drivers=", "-Dglx=disabled",
+    "-Degl=disabled", "-Dgbm=disabled", "-Dopengl=false", "-Dgles1=disabled",
+    "-Dgles2=disabled", "-Dllvm=disabled", "-Dvideo-codecs=", "-Dbuild-tests=false"
+  ],
+  "shim_mesa_options": [
+    "--buildtype=release", "-Dplatforms=x11", "-Dvulkan-drivers=freedreno",
+    "-Dfreedreno-kmds=msm,kgsl", "-Dtools=drm-shim", "-Dgallium-drivers=", "-Dglx=disabled",
+    "-Degl=disabled", "-Dgbm=disabled", "-Dopengl=false", "-Dgles1=disabled",
+    "-Dgles2=disabled", "-Dllvm=disabled", "-Dvideo-codecs=", "-Dbuild-tests=false"
+  ],
+  "probe_source": "coh-vulkan-gpu-probe-v2.c",
+  "probe_compile_args": ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror"],
+  "pe32_probe": {
+    "name": "coh-gpu-probe.exe",
+    "bytes": 137728,
+    "sha256": "42260989b06114d4dabc2c046c2c271a7459fcbd2cd62d4bcf8ca8fa6d39942a",
+    "from_archive": {
+      "member": "assets/runtime/hardware-renderer.zip",
+      "bytes": 2865215,
+      "sha256": "55f50f8434375cb6587bbfc81b7e9829bdbc8f7ba9a8403eb705315e17ce6f38"
+    },
+    "from_apk": {
+      "release": "coh-atlas-gameplay-v0.13.36",
+      "release_asset_id": 635975286,
+      "bytes": 42076692,
+      "sha256": "14d88da1796d155dc1b98e45ac642c7702ff3286e7ef0f2a0772f8e48693b12f"
+    }
+  }
+}

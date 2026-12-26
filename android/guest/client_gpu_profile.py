@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import struct
 import time
 from types import SimpleNamespace
 import zipfile
@@ -81,7 +82,7 @@ def checked_regular(path, limit):
     return info
 
 
-def verify_archive(archive_path, expected_sha256, destination, *, on_created=None):
+def verify_archive(archive_path, expected_sha256, destination, *, on_created=None, check_manifest=None):
     """Hash and read one held regular file; publish only its exact safe closure."""
     before = checked_regular(archive_path, ARCHIVE_LIMIT)
     require(isinstance(expected_sha256, str) and re.fullmatch(r'[0-9a-f]{64}', expected_sha256),
@@ -109,7 +110,7 @@ def verify_archive(archive_path, expected_sha256, destination, *, on_created=Non
             require(archive.getinfo(MANIFEST).file_size <= 1024 * 1024, 'GPU manifest exceeded bound')
             raw = archive.read(MANIFEST)
             manifest = unique_json(raw)
-            validate_manifest(manifest)
+            (check_manifest or validate_manifest)(manifest)
             require(not os.path.lexists(destination), 'GPU extraction destination already exists')
             require(Path(destination).parent.is_dir() and not Path(destination).parent.is_symlink(),
                     'GPU extraction parent is not a private directory')
@@ -209,6 +210,144 @@ def validate_vulkan_probe(output):
     return value
 
 
+# A second driver package, chosen by the chip the kernel reports (odin3 branch) -----------------------
+# The first package (ARCHIVE: Turnip of Mesa 26.0.0, a probe that accepts the Adreno 740) is the
+# donor APK's and stays as it is for the Thor. An Adreno 830 needs a newer Turnip. That one comes
+# as a second archive with the same six members, built by tools/android/gpu-runtime/a8xx; its
+# manifest says which chips it is for and which Turnip version its probe expects. Nothing here
+# has run on such a chip: the package says "experimental", Software stays the default and the
+# fallback, and a chip neither package names falls back with the chip id in its reason.
+A8XX_ARCHIVE = 'hardware-renderer-a8xx.zip'
+NATIVE_PREFIX_V2 = 'COH_VULKAN_GPU_PROBE_V2 '
+KGSL_DEVICE = '/dev/kgsl-3d0'
+KGSL_GETPROPERTY = 0xC0180902      # _IOWR(0x09, 0x2, struct kgsl_device_getproperty): 24 bytes on ARM64
+KGSL_PROP_DEVICE_INFO = 1
+KGSL_DEVINFO = '=IIIxxxxQIxxxxQ'   # device_id, chip_id, mmu_enabled, gmem_gpubaseaddr, gpu_id, gmem_sizebytes
+A8XX_SYSMEM_ENV = 'COH_GPU_A8XX_SYSMEM'
+PROBE_NAME = re.compile(r'[\x20-\x7e]{0,96}')
+
+
+def a740_chip(chip_id):
+    """The chips the first package's own probe accepts (coh-vulkan-gpu-probe.c)."""
+    return chip_id in (0x43050a01, 0x43050b00) or (chip_id & 0xffffff00) == 0x07040000
+
+
+def read_kgsl_device(path=KGSL_DEVICE, opener=os.open, control=fcntl.ioctl):
+    """What the kernel's KGSL driver says the GPU is. Never fatal; `read` says whether it answered.
+
+    The first package's probe refuses an unknown chip before it writes the chip id down, so a
+    report from another device named no chip at all. This is the same property request, made
+    here so that every report names the chip, whichever renderer was asked for.
+    """
+    import ctypes
+    import errno
+    record = {'format': 1, 'device': path, 'read': False}
+    name = lambda failure: errno.errorcode.get(failure.errno, str(failure.errno))
+    try:
+        descriptor = opener(path, os.O_RDWR | os.O_CLOEXEC)
+    except OSError as failure:
+        record['error'] = 'open_' + name(failure)
+        return record
+    try:
+        info = ctypes.create_string_buffer(struct.calcsize(KGSL_DEVINFO))
+        request = bytearray(struct.pack('=IxxxxQQ', KGSL_PROP_DEVICE_INFO, ctypes.addressof(info), len(info.raw)))
+        control(descriptor, KGSL_GETPROPERTY, request, True)
+        device_id, chip_id, mmu_enabled, _base, gpu_id, gmem_bytes = struct.unpack(KGSL_DEVINFO, info.raw)
+        record.update(read=True, chip_id=chip_id, chip_id_hex='0x%08x' % chip_id, device_id=device_id,
+                      gpu_id=gpu_id, mmu_enabled=mmu_enabled, gmem_bytes=gmem_bytes,
+                      first_package_accepts=a740_chip(chip_id))
+    except OSError as failure:
+        record['error'] = 'ioctl_' + name(failure)
+    except (ValueError, TypeError, struct.error) as failure:
+        record['error'] = ('unreadable_' + type(failure).__name__)[:80]
+    finally:
+        try:
+            os.close(descriptor)
+        except OSError:
+            pass
+    return record
+
+
+def validate_manifest_a8xx(value):
+    """The second package's manifest (format 2, tools/android/gpu-runtime/a8xx/package.py)."""
+    fields = {'format', 'role', 'package', 'gpu_family', 'kgsl_chip_ids', 'experimental', 'repository_commit',
+              'run_url', 'mesa_version', 'mesa_source_sha256', 'driver_version', 'platform', 'driver',
+              'probe_protocol', 'files', 'software_default', 'physical_hardware_validated'}
+    require(isinstance(value, dict) and set(value) == fields and type(value.get('format')) is int
+            and value['format'] == 2 and value['role'] == 'client_hardware_renderer'
+            and value['package'] == 'adreno8xx' and value['gpu_family'] == 'Adreno8xx'
+            and value['platform'] == 'linux-arm64-gnu-bookworm' and value['driver'] == 'turnip_kgsl'
+            and value['probe_protocol'] == NATIVE_PREFIX_V2.strip() and value['experimental'] is True
+            and value['software_default'] is True and value['physical_hardware_validated'] is False,
+            'Second GPU package identity or evidence scope differs')
+    version = re.fullmatch(r'([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})', str(value['mesa_version']))
+    require(version is not None and type(value['driver_version']) is int
+            and value['driver_version'] == (int(version[1]) << 22) | (int(version[2]) << 12) | int(version[3])
+            and (int(version[1]), int(version[2])) >= (26, 2),
+            'Second GPU package names no Turnip release that knows its chips')
+    chips = value['kgsl_chip_ids']
+    require(isinstance(chips, list) and 0 < len(chips) <= 16 and len(set(chips)) == len(chips)
+            and all(type(chip) is int and 0 < chip <= 0xffffffff and not a740_chip(chip) for chip in chips),
+            'Second GPU package chip list differs')
+    require(re.fullmatch(r'[0-9a-f]{40}', str(value['repository_commit']))
+            and re.fullmatch(r'[0-9a-f]{64}', str(value['mesa_source_sha256']))
+            and re.fullmatch(r'https://github\.com/Russianranger/coh-android/actions/runs/[0-9]{1,20}', str(value['run_url'])),
+            'Second GPU package source or hosted provenance is missing')
+    files = value['files']
+    require(isinstance(files, dict) and set(files) == MEMBERS - {MANIFEST}, 'Second GPU package closure differs')
+    for name, pin in files.items():
+        require(isinstance(pin, dict) and set(pin) == {'bytes', 'sha256', 'mode'}
+                and type(pin['bytes']) is int and 0 < pin['bytes'] <= 64 * 1024 * 1024
+                and re.fullmatch(r'[0-9a-f]{64}', str(pin['sha256']))
+                and type(pin['mode']) is int and pin['mode'] == (0o755 if name == 'coh-vulkan-gpu-probe' else 0o644),
+                'Second GPU package member pin or mode differs: ' + name)
+
+
+def validate_vulkan_probe_a8xx(output, manifest, kgsl):
+    """The second probe's result, against its package's manifest and the chip read before it ran."""
+    value = parse_probe(output, NATIVE_PREFIX_V2)
+    numbers = {'format', 'pointer_bits', 'vendor_id', 'device_id', 'device_type', 'api_version', 'driver_version',
+               'driver_id', 'expected_driver_version', 'physical_device_count', 'kgsl_errno', 'kgsl_chip_id',
+               'kgsl_device_id', 'kgsl_gpu_id', 'kgsl_mmu_enabled', 'kgsl_gmem_bytes', 'bytes_verified',
+               'expected_bytes', 'elapsed_ms'}
+    flags = {'kgsl_opened', 'kgsl_read', 'chip_accepted', 'kgsl_verified', 'native_gpu_executed', 'fill_verified'}
+    names = {'device_name', 'driver_name', 'driver_info'}
+    require(set(value) == numbers | flags | names | {'status', 'failure_stage'}, 'Second native GPU probe fields differ')
+    for key in numbers:
+        require(type(value[key]) is int and 0 <= value[key] <= (2 ** 53 if key == 'kgsl_gmem_bytes' else 0xffffffff),
+                'Second native GPU probe numeric field differs: ' + key)
+    for key in flags:
+        require(type(value[key]) is bool, 'Second native GPU probe flag differs: ' + key)
+    for key in names:
+        require(isinstance(value[key], str) and PROBE_NAME.fullmatch(value[key]) is not None,
+                'Second native GPU probe name differs: ' + key)
+    require(isinstance(value['failure_stage'], str) and re.fullmatch('[a-z]{0,16}', value['failure_stage']) is not None,
+            'Second native GPU probe stage differs')
+    require(value['status'] == 'passed', 'Native Vulkan check stopped at: ' + (value['failure_stage'] or 'unknown')
+            + ' (chip 0x%08x, driver "%s")' % (value['kgsl_chip_id'], value['driver_info']))
+    require(value['format'] == 2 and value['pointer_bits'] == 64 and value['failure_stage'] == ''
+            and value['vendor_id'] == 0x5143 and value['device_type'] == 1 and value['driver_id'] == 18
+            and value['driver_version'] == value['expected_driver_version'] == manifest['driver_version']
+            and value['kgsl_opened'] is True and value['kgsl_read'] is True and value['kgsl_verified'] is True
+            and value['chip_accepted'] is True and value['physical_device_count'] == 1
+            and value['device_id'] == value['kgsl_chip_id'] and value['kgsl_chip_id'] in manifest['kgsl_chip_ids']
+            and kgsl.get('read') is True and kgsl.get('chip_id') == value['kgsl_chip_id']
+            and value['api_version'] >= ((1 << 22) | (2 << 12)) and value['elapsed_ms'] <= 60000
+            and value['native_gpu_executed'] is True and value['fill_verified'] is True
+            and value['bytes_verified'] == value['expected_bytes'] == 4096,
+            'Native Vulkan did not prove the second package\'s Turnip on a chip it names')
+    return value
+
+
+def choose_package(kgsl, pins):
+    """(archive name, second package?) for the chip KGSL named. The first package unless the chip is
+    positively not one of its own and the second package is among this session's verified inputs."""
+    if (kgsl.get('read') is True and not a740_chip(kgsl['chip_id'])
+            and re.fullmatch(r'[0-9a-f]{64}', str(pins.get(A8XX_ARCHIVE))) is not None):
+        return A8XX_ARCHIVE, True
+    return ARCHIVE, False
+
+
 def validate_wgl_probe(output):
     value = parse_probe(output, WGL_PREFIX)
     fields = set(WGL_TRUE) | set(AUTHORITY_FALSE) | {'format', 'pointer_bits', 'scope', 'status', 'passed',
@@ -272,7 +411,7 @@ def validate_wgl_probe(output):
     return value
 
 
-def run_probe(owner, label, command, environment, timeout, *, allow_background_output=False):
+def run_probe(owner, label, command, environment, timeout, *, allow_background_output=False, accept_failure=False):
     """Keep a private-prefix leader's exit status until its owner proves EOF.
 
     The native path requires zero exit and output EOF immediately. The Wine
@@ -303,7 +442,9 @@ def run_probe(owner, label, command, environment, timeout, *, allow_background_o
                             'output_capture_open': child.reader.is_alive(),
                             'elapsed_seconds': round(time.monotonic() - child.started, 3)}
         result = owner.ctx.record(child)
-        if not allow_background_output:
+        # accept_failure: the second native probe prints its result line when it fails too, and
+        # that line (the stage it stopped at, the chip, the driver's names) is what is wanted then.
+        if not allow_background_output and not accept_failure:
             require(result['exit_code'] == 0, 'GPU probe exited without success: ' + label)
         return child if allow_background_output else child.text()
     except BaseException as error:
@@ -1378,6 +1519,8 @@ def apply_profile(owner, baseline, label):
     attempts.append(receipt)
     del attempts[:-4]
     owner.ctx.report['client_gpu_profile'] = receipt
+    # Every report names the GPU chip, whichever renderer was asked for (read_kgsl_device).
+    kgsl = receipt['kgsl_device'] = read_kgsl_device()
     if requested == 'software':
         return dict(baseline)
     owner.gpu_probe_owner_check_failure = None
@@ -1390,10 +1533,20 @@ def apply_profile(owner, baseline, label):
         owner.ctx.event('stage', status='running', message='Checking GPU test prerequisites before Game launch')
         directory = owner.root / ('gpu-profile-' + owner.args.session_id + '-' + str(count))
         archive_started = time.monotonic()
-        archive_receipt = verify_archive(owner.args.assets / ARCHIVE,
-            owner.ctx.report.get('asset_sha256', {}).get(ARCHIVE), directory,
-            on_created=lambda created: record_directory(owner, created))
+        pins = owner.ctx.report.get('asset_sha256', {})
+        archive_name, second = choose_package(kgsl, pins)
+        receipt['archive_name'] = archive_name
+        if second:
+            archive_receipt = verify_archive(owner.args.assets / archive_name, pins.get(archive_name), directory,
+                on_created=lambda created: record_directory(owner, created), check_manifest=validate_manifest_a8xx)
+        else:
+            archive_receipt = verify_archive(owner.args.assets / ARCHIVE, pins.get(ARCHIVE), directory,
+                on_created=lambda created: record_directory(owner, created))
         receipt.update(archive_receipt)
+        if second:
+            require(kgsl['chip_id'] in archive_receipt['manifest']['kgsl_chip_ids'],
+                    'No driver package for GPU chip %s (the Adreno 8xx package is for %s)' % (
+                        kgsl['chip_id_hex'], ', '.join('0x%08x' % chip for chip in archive_receipt['manifest']['kgsl_chip_ids'])))
         receipt['gpu_archive_verification_and_extraction_seconds'] = round(time.monotonic() - archive_started, 3)
         receipt['gpu_payload_producer'] = {
             'policy': 'retained_APK_pinned_GPU_driver_and_finite_probes_v1',
@@ -1410,6 +1563,15 @@ def apply_profile(owner, baseline, label):
         environment = candidate_environment(baseline, icd)
         receipt['candidate_environment'] = {key: environment[key] for key in
             ('MESA_LOADER_DRIVER_OVERRIDE', 'VK_DRIVER_FILES', 'VK_ICD_FILENAMES', 'MESA_VK_WSI_DEBUG')}
+        if second:
+            # Turnip's own switch to render without tile memory, the known way round picture faults
+            # on an Adreno 830. Only with the second package and only when the app's option asks.
+            sysmem = os.environ.get(A8XX_SYSMEM_ENV) == '1'
+            if sysmem:
+                environment['TU_DEBUG'] = 'sysmem'
+            receipt['a8xx'] = {'experimental': True, 'physical_hardware_validated': False,
+                               'mesa_version': archive_receipt['manifest']['mesa_version'],
+                               'environment_variable': A8XX_SYSMEM_ENV, 'render_without_tile_memory': sysmem}
         import diagnostic as base
         base.arm64_elf(directory / 'coh-vulkan-gpu-probe')
         base.arm64_elf(driver)
@@ -1417,8 +1579,17 @@ def apply_profile(owner, baseline, label):
         # 14.0.20: probe prefixes nothing names any more go before the checks (see PRUNE_POLICY).
         receipt['probe_prefix_housekeeping'] = prune_probe_prefixes(owner)
         vulkan_started = time.monotonic()
-        receipt['vulkan_probe'] = validate_vulkan_probe(run_probe(owner, 'gpu-native-vulkan-prerequisites',
-            [directory / 'coh-vulkan-gpu-probe'], environment, 30))
+        if second:
+            native_text = run_probe(owner, 'gpu-native-vulkan-prerequisites',
+                [directory / 'coh-vulkan-gpu-probe'], environment, 30, accept_failure=True)
+            try:
+                receipt['vulkan_probe_reported'] = parse_probe(native_text, NATIVE_PREFIX_V2)
+            except (GPUProfileError, ValueError):
+                receipt['vulkan_probe_reported'] = None
+            receipt['vulkan_probe'] = validate_vulkan_probe_a8xx(native_text, archive_receipt['manifest'], kgsl)
+        else:
+            receipt['vulkan_probe'] = validate_vulkan_probe(run_probe(owner, 'gpu-native-vulkan-prerequisites',
+                [directory / 'coh-vulkan-gpu-probe'], environment, 30))
         receipt['vulkan_process_and_verification_seconds'] = round(time.monotonic() - vulkan_started, 3)
         # 14.0.18: a Wine GL pass remembered from the launch before (see PASS_MEMORY_POLICY).
         memory = receipt['pass_memory'] = {'format': 1, 'policy': PASS_MEMORY_POLICY,
