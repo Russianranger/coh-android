@@ -1,4 +1,5 @@
 """Real archive conservation, typed ancestry and immutable publication gates."""
+import archived
 import contextlib
 import copy
 import fnmatch
@@ -232,7 +233,7 @@ class RendererPackageTests(unittest.TestCase):
             q.regressions()
 
     def test_workflow_current_game_four_win32_proofs_fresh_public_audit_and_exact_owner(self):
-        source=(package.ROOT/package.WORKFLOW).read_text()
+        source=archived.located(package.ROOT/package.WORKFLOW).read_text()
         self.assertIn('windows-2025-vs2026',source);self.assertIn('--parallel --target Game',source)
         for forbidden in ('--target MapServer','--target DBServer','generate_atlas_beacons.py','prepare_client_appearance_assets.py'):
             self.assertNotIn(forbidden,source)

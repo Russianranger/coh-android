@@ -1,4 +1,5 @@
 """Actual ZIP conservation and qualification gates for the Android-only sidebar."""
+import archived
 import contextlib
 import copy
 import fnmatch
@@ -140,7 +141,7 @@ class ClientSidebarPackageTests(unittest.TestCase):
             contract.regressions()
 
     def test_workflow_never_rebuilds_native_and_has_fresh_and_public_sdk_audits(self):
-        source = (package.ROOT/package.WORKFLOW).read_text()
+        source = archived.located(package.ROOT/package.WORKFLOW).read_text()
         self.assertNotIn('windows-', source); self.assertNotIn('cmake ', source); self.assertNotIn('package_client_gameplay_performance_native.py', source)
         self.assertIn('coh-client-gameplay-performance-native', source); self.assertIn('run-id: 37622107943', source)
         self.assertIn("PYTHONHASHSEED: '73418'", source); self.assertIn("PYTHONHASHSEED: '1817'", source)

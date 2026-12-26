@@ -4,6 +4,7 @@ Native source production and the typed third-layer proof are qualified by the
 separate native and contract suites. Here those large source receipts are
 substituted while ZIP inventories, manifests, hashes and extraction are real.
 """
+import archived
 import argparse
 import contextlib
 import copy
@@ -293,7 +294,7 @@ print(json.dumps({'client':package.shared.encoded(client).decode(),'runtime':pac
             self.assertEqual(results[0], results[1])
 
     def test_workflow_uses_exact_donor_qualification_and_existing_payload_slots(self):
-        text = (package.ROOT/package.WORKFLOW).read_text()
+        text = archived.located(package.ROOT/package.WORKFLOW).read_text()
         self.assertIn('run-id: '+str(package.DONOR_RUN_ID), text)
         self.assertIn('name: coh-client-visual-packaging-evidence', text)
         self.assertIn('needs: [changes, qualify]', text)

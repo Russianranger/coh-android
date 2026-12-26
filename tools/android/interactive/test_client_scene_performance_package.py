@@ -1,4 +1,5 @@
 """Real nested ZIP/extraction boundary with externally produced Game substituted."""
+import archived
 import contextlib
 import copy
 import fnmatch
@@ -226,7 +227,7 @@ class ClientScenePerformancePackageTests(unittest.TestCase):
                 with self.subTest(mutation=mutation), self.assertRaises(ValueError): package.validate_qualification(changed, COMMIT)
 
     def test_workflow_builds_only_game_then_fresh_process_and_separate_public_audits(self):
-        source = (package.ROOT/package.WORKFLOW).read_text()
+        source = archived.located(package.ROOT/package.WORKFLOW).read_text()
         self.assertIn('windows-2025-vs2026', source); self.assertIn('--parallel --target Game', source)
         for forbidden in ('--target MapServer', '--target DBServer', 'generate_atlas_beacons.py', 'prepare_client_appearance_assets.py'):
             self.assertNotIn(forbidden, source)

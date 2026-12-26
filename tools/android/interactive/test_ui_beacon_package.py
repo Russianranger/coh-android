@@ -1,4 +1,5 @@
 """Exercise actual extraction and fail-closed UI/beacon/save payload boundaries."""
+import archived
 import contextlib
 import copy
 import json
@@ -360,7 +361,7 @@ class UiBeaconPackagingTests(unittest.TestCase):
         self.assertFalse(any(call.kwargs.get('method') in ('POST', 'PATCH') for call in api.request.call_args_list))
 
     def test_workflow_uses_native_generation_and_exact_donor_then_sdk_identity_checks(self):
-        source = (package.ROOT/package.WORKFLOW).read_text()
+        source = archived.located(package.ROOT/package.WORKFLOW).read_text()
         for expected in ('run-id: 37324515114', 'generate_atlas_beacons.py',
                 'COH_ATLAS_BEACON_REUSE_RUN_ID', 'COH_ATLAS_BEACON_REUSE_COMMIT',
                 '35.0.0', 'android-35/android.jar', 'coh-client-interactive.jks', package.APK_NAME):

@@ -4,6 +4,7 @@ Only external asset/native production is substituted in the small APK fixture;
 all extraction, payload pins, history, twenty DLLs, DEX and server checks run.
 Separate producer/contract suites bind the real staged source and Game receipt.
 """
+import archived
 import contextlib
 import copy
 import io
@@ -238,7 +239,7 @@ class ClientStartupFollowupPackagingTests(unittest.TestCase):
             package.verification_manifests(donor, {'files': {'known': pin(b'fixture')}}, {'foreign.py': pin(b'foreign')}, COMMIT)
 
     def test_workflow_binds_new_release_exact_donor_game_only_and_parallel_assets(self):
-        text = (package.ROOT/package.WORKFLOW).read_text()
+        text = archived.located(package.ROOT/package.WORKFLOW).read_text()
         self.assertEqual((package.VERSION_NAME, package.VERSION_CODE), ('0.13.11', 26))
         self.assertEqual(package.DONOR_COMMIT, '9c36a5f411290400cb4aa4b2711a4bdcd39ca8cb')
         self.assertIn('run-id: '+str(package.DONOR_RUN_ID), text)

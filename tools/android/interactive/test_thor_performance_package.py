@@ -1,4 +1,5 @@
 """Exercise actual extraction, immutable gameplay bytes and fresh manifest auditing."""
+import archived
 import contextlib
 import copy
 import json
@@ -175,7 +176,7 @@ class ThorPerformancePackagingTests(unittest.TestCase):
         self.assertFalse(any(call.kwargs.get('method') in ('POST', 'PATCH') for call in api.request.call_args_list))
 
     def test_workflow_retains_donor_signer_and_has_fresh_audit_before_publish_and_after(self):
-        source = (package.ROOT/package.WORKFLOW).read_text()
+        source = archived.located(package.ROOT/package.WORKFLOW).read_text()
         for expected in ('run-id: 37392793426', 'run-id: 36731428735', 'coh-client-interactive.jks',
                 'COH_REQUIRE_STARTUP_BUNDLE_PG', 'COH_REQUIRE_LEVELUP_UI_REPAIR_PG',
                 'image: postgres:16', '35.0.0', 'android-35/android.jar', package.APK_NAME,

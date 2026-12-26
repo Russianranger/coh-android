@@ -1,4 +1,5 @@
 """Certified MapServer candidate retention, strict proof and actual preparation."""
+import archived
 import copy
 import hashlib
 import json
@@ -212,7 +213,7 @@ class MapStartupPackageTests(unittest.TestCase):
 
     def test_atlas_legacy_workflow_always_runs_host_checks_then_uses_the_bounded_native_owner(self):
         import yaml
-        workflow = yaml.safe_load((package.ROOT/'.github/workflows/android-atlas-game.yml').read_text())
+        workflow = yaml.safe_load(archived.located(package.ROOT/'.github/workflows/android-atlas-game.yml').read_text())
         tooling = workflow['jobs']['tooling']
         self.assertEqual(tooling['outputs']['legacy_native_required'],
                          '${{ steps.owner.outputs.legacy_native_required }}')
@@ -235,7 +236,7 @@ class MapStartupPackageTests(unittest.TestCase):
 
     def test_publication_cancellation_is_limited_to_the_known_invalid_predecessor(self):
         import yaml
-        workflow = yaml.safe_load((package.ROOT/package.WORKFLOW).read_text())
+        workflow = yaml.safe_load(archived.located(package.ROOT/package.WORKFLOW).read_text())
         concurrency = workflow['concurrency']
         self.assertEqual(concurrency['group'], 'android-client-map-startup-publication')
         predecessor = '5194e5e7177511eff27d8fa2f22eb6b5b8029ca3'

@@ -1,4 +1,5 @@
 """Exercise immutable donor checks from the actual qualification workflow."""
+import archived
 import copy
 from pathlib import Path
 import textwrap
@@ -6,7 +7,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[3]
-WORKFLOW = ROOT/'.github/workflows/android-character-qualification.yml'
+WORKFLOW = archived.located(ROOT/'.github/workflows/android-character-qualification.yml')
 
 
 class ImmutableQualificationDonorTests(unittest.TestCase):

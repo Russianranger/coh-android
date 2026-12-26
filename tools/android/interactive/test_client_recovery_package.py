@@ -1,4 +1,5 @@
 """Adversarial boundaries for the .27 Java/guest-only recovery publication."""
+import archived
 import argparse
 import contextlib
 import copy
@@ -267,7 +268,7 @@ class RecoveryPublication(unittest.TestCase):
 
     def test_workflow_never_rebuilds_native_and_preserves_separate_public_download_SDK_audit(self):
         import yaml
-        text = (package.ROOT/package.WORKFLOW).read_text(); workflow = yaml.safe_load(text)
+        text = archived.located(package.ROOT/package.WORKFLOW).read_text(); workflow = yaml.safe_load(text)
         self.assertEqual(set(workflow['jobs']),{'changes','qualify','apk','public-audit'})
         self.assertFalse(workflow['concurrency']['cancel-in-progress'])
         for forbidden in ('cmake --build','vcvars32.bat','--target Game','--target MapServer','--target DbServer',
@@ -307,7 +308,7 @@ class RecoveryPublication(unittest.TestCase):
 
     def test_actual_workflow_preserves_existing_release_and_refuses_incomplete_publication(self):
         import yaml
-        workflow = yaml.safe_load((package.ROOT/package.WORKFLOW).read_text())
+        workflow = yaml.safe_load(archived.located(package.ROOT/package.WORKFLOW).read_text())
         step = next(value for value in workflow['jobs']['changes']['steps'] if value.get('id') == 'gate')
         code = step['run'].split("python3 - <<'PY'\n",1)[1].rsplit('\nPY',1)[0]
         with tempfile.TemporaryDirectory() as temporary:

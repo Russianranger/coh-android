@@ -4,6 +4,7 @@ Only the visual producer and live-source check are substituted in small ZIP
 fixtures. Payload boundaries, manifests, all original native/server archives,
 DEX/resources, SHA256 and extraction checks run unchanged.
 """
+import archived
 import argparse
 import contextlib
 import copy
@@ -339,7 +340,7 @@ print(json.dumps({'client': encoded_client.decode(), 'runtime': encoded_runtime.
             self.assertEqual(results[0], results[1], 'Fresh build/publication processes changed client/runtime manifest bytes')
 
     def test_workflow_has_no_native_or_java_compile_and_uses_exact_qualified_asset(self):
-        text = (package.ROOT/package.WORKFLOW).read_text()
+        text = archived.located(package.ROOT/package.WORKFLOW).read_text()
         self.assertEqual(text.count('    runs-on:'), 3)
         self.assertIn("needs.changes.outputs.visual_required != 'false'", text)
         self.assertNotIn('cmake --', text); self.assertNotIn('windows-', text); self.assertNotIn('javac', text)

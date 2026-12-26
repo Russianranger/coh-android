@@ -1,4 +1,5 @@
 """Adversarial Game-only .25 publication over the actual .24 Android shell."""
+import archived
 import argparse
 import contextlib
 import copy
@@ -228,7 +229,7 @@ class RenderQueuePublication(unittest.TestCase):
 
     def test_workflow_builds_Game_once_qualifies_Win32_and_retains_actual_public_SDK_audit(self):
         import yaml
-        text=(builder.ROOT/builder.WORKFLOW).read_text();workflow=yaml.safe_load(text)
+        text=archived.located(builder.ROOT/builder.WORKFLOW).read_text();workflow=yaml.safe_load(text)
         self.assertEqual(set(workflow['jobs']),{'changes','client','qualify','apk','public-audit'})
         self.assertFalse(workflow['concurrency']['cancel-in-progress'])
         client=workflow['jobs']['client'];self.assertEqual(client['runs-on'],'windows-2025-vs2026')
@@ -262,7 +263,7 @@ class RenderQueuePublication(unittest.TestCase):
 
     def test_actual_workflow_gate_reuses_only_exact_bounded_e69_host_recovery(self):
         import yaml
-        workflow=yaml.safe_load((builder.ROOT/builder.WORKFLOW).read_text())
+        workflow=yaml.safe_load(archived.located(builder.ROOT/builder.WORKFLOW).read_text())
         step=next(s for s in workflow['jobs']['changes']['steps'] if s.get('id')=='gate')
         code=step['run'].split("python3 - <<'PY'\n",1)[1].rsplit('\nPY',1)[0]
         source='c512e912a004b66886a7667640aa1a967e95de64'
@@ -304,7 +305,7 @@ class RenderQueuePublication(unittest.TestCase):
 
     def test_workflow_resolved_reuse_outputs_skip_all_native_work_and_preserve_cache_evidence(self):
         import yaml
-        workflow=yaml.safe_load((builder.ROOT/builder.WORKFLOW).read_text())
+        workflow=yaml.safe_load(archived.located(builder.ROOT/builder.WORKFLOW).read_text())
         changes=workflow['jobs']['changes'];client=workflow['jobs']['client']
         self.assertIn('reuse_native_run_id',changes['outputs']);self.assertIn('reuse_native_source_commit',changes['outputs'])
         for step in client['steps']:
@@ -320,7 +321,7 @@ class RenderQueuePublication(unittest.TestCase):
 
     def test_workflow_uses_host_PostgreSQL16_with_real_required_fixture_credentials(self):
         import yaml
-        workflow=yaml.safe_load((builder.ROOT/builder.WORKFLOW).read_text());qualify=workflow['jobs']['qualify']
+        workflow=yaml.safe_load(archived.located(builder.ROOT/builder.WORKFLOW).read_text());qualify=workflow['jobs']['qualify']
         self.assertNotIn('services',qualify)
         self.assertEqual(qualify['env']['COH_REQUIRE_STARTUP_BUNDLE_PG'],'1')
         self.assertEqual(qualify['env']['COH_REQUIRE_LEVELUP_UI_REPAIR_PG'],'1')

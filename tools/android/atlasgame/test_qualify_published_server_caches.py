@@ -18,6 +18,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT/'tools/android/atlasgame'),
                str(ROOT/'tools/android/interactive'), str(ROOT/'android/guest')]
+import archived  # noqa: E402 (tools/android/interactive: where a workflow of the earlier tracks is kept now)
 _spec = importlib.util.spec_from_file_location('published_server_cache_qualification_tests',
     Path(__file__).with_name('qualify_published_server_caches.py'))
 qualification = importlib.util.module_from_spec(_spec)
@@ -322,14 +323,14 @@ class PublishedServerCacheQualificationTests(unittest.TestCase):
                 self.save(report); self.assert_rejected()
 
     def test_original_publication_workflow_requires_explicit_manual_dispatch(self):
-        text = (ROOT/'.github/workflows/android-startup-caches.yml').read_text()
+        text = archived.located(ROOT/'.github/workflows/android-startup-caches.yml').read_text()
         trigger = text.split('on:\n', 1)[1].split('\npermissions:', 1)[0]
         self.assertIn('workflow_dispatch:', trigger)
         self.assertNotIn('push:', trigger)
         self.assertNotIn('pull_request:', trigger)
 
     def test_supplemental_workflow_only_reads_and_consumes_existing_artifacts(self):
-        commands = workflow_commands(ROOT/'.github/workflows/android-startup-cache-evidence.yml')
+        commands = workflow_commands(archived.located(ROOT/'.github/workflows/android-startup-cache-evidence.yml'))
         self.assertTrue(any('qualify_startup_caches.py' in command for command in commands))
         self.assertTrue(any('qualify_published_server_caches.py' in command for command in commands))
         for command in commands:

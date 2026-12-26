@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Conservation and fail-closed tests for the startup-only wrapper derivative."""
+import archived
 import argparse
 import contextlib
 import copy
@@ -201,7 +202,7 @@ class TaskReceiptCleanupPackagingTests(unittest.TestCase):
         self.assertEqual(api.request.call_count, 1)
 
     def test_pipeline_has_no_native_job_and_uses_exact_previous_release_and_signer(self):
-        text = (package.ROOT/package.WORKFLOW).read_text()
+        text = archived.located(package.ROOT/package.WORKFLOW).read_text()
         self.assertNotIn('windows-', text); self.assertNotIn('cmake ', text); self.assertNotIn('--native-directory', text)
         self.assertIn('run-id: 37167835800', text); self.assertIn('run-id: 36731428735', text)
         self.assertNotIn('continue-on-error', text)

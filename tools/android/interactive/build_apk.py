@@ -48,8 +48,23 @@ def stream_digest(stream):
         result.update(block)
 
 
+def located(path):
+    """The path as given when it exists; else what archived.py, beside this file, finds for it.
+
+    The workflows of the two earlier tracks moved to archive/workflows; the builders of those
+    tracks still name them under .github/workflows. Nothing is loaded for a path that exists.
+    """
+    path = Path(path)
+    if path.exists():
+        return path
+    spec = importlib.util.spec_from_file_location("interactive_archived", Path(__file__).with_name("archived.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.located(path)
+
+
 def file_pin(path):
-    with Path(path).open("rb") as stream:
+    with located(path).open("rb") as stream:
         size, sha256 = stream_digest(stream)
     return {"bytes": size, "sha256": sha256}
 
@@ -218,6 +233,7 @@ def checked_pin(record):
 
 
 def checked_file(path, pin=None):
+    path = located(path)
     if path.is_symlink() or not path.is_file():
         raise ValueError("Missing or linked APK payload: " + path.name)
     actual = file_pin(path)

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Adversarial boundaries for the host-only .23 session repair publication."""
+import archived
 import copy
 import hashlib
 import json
@@ -202,7 +203,7 @@ for name in sys.argv[1:]:
 
     def test_workflow_has_one_host_owner_no_native_rebuild_and_actual_public_byte_audit(self):
         import yaml
-        text = (builder.ROOT/builder.WORKFLOW).read_text()
+        text = archived.located(builder.ROOT/builder.WORKFLOW).read_text()
         workflow = yaml.safe_load(text)
         self.assertEqual(set(workflow['jobs']), {'changes', 'client', 'qualify', 'apk', 'public-audit'})
         self.assertFalse(workflow['concurrency']['cancel-in-progress'])

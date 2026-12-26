@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Adversarial publication boundaries for the Game-only .22 continuation."""
+import archived
 import copy
 import hashlib
 import json
@@ -147,14 +148,14 @@ class RenderPipelinePublication(unittest.TestCase):
 
     def test_workflow_recovers_exact_completed_Game_without_rebuilding_and_reuses_signer(self):
         import yaml
-        workflow = yaml.safe_load((builder.ROOT/builder.WORKFLOW).read_text())
+        workflow = yaml.safe_load(archived.located(builder.ROOT/builder.WORKFLOW).read_text())
         self.assertEqual(set(workflow['jobs']), {'changes', 'client', 'qualify', 'apk', 'public-audit'})
         self.assertFalse(workflow['concurrency']['cancel-in-progress'])
         self.assertEqual(workflow['jobs']['client']['runs-on'], 'ubuntu-24.04')
         client_steps = workflow['jobs']['client']['steps']
         command = next(step['run'] for step in client_steps if 'Recover exact completed Game' in step.get('name', ''))
         self.assertIn('download-retained-native', command)
-        all_text = (builder.ROOT/builder.WORKFLOW).read_text()
+        all_text = archived.located(builder.ROOT/builder.WORKFLOW).read_text()
         for forbidden in ('cmake --build', 'vcvars32.bat', '--target Game', 'package_client_gpu_repair.py', 'gpu-runtime/build.py', 'coh-gpu-probe.c /Fo', 'coh-vulkan-gpu-probe.c'):
             self.assertNotIn(forbidden, all_text)
         signing = [step for step in workflow['jobs']['apk']['steps'] if step.get('with', {}).get('name') == 'coh-client-interactive-signing']

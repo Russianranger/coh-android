@@ -1,4 +1,5 @@
 """Execute real APK conservation and immutable publication gates for the GPU lane."""
+import archived
 import contextlib
 import copy
 import fnmatch
@@ -194,7 +195,7 @@ class GpuProfilePackageTests(unittest.TestCase):
             q.regressions()
 
     def test_workflow_reuses_native_proof_source_builds_gpu_and_audits_public_bytes(self):
-        source=(package.ROOT/package.WORKFLOW).read_text()
+        source=archived.located(package.ROOT/package.WORKFLOW).read_text()
         self.assertIn('windows-2025-vs2026',source);self.assertIn('ubuntu-24.04-arm',source)
         self.assertIn('test_coh_gpu_probe_native.py --windows-qualify',source)
         self.assertIn('package_client_gpu_runtime.py build',source)

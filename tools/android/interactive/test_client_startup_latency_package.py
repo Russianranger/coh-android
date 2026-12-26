@@ -3,6 +3,7 @@
 Light reconstruction runs on real public bytes. Complete asset preparation,
 strict SQL, signed assembly and public audit are separate mandatory gates.
 """
+import archived
 import copy
 import contextlib
 import io
@@ -277,7 +278,7 @@ class StartupLatencyPackageTests(unittest.TestCase):
     @staticmethod
     def workflow():
         import yaml
-        return yaml.safe_load((package.ROOT/package.WORKFLOW).read_text())
+        return yaml.safe_load(archived.located(package.ROOT/package.WORKFLOW).read_text())
 
     def test_workflow_requires_strict_sql_original_fixtures_and_signed_then_public_audits(self):
         workflow = self.workflow(); jobs = workflow['jobs']

@@ -3,6 +3,7 @@
 These are light package checks. Complete asset preparation and Android assembly
 belong to the dedicated qualification lane; no physical timing is inferred here.
 """
+import archived
 import copy
 import contextlib
 import io
@@ -124,7 +125,7 @@ class ReportLoadingPackageTests(unittest.TestCase):
     @staticmethod
     def workflow():
         import yaml
-        return yaml.safe_load((package.ROOT/package.WORKFLOW).read_text())
+        return yaml.safe_load(archived.located(package.ROOT/package.WORKFLOW).read_text())
 
     def test_workflow_separates_qualification_publication_and_postpublication_audit(self):
         workflow = self.workflow(); marker = json.loads((package.ROOT/package.MARKER).read_bytes())

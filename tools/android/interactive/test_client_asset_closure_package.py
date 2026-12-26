@@ -4,6 +4,7 @@ Small fixture assets replace only external visual/native producers. Actual ZIP
 inventories, retained Game/DLL/DEX bytes, runtime histories, helper source pins,
 server archive extraction and forgery rejection execute without substitution.
 """
+import archived
 import contextlib
 import copy
 import hashlib
@@ -234,7 +235,7 @@ class ClientAssetClosurePackagingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'linked'): package.read_json(linked)
 
     def test_publication_uses_immediate_donor_and_cannot_rebuild_native_or_dex(self):
-        text = (package.ROOT/package.WORKFLOW).read_text()
+        text = archived.located(package.ROOT/package.WORKFLOW).read_text()
         self.assertEqual((package.VERSION_NAME, package.VERSION_CODE), ('0.13.10', 25))
         self.assertEqual(package.DONOR_COMMIT, '7e905d6a9241848b4635a069a962c42382a9a200')
         self.assertEqual(package.DONOR_APK_NAME, 'COH-Atlas-Gameplay-0.13.9.apk')

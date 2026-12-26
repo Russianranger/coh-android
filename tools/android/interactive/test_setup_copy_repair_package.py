@@ -1,4 +1,5 @@
 """Publication boundaries for the Java-only .24 setup repair over public .23."""
+import archived
 import copy
 import json
 from pathlib import Path
@@ -176,7 +177,7 @@ class SetupCopyPublicationTests(unittest.TestCase):
 
     def test_workflow_has_no_native_rebuild_and_audits_actual_public_Java_Dex_APK(self):
         import yaml
-        text=(package.ROOT/package.WORKFLOW).read_text(); workflow=yaml.safe_load(text)
+        text=archived.located(package.ROOT/package.WORKFLOW).read_text(); workflow=yaml.safe_load(text)
         self.assertEqual(set(workflow['jobs']),{'changes','client','qualify','apk','public-audit'})
         self.assertFalse(workflow['concurrency']['cancel-in-progress'])
         for forbidden in ('cmake --build','vcvars32.bat','--target Game','gpu-runtime/build.py',

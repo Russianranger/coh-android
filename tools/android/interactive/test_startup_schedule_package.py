@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise startup derivative conservation and reject unrelated payload changes."""
+import archived
 import argparse
 import contextlib
 import copy
@@ -240,7 +241,7 @@ class StartupSchedulePackagingTests(unittest.TestCase):
         self.assertEqual(api.request.call_count, 1)
 
     def test_new_pipeline_is_normal_dbserver_only_and_retains_signer(self):
-        text = (package.ROOT/package.WORKFLOW).read_text()
+        text = archived.located(package.ROOT/package.WORKFLOW).read_text()
         self.assertIn('--config OptDebug --target DbServer --parallel', text)
         self.assertNotIn('--target Game', text); self.assertNotIn('COH_PG_PERSISTENCE_TESTS=ON', text)
         self.assertIn('run-id: 36731428735', text)

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Conservation and fail-closed guards for the retained-runtime setup wrapper."""
+import archived
 import argparse
 import copy
 import hashlib
@@ -270,7 +271,7 @@ class SetupMemoryPackagingTests(unittest.TestCase):
         self.assertEqual(1, api.request.call_count)
 
     def test_workflow_qualifies_then_builds_without_any_native_job(self):
-        text = (package.ROOT/package.WORKFLOW).read_text()
+        text = archived.located(package.ROOT/package.WORKFLOW).read_text()
         self.assertNotIn('windows-', text); self.assertNotIn('cmake ', text); self.assertNotIn('continue-on-error', text)
         self.assertIn('run-id: 37171443387', text); self.assertIn('run-id: 36731428735', text)
         self.assertIn('needs: [changes, qualify]', text); self.assertIn('0.13.5 release', text)

@@ -1,4 +1,5 @@
 """Exercise the native-only derivative's real extraction and closed boundaries."""
+import archived
 import contextlib
 import copy
 import json
@@ -171,7 +172,7 @@ class ReopenStartupPackagingTests(unittest.TestCase):
         self.assertFalse(any(call.kwargs.get('method') in ('POST', 'PATCH') for call in api.request.call_args_list))
 
     def test_workflow_compiles_win32_fixture_and_never_rediscovers_or_materializes_ui(self):
-        source = (package.ROOT/package.WORKFLOW).read_text()
+        source = archived.located(package.ROOT/package.WORKFLOW).read_text()
         self.assertIn('vcvars32.bat', source)
         self.assertIn('test_reopen_dbserver_thread_name.py --require-windows', source)
         self.assertIn('coh-levelup-ui-repair-packaging-evidence', source)

@@ -1,4 +1,5 @@
 """Exercise real derivative extraction and strict nested retention boundaries."""
+import archived
 import contextlib
 import copy
 import io
@@ -240,7 +241,7 @@ class LevelupUiRepairPackagingTests(unittest.TestCase):
                     (apk, folder/(package.APK_NAME+'.sha256'), folder/package.NOTES_NAME), 'reviewed')
 
     def test_workflow_uses_current_dbserver_only_retains_exact_donor_and_requires_real_pg_qualification(self):
-        text = (package.ROOT/package.WORKFLOW).read_text()
+        text = archived.located(package.ROOT/package.WORKFLOW).read_text()
         self.assertEqual((package.VERSION_NAME, package.VERSION_CODE), ('0.13.12', 27))
         self.assertEqual(package.DONOR_COMMIT, 'a5ff474674393e898f9a5d4b3ad29ae51dd25a2a')
         self.assertIn('run-id: '+str(package.DONOR_RUN_ID), text)
@@ -255,7 +256,7 @@ class LevelupUiRepairPackagingTests(unittest.TestCase):
 
     def test_hosted_asset_discovery_command_is_accepted_by_the_real_cli(self):
         import discover_client_ui_repair_assets as discovery
-        lines = (package.ROOT/package.WORKFLOW).read_text().splitlines()
+        lines = archived.located(package.ROOT/package.WORKFLOW).read_text().splitlines()
         commands = [shlex.split(line.strip()) for line in lines
                     if line.strip().startswith('python3 tools/android/interactive/discover_client_ui_repair_assets.py ')]
         self.assertEqual(len(commands), 1)

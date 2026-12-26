@@ -1,3 +1,4 @@
+import archived
 import importlib.util
 import contextlib
 import io
@@ -984,7 +985,7 @@ class StorageRoutingTests(unittest.TestCase):
 
     def test_host_beacon_generation_workflow_has_no_publication_or_shipping_binary_step(self):
         root = Path(__file__).resolve().parents[3]
-        source = (root/'.github/workflows/android-atlas-beacon-generation.yml').read_text()
+        source = archived.located(root/'.github/workflows/android-atlas-beacon-generation.yml').read_text()
         for required in ('C:/bcn-src', '--work C:/bcn-run', 'generate_atlas_beacons.py', '--recovery-artifact', '--recovery-metadata',
                 '--original-generation-source', '--client-visual-archive', '--client-visual-manifest',
                 '37377053417', '11379217768', '33296543',
@@ -1175,7 +1176,7 @@ class StorageRoutingTests(unittest.TestCase):
 
     def test_completed_streaming_workflow_is_gated_away_from_next_asset_closure(self):
         root = Path(__file__).resolve().parents[3]
-        text = (root/'.github/workflows/android-client-streaming.yml').read_text()
+        text = archived.located(root/'.github/workflows/android-client-streaming.yml').read_text()
         self.assertIn('streaming_required: ${{ steps.scope.outputs.streaming_required }}', text)
         self.assertEqual(text.count("needs.changes.outputs.streaming_required != 'false'"), 2)
         self.assertIn('needs: [changes, qualify]', text)
@@ -1224,7 +1225,7 @@ class StorageRoutingTests(unittest.TestCase):
 
     def test_completed_loading_publication_is_gated_away_from_new_streaming_changes(self):
         root = Path(__file__).resolve().parents[3]
-        text = (root/'.github/workflows/android-client-loading.yml').read_text()
+        text = archived.located(root/'.github/workflows/android-client-loading.yml').read_text()
         self.assertIn('loading_required: ${{ steps.scope.outputs.loading_required }}', text)
         self.assertEqual(text.count("needs.changes.outputs.loading_required != 'false'"), 3)
         self.assertIn('COH_PUSH_BEFORE: ${{ github.event.before }}', text)
@@ -1247,7 +1248,7 @@ class StorageRoutingTests(unittest.TestCase):
 
     def test_old_visual_workflow_is_gated_away_from_client_loading_publication(self):
         root = Path(__file__).resolve().parents[3]
-        text = (root/'.github/workflows/android-client-visual.yml').read_text()
+        text = archived.located(root/'.github/workflows/android-client-visual.yml').read_text()
         self.assertIn('visual_required: ${{ steps.scope.outputs.visual_required }}', text)
         self.assertIn("needs.changes.outputs.visual_required != 'false'", text)
         self.assertIn('COH_PUSH_BEFORE: ${{ github.event.before }}', text)
@@ -1279,7 +1280,7 @@ class StorageRoutingTests(unittest.TestCase):
 
     def test_startup_bundle_workflow_obeys_client_scope_and_keeps_dispatch(self):
         root = Path(__file__).resolve().parents[3]
-        text = (root/'.github/workflows/android-startup-bundle.yml').read_text()
+        text = archived.located(root/'.github/workflows/android-startup-bundle.yml').read_text()
         self.assertIn('bundle_required: ${{ steps.scope.outputs.bundle_required }}', text)
         self.assertEqual(text.count("needs.changes.outputs.bundle_required != 'false'"), 4)
         self.assertIn('needs: [changes, dbserver, client]', text)
@@ -1334,7 +1335,7 @@ class StorageRoutingTests(unittest.TestCase):
         for filename, gate in (('android-setup-memory.yml', 'setup_required'),
                 ('android-startup-schedule.yml', 'schedule_required')):
             with self.subTest(filename=filename):
-                text = (root/'.github/workflows'/filename).read_text()
+                text = archived.located(root/'.github/workflows'/filename).read_text()
                 self.assertIn(gate+': ${{ steps.scope.outputs.'+gate+' }}', text)
                 self.assertIn('needs: changes', text)
                 if gate == 'schedule_required':
@@ -1395,7 +1396,7 @@ class StorageRoutingTests(unittest.TestCase):
 
     def test_receipt_workflow_obeys_setup_routing_and_keeps_manual_dispatch(self):
         root = Path(__file__).resolve().parents[3]
-        text = (root/'.github/workflows/android-task-receipt-cleanup.yml').read_text()
+        text = archived.located(root/'.github/workflows/android-task-receipt-cleanup.yml').read_text()
         self.assertIn('receipt_required: ${{ steps.scope.outputs.receipt_required }}', text)
         self.assertIn('needs: changes', text)
         self.assertIn('needs: [changes, qualify]', text)
@@ -1466,7 +1467,7 @@ class StorageRoutingTests(unittest.TestCase):
                     self.assertTrue(function(event, before, head, parent, files))
 
     def test_recovery_workflow_obeys_startup_routing_before_qualification(self):
-        workflow = Path(__file__).resolve().parents[3]/'.github/workflows/android-storage-recovery.yml'
+        workflow = archived.located(Path(__file__).resolve().parents[3]/'.github/workflows/android-storage-recovery.yml')
         text = workflow.read_text()
         self.assertIn('recovery_required: ${{ steps.scope.outputs.recovery_required }}', text)
         self.assertIn('needs: [changes, qualify]', text)
@@ -1508,7 +1509,7 @@ class StorageRoutingTests(unittest.TestCase):
             self.assertTrue(change.cleanup_required(event,before,head,parent,known))
 
     def test_cleanup_workflow_obeys_recovery_routing_before_qualification(self):
-        workflow = Path(__file__).resolve().parents[3]/'.github/workflows/android-storage-cleanup.yml'
+        workflow = archived.located(Path(__file__).resolve().parents[3]/'.github/workflows/android-storage-cleanup.yml')
         text = workflow.read_text()
         self.assertIn('cleanup_required: ${{ steps.scope.outputs.cleanup_required }}', text)
         self.assertIn('needs: [changes, qualify]', text)
