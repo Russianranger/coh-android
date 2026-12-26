@@ -648,7 +648,7 @@ Branch `odin3`, from main `f05c4c4b6`; everything below is on that branch only, 
 - **Guest** (`android/guest/client_gpu_profile.py`): `read_kgsl_device()` at every launch (report key `kgsl_device`, also
   with Software), `choose_package()`, `validate_manifest_a8xx()`, `validate_vulkan_probe_a8xx()`; report keys
   `archive_name`, `vulkan_probe_reported`, `a8xx`. The Thor's chips take the first package through the calls they took
-  before. The second package is in no APK: `stage_app_assets.py` and `build_thor_apk.py` do not know it.
+  before. How the package reaches an APK: "The package as an input" below.
 - **App** (`6f074d515`): `ClientService.onTimeout`, `declineStart` and the page guard; `ClientAudio.appVisible` (called
   from the service's `setUiVisible`, through `ClientRuntime.appSeen`); `ClientDevice` (`device_readings` in every report,
   `CohDevice` in the log); option `gpu-a8xx-sysmem` (39 options, 16 unticked: `tools/android/test_recommended_options.py`
@@ -667,19 +667,49 @@ Branch `odin3`, from main `f05c4c4b6`; everything below is on that branch only, 
   `Stop FGS timeout` 3 ms after that, no crash in 30 s, the same process afterwards, screen "Stopped by Android". A new start was allowed after
   reopening in both. A promised start that returns without `startForeground` (`RUN` without a saved profile) ended
   with "did not then call Service.startForeground()", an ANR and the process's death after 41 s in both
-  (`service_start_foreground_timeout_ms` 30000 plus 10000). Run 51957000110 (first on an emulator) had used runtime
+  (`service_start_foreground_timeout_ms` 30000 plus 10000). Changed later the same day: "Refused starts"
+  below. Run 51957000110 (first on an emulator) had used runtime
   setup, which the app refuses within two seconds until every asset part is imported; run 51913821970 stopped at
   `sdkmanager: command not found`.
 - **How to run.** `printf '{"ref":"odin3","inputs":{"mode":"build-and-shim"}}' | gh api -X POST
   repos/$R/actions/workflows/armport-odin3-gpu.yml/dispatches --input -`; the same with `armport-odin3-android.yml` and
   inputs `image`, `api`, `limit_ms`, `crash_wait_ms`. The emulator job prints its screenshots as `PICTURE` lines
   (base64, in parts), because this session cannot fetch artifacts; three were rebuilt and looked at.
-- **Open.** The package as a pinned input and in the APK, then a chain on `odin3` without publishing; the Mesa pin
-  cross-checked when 26.3.4's notes carry 26.3.3's sums; the three older refusals in `onStartCommand`
-  (`test_storage_ui.py` pins `service.foreground==0` for them); a run on `google_apis_ps16k` for the page guard; the
-  option box shown on the Thor too; everything that needs the device.
-- **Checks at the docs commit.** armport/tests 1059 OK; tools/android 210 OK and interactive 101 failed / 71 errors
-  (the known state) at `6f074d515`; javac 245 classes; sparse guards failed: 0.
+- **Owner, 2026-12-26 10:12 EST:** yes to the package as a pinned input, to the APK build carrying it, to one build
+  chain on `odin3` without publishing, and to changing the older refused starts; "please ignore the SteamOS branch,
+  that is a separate project I'm working on with another agent" (branch `steamos`, workflow `steamos-client.yml`:
+  not this session's, left alone).
+- **Refused starts** (`4e51214b6`). `ClientService.onStartCommand` posts `settleStart` to the main thread for every
+  start but `STOP` and `FINISH` (the only plain starts: the activity's Abort button and the notification's two
+  actions use `startService` / `PendingIntent.getService`). `settleStart` returns while `busy`, `storageBusy` or
+  `reportExporting`; otherwise `startForeground`, `stopForeground(STOP_FOREGROUND_REMOVE)`, `stopSelf()`. Each kind
+  of work sets its flag before its start returns (`busy=true` before `worker.execute`, `reportExporting=true` in
+  `beginReportExport` and `recoverReports`, `storageBusy=true` in `startStorage` and `startSweep`). The page
+  refusal only publishes; `declineStart` is gone. `tools/android/interactive/test_storage_ui.py`: five cases
+  changed from `service.foreground==0` to one entry, one leave, one end (its host runs posted work at once), and
+  `settleStart` joined the methods it compiles; `test_setup_service.py` and `test_android_startup_timing.py`, which
+  read `onStartCommand` as text, pass unchanged. Run 51970072918 at `2a57d0690`: `RUN` without a saved profile,
+  promised, with the branch's Java: `Background started FGS: Allowed` 1.6 s after the start, no ANR and no crash in
+  55 s, the same process, screen "Saved profile missing"; with the published Java the ANR and the process's death
+  at 41.5 s as before. The rest of that run repeats 51960167180.
+- **The package as an input** (`4e51214b6`, `2a57d0690`). `armport/ci-inputs/request.json` names
+  `coh-gpu-a8xx-package` of run 51962072138; run 51969391078 of `armport-pinned-inputs.yml` (ref `odin3`) copied it
+  to release `pipeline-inputs-v1` as `coh-gpu-a8xx-package-51962072138.tar.000` (3,184,640 bytes, `41b4b16b…91e3`,
+  release file 947205322), took it back and compared it; `pins.json` is that run's (16 inputs, the 15 earlier ones
+  unchanged). `stage_app_assets.gpu_a8xx(directory, run_json)` requires a successful run of
+  `armport-odin3-gpu.yml`, runs `package.verify` of the recipe against the checkout (same lock, same
+  `SOURCE_FILES`, binary checks repeated) and the run named in the package; the archive goes to the runtime files
+  and to the client inventory (the guest's `asset_sha256`), the record to `client_gpu_runtime_a8xx`.
+  `build_thor_apk.py --gpu-a8xx DIR --gpu-a8xx-run-json FILE`; `armport-thor-apk.yml` input `gpu_a8xx_run_id`
+  (pinned file first, the run's artifact otherwise). Taken back here with `tools/pinned_inputs.py fetch` and
+  accepted by the real verification. A change to any of `SOURCE_FILES` (the recipe, `base-abi.json`,
+  `android/runtime-lock.json`) needs a new package run, a new request line and the pins of a new copy run.
+- **Open.** The Mesa pin cross-checked when 26.3.4's notes carry 26.3.3's sums; whether two runs build the same
+  driver bytes (member checksums are printed from the next package run on); a run on `google_apis_ps16k` for the
+  page guard; the option box shown on the Thor too; everything that needs the device.
+- **Checks at `2a57d0690`.** armport/tests 1071 OK; tools/android 210 OK; interactive 101 failed / 71 errors (the
+  known state; one known process-scan test failed in the full run and passes alone); javac 245 classes; sparse
+  guards failed: 0.
 
 ## Odin 3, 2026-12-26: research only, in its own handoff
 

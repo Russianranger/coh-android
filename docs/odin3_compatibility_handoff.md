@@ -14,7 +14,7 @@ what its runs showed. No release was made from it.
 
 ## The odin3 branch: what was built, and what it showed
 
-### Android 15 (*observed* on an emulator, run 51960167180)
+### Android 15 (*observed* on an emulator, runs 51960167180 and 51970072918)
 
 The workflow "ArmPort Odin 3 Android 15 check" takes the published 14.0.21 APK, replaces only its
 Java (and adds one empty library so that an x86 emulator accepts the package), and runs it on an
@@ -31,21 +31,22 @@ a real import of two asset pack parts.
 | The limit runs out with the app left | Android ended the app 10 s later ("did not stop within its timeout") | the app logged it within a millisecond, left the foreground state, stopped the import in order; no crash |
 | What the player then sees | "Previous test interrupted" | "Stopped by Android", with the reason |
 | Is a new start accepted once the app is open again? | yes | yes |
+| A start the app refuses (Play with no saved profile) | Android ends the app 41 s later ("did not then call Service.startForeground()") | the reason stays on screen, nothing ends (second run) |
 
 So the six-hour rule is real, it did not count time with the app on screen (more than a minute
 passed against a limit of five seconds), and the branch's `ClientService.onTimeout` turns Android's
 kill into an orderly stop. What was not tried: the screen switched off with the game running.
 
-One fault that is not new was seen in both columns: a start that the service refuses without entering
-the foreground state ("Saved profile missing" was the case tried) is followed 41 seconds later by
-"did not then call Service.startForeground()" and the end of the app. The app's buttons are built to
-keep such a start from being made (on the emulator's fresh install Play was greyed out), and the
-Thor's Android has the same rule. The branch's one new
-refusal (a system without 4 KB pages) enters and leaves the foreground state, so it does not have the
-fault; the three older refusals in `ClientService.onStartCommand` are unchanged, because an older test
-pins them as they are. That is a decision for the owner.
+The last row is a fault that is not new: the app's buttons start its service with a promise to
+Android that the service will show its notification, and a start the service refused never did.
+The buttons are built to keep such a start from being made (on the emulator's fresh install Play was
+greyed out), and the Thor's Android has the same rule. On 2026-12-26 the owner decided these starts
+must not end the app. Since commit `4e51214b6` the service settles every start right after handling
+it: if none of its own work is running then, it shows the notification for a moment and ends the
+start. That covers the refused game starts and the same gap in report export, report recovery and
+storage work. An older test that pinned the old behaviour was changed with it.
 
-What the branch adds to the app (commit `6f074d515`): `onTimeout`; a second request for audio focus
+What else the branch adds to the app (commit `6f074d515`): `onTimeout`; a second request for audio focus
 when the app comes to the front (Android 15 refuses it to an app that is not on top); the device's
 kernel, page size, cores, GPU model and child-process setting in every report (`device_readings`) and
 in the log (`CohDevice`); the 4 KB page refusal; the option below. An audit of the manifest and the
@@ -76,9 +77,16 @@ pending intents, the window.
 - **An option**, "Adreno 8xx only (experimental): render without tile memory", off by default, for
   the picture faults other people report on this chip. It has no effect on the Thor.
 
-**Not done:** the second package is in no APK yet. That needs it stored as a pinned build input and
-the release builder taught to carry it; then a build chain makes an APK the Odin 3 can try. Until a
-real Adreno 830 has run it, whether stock Mesa is enough stays *unknown*.
+**In an APK:** the package is stored for good as a file of the `pipeline-inputs-v1` release
+(`coh-gpu-a8xx-package-51962072138.tar.000`, 3,184,640 bytes, run 51969391078), and the APK build
+carries it when asked (`gpu_a8xx_run_id`): the archive is staged beside the donor's files and listed
+where the game's start-up looks for it; a build that does not ask for it is unchanged. Until a real
+Adreno 830 has run it, whether stock Mesa is enough stays *unknown*.
+
+One rule to know: the APK build accepts the stored package only while the recipe files it was built
+from are the ones in the checkout (`tools/android/gpu-runtime/a8xx/`, `base-abi.json`,
+`android/runtime-lock.json`). Changing any of them means building the package again and storing the
+new one.
 
 ## The short version
 
@@ -339,9 +347,8 @@ Steps 0 and 1 are small and safe. Step 2 is the real work, and its outcome depen
 other people are still fixing every week.
 
 **Where this stands on the `odin3` branch:** step 1 is written and checked on an emulator, not
-released. Step 2 is built and checked as far as CI can without the GPU; putting the package into an
-APK is the next piece of work, and only the device can finish the step. Steps 0 and 3 to 5 wait for
-the device.
+released. Step 2 is built, checked as far as CI can without the GPU, and can be put into an APK;
+only the device can finish the step. Steps 0 and 3 to 5 wait for the device.
 
 ## What this research could not settle
 
