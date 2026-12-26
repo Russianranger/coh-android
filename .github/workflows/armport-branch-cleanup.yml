@@ -1,0 +1,90 @@
+name: ArmPort branch cleanup
+# On 2026-12-26 the repository had 65 branches: main, the two working branches on
+# the same commit, 31 with commits of their own, and 31 wholly contained in main.
+# The owner asked for a dry run that lists the contained ones and deletes nothing.
+#
+# armport/housekeeping/branch-cleanup.json is the reviewed list: 30 branches to
+# delete, each with the commit it stood on when surveyed, and four to keep (main,
+# the working branches, and one archive branch that two files name).
+#
+# dry-run (the default) reads the live branches, prints what a cleanup would do
+# and sends GET requests only; its job has no token that may write. delete removes
+# the listed branches that still stand on the surveyed commit and that main still
+# contains; it needs the phrase the dry run printed, runs from the default branch
+# only, and does nothing at all while a branch to keep is missing or main lacks a
+# commit of a listed branch. A branch that is not in the list is never touched.
+#
+# No commit is lost: each stays in main, and a deleted branch comes back with
+#   git push origin <commit>:refs/heads/<name>
+# Tags, releases and pull requests are not touched.
+# No compilation, no APK, no device change. Dispatch only.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: dry-run prints what would be deleted and changes nothing; delete removes the listed branches
+        type: choice
+        options: [dry-run, delete]
+        default: dry-run
+      confirm:
+        description: 'For delete only: the phrase the dry run printed, "delete N branches"'
+        type: string
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: armport-branch-cleanup
+  cancel-in-progress: false
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          lfs: false
+          sparse-checkout: |
+            /tools/branch_cleanup.py
+            /armport/housekeeping/
+            /armport/tests/test_branch_cleanup.py
+            /.github/workflows/armport-branch-cleanup.yml
+          sparse-checkout-cone-mode: false
+      - name: The list, the plan and the refusals without a network
+        run: python3 -m unittest discover -s armport/tests -p 'test_branch_cleanup.py' -v
+      - name: What a cleanup would do (GET requests only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/branch_cleanup.py plan
+  delete:
+    if: inputs.mode == 'delete'
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - name: Branches are deleted from the default branch only
+        if: github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
+        run: |
+          echo "::error::The cleanup deletes branches from the default branch only"
+          exit 1
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          lfs: false
+          sparse-checkout: |
+            /tools/branch_cleanup.py
+            /armport/housekeeping/
+            /armport/tests/test_branch_cleanup.py
+            /.github/workflows/armport-branch-cleanup.yml
+          sparse-checkout-cone-mode: false
+      - name: Delete the listed branches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: python3 tools/branch_cleanup.py apply --confirm "$CONFIRM"

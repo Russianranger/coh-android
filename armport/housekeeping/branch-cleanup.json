@@ -1,0 +1,178 @@
+{
+ "format": 1,
+ "repository": "Russianranger/coh-android",
+ "default_branch": "main",
+ "surveyed_utc": "2026-12-26T01:42:00Z",
+ "owner": "Owner, 2026-12-25 20:36 EST: yes to \"add a branch-cleanup workflow and run it in dry mode only, so it lists the 32 branches already contained in main and deletes nothing\". Deleting waits for his word on the list.",
+ "note": "Every branch to delete is wholly contained in main: no commit is lost, and it comes back with git push origin <sha>:refs/heads/<name>. The 31 branches with commits of their own (27 codex/, steamos, x86/probe-1402, x86/spare-supervisor-wip, x86/spare-zone-wip) are not in this list and are never touched.",
+ "keep": [
+  {
+   "name": "main",
+   "why": "The default branch."
+  },
+  {
+   "name": "x86/perf-round3",
+   "why": "A working branch: two workflows start on pushes to it."
+  },
+  {
+   "name": "x86/perf-round1",
+   "why": "A working branch: the release chain runs on it."
+  },
+  {
+   "name": "archive/native-evidence-2026-10-20",
+   "why": "Contained in main, but EVIDENCE-MANIFEST.json and a status file of the native tree name it as the place of the removed native evidence."
+  }
+ ],
+ "delete": [
+  {
+   "name": "COH-ArmPort",
+   "sha": "16bf1b3fa7cbde9e01f98398dcf376a655a14f4d",
+   "what": "The ARM64 client track's main line until 2026-10-26; pull requests #3 to #7 were merged into it."
+  },
+  {
+   "name": "archive/volume2-assessment-2026-09-23",
+   "sha": "19082428d6dd5484c34c6a7a2913374d79b167be",
+   "what": "A bookmark of 2026-09-23: the plan for hosted Windows builds. Nothing in the tree names it."
+  },
+  {
+   "name": "armport-evidence/runtime-40247679017",
+   "sha": "e4a060c6a562356d61c377d3046d0ff2a6135e50",
+   "what": "Evidence of one runtime run, 2026-10-25."
+  },
+  {
+   "name": "armport-work/power-receive-observations",
+   "sha": "dd0f0ea454033abf21b84d7e1ad56c0267d927aa",
+   "what": "A work branch of 2026-10-26: a map UI diagnostic."
+  },
+  {
+   "name": "armport/m0-survey",
+   "sha": "bf345400c24f6eb540e72280d54ed51347f1a618",
+   "what": "Milestone M0 of the ARM64 client, pull request #3, merged 2026-10-21."
+  },
+  {
+   "name": "armport/m1-libs",
+   "sha": "2a30338e2af4fd9734b0ba79261df83e0a693886",
+   "what": "Milestone M1 of the ARM64 client, pull request #4, merged 2026-10-22."
+  },
+  {
+   "name": "armport/m2-client",
+   "sha": "3fde1172f48072986aea9d80fe3577c1cfa80d56",
+   "what": "Milestone M2 of the ARM64 client, pull request #5, merged 2026-10-22."
+  },
+  {
+   "name": "armport/m3-atlas",
+   "sha": "02bb76b2ffa984224ad0df9a03292aaf12d9892c",
+   "what": "Milestone M3 of the ARM64 client, pull request #6, merged 2026-10-26."
+  },
+  {
+   "name": "armport/m3-review15",
+   "sha": "396c47010c1480639ab9afe0c80410dc8b771597",
+   "what": "A review round of milestone M3, 2026-10-24."
+  },
+  {
+   "name": "armport/m3-review7",
+   "sha": "7a91b34d956a115940cd4e9c5a58b50415110a71",
+   "what": "A review round of milestone M3, 2026-10-24."
+  },
+  {
+   "name": "armport/m3-review8",
+   "sha": "07c536d7fe5d7748ced9e03845c53b0b3cf907d4",
+   "what": "A review round of milestone M3, 2026-10-24."
+  },
+  {
+   "name": "armport/m4-runtime",
+   "sha": "3a61706794a00b7dd37fac1654a92f74183e05bf",
+   "what": "Milestone M4 of the ARM64 client, pull request #7, merged 2026-10-27."
+  },
+  {
+   "name": "armport/m5-thor",
+   "sha": "b7806a6bdfc3cf159f743786fc9ed6aab94ce801",
+   "what": "Milestone M5 of the ARM64 client, pull request #8 (closed; its commits are in main), 2026-11-02."
+  },
+  {
+   "name": "armport/mapserver-modern-runtime-qualification",
+   "sha": "84c79f336b94442dc151b06df6e993823746154c",
+   "what": "A MapServer runtime qualification, 2026-11-01. armport-modern-runtime.yml starts on a push to it; without the branch that workflow starts by hand only."
+  },
+  {
+   "name": "armport/mapserver-startup-60s",
+   "sha": "1f75894db9117f3567b76d087d7cc5ddce87b3e6",
+   "what": "The MapServer start-up qualification, pull request #9 (closed; its commits are in main), 2026-11-01."
+  },
+  {
+   "name": "armport/performance-path",
+   "sha": "365ab195e29120d1cf2c862a5a5db05a361ed2f9",
+   "what": "The performance plan of 2026-11-02."
+  },
+  {
+   "name": "armport/replay-coverage",
+   "sha": "2fc843e5faa082338f576afd64d71030529ebd33",
+   "what": "Replay work on the ARM64 client, 2026-10-26."
+  },
+  {
+   "name": "armport/replay-npc-architect",
+   "sha": "f69f0edd782857c31023b8c50cca416e5545f83c",
+   "what": "Replay work on the ARM64 client, 2026-10-26."
+  },
+  {
+   "name": "armport/replay-retained-state",
+   "sha": "e6d39d7a56f52ce2ad25e43ed7117389d0e8a0cb",
+   "what": "Replay work on the ARM64 client, 2026-10-26."
+  },
+  {
+   "name": "armport/replay-shortcuts",
+   "sha": "1c91081db8361f6920955c2e96790dd288608cea",
+   "what": "Replay work on the ARM64 client, 2026-10-23."
+  },
+  {
+   "name": "armport/replay-state",
+   "sha": "e49d4065f6966f0de78287739cecfd37a9f36e69",
+   "what": "Replay work on the ARM64 client, 2026-10-24."
+  },
+  {
+   "name": "armport/sampler-review-fix",
+   "sha": "8dc2a66d72477b3c62227e572538b13f0e4f912b",
+   "what": "A review fix of 2026-10-29; the base of pull request #9."
+  },
+  {
+   "name": "armport/server-metrics",
+   "sha": "dd9d755bdfd5914a85bb42144ac3ee4bbaa4852b",
+   "what": "The server timing work of 2026-10-28."
+  },
+  {
+   "name": "claude/consoleport-controller",
+   "sha": "8545a548bb9c0074ab63bd4919e24e1ec7309da4",
+   "what": "The controller layout, pull request #13, merged 2026-12-03."
+  },
+  {
+   "name": "claude/solo-experience-handoff",
+   "sha": "4bbe73f1d14332ddfb5a5dd117ecd7bd27b97816",
+   "what": "The Solo Experience notes, pull request #12, merged 2026-12-25."
+  },
+  {
+   "name": "native-android",
+   "sha": "a0cb32c416e4509153ac9d59b6ef20915ff14484",
+   "what": "The native client experiment, frozen on 2026-10-21; its files are the native-android folder of main."
+  },
+  {
+   "name": "x86-track",
+   "sha": "9066aebb1ac95ececa1e9d1f6b11f33f741ea7fe",
+   "what": "The x86 track's line and the base of pull request #11; main has held all of it since 2026-12-25."
+  },
+  {
+   "name": "x86/perf-round2",
+   "sha": "2cdcc16142da5ba94cfd99fc02794e66938e1a03",
+   "what": "Performance round 2, 2026-11-03."
+  },
+  {
+   "name": "x86/probe-100",
+   "sha": "dc164a523dc77789a3832189cb81543aa8db3969",
+   "what": "A CI probe of 2026-12-03."
+  },
+  {
+   "name": "x86/probe-1404",
+   "sha": "2390bf03f022d6c11caed9a9f9f2b9c57f005c26",
+   "what": "A CI probe of 2026-12-09 (14.0.4)."
+  }
+ ]
+}
