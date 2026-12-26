@@ -1306,7 +1306,10 @@ jobs:
           mkdir -p out/server-donors/thor
           curl -fL --retry 3 -o out/server-donors/thor/COH-Atlas-Gameplay-0.13.36.apk \
             https://github.com/Russianranger/coh-android/releases/download/coh-atlas-gameplay-v0.13.36/COH-Atlas-Gameplay-0.13.36.apk
-          python3 tools/android/interactive/map_startup_inputs.py \
+          # Only the two animation files: map_startup_inputs.py also fetches the 0.13.31 APK, whose release
+          # is gone since the cleanup of 2026-12-25 and which this build never read. With a cold cache that
+          # download stopped the build (run 51972055913, HTTP 404).
+          python3 tools/android/interactive/metrics_animation_inputs.py \
             --output out/map-startup-inputs --cache out/map-startup-cache
       - name: Authenticate both donors and execute exact prepared-source controls
         run: |
