@@ -623,7 +623,7 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
-## Housekeeping, 2026-12-25: everything on `main`; 122 old releases deleted from a reviewed list, seven kept
+## Housekeeping, 2026-12-25: everything on `main`; 122 old releases deleted from a reviewed list, seven kept; 180 old workflows archived
 
 **Owner, 2026-12-25 16:02 and 16:36 EST.** "Let's focus on housekeeping first, I would like this on main and want to
 clean up my releases since I have a lot of them", then yes to: bring in pull request #12's document, move `main` and
@@ -637,8 +637,9 @@ could move by a plain push: no merge commit, no force. 32 branches are wholly co
 commits of their own (27 `codex/` experiments). 191 workflow files: the release chain uses six (`armport-build`,
 `armport-app-runtime`, `armport-thor-apk`, `armport-external-maps-dbserver`, `armport-pinned-inputs`,
 `armport-zone-beacons`); 180 belong to the two frozen tracks, and 19 of those can start on a push to `main` that lacks
-`[skip ci]` (9 name `main`, 10 have path filters only); none is scheduled. 74 test files under
-`tools/android/interactive` read those old workflow files. 129 releases with 67.0 GB of files.
+`[skip ci]` (9 name `main`, 10 have path filters only); none is scheduled. 74 files under
+`tools/android/interactive` name those old workflow files (12 tests and 62 scripts; I first wrote "74 test files read
+them", which was wrong: see below). 129 releases with 67.0 GB of files.
 
 **`main`.** Pull request #12's branch (`claude/solo-experience-handoff`: one commit, `docs/solo_experience_handoff.md`, 921 lines of
 2026-11-25, which keeps the notes the owner supplied word for word) was merged into the working branch as `5e0104cc5`. On
@@ -702,11 +703,71 @@ holds file 588984151; the seven hold the same files as before the cleanup by id,
 the latest release is 14.0.21; 128 tags. Lesson for any later tool that edits a release: send the tag name with
 every change, and `draft: true` for a draft.
 
-**Open.** As proposed to the owner, each waiting for his word: the 180 old workflows and their tests into an archive
-folder (358 links in 121 files now point at deleted releases: old handoff text, evidence files, those workflows and
-the 44 per-version APK builders under `tools/android/interactive`; nothing the current chain calls), the 32 contained branches
-(this session may not delete a branch), `README.md` and `ROADMAP.md` (both describe October), the 72 test sheets out of
-the root, `STATUS.md` as 40 short lines, the 101 failures and 71 errors of the large suite, one full chain as proof.
+**Old workflows, test sheets, README and roadmap (owner, 19:15 EST: "Yes, move onto the next housekeeping part").**
+- *Workflows.* The 180 files that are not `armport-*` (91 `native-*`, 71 `android-*`, 18 others) moved, unchanged, to
+  `archive/workflows` (`archive/README.md`); 12 `armport-*` stay, and none has a trigger that `main` matches, a schedule,
+  or a call of a moved workflow.
+- *What the chain reaches.* From the 12 workflows and the 136 test files they run, following imports by name, files loaded
+  by path and every string that names a tracked file: 654 files (`scratch/hk/step3/closure3.py`). Four name a moved
+  workflow and none opens it: `armport/notes/M3-PLAN.md`, one evidence record, and `generate_atlas_beacons.py` and
+  `test_zone_beacons.py`, which carry the path as the record of a past run (unchanged). With only the move in place
+  `armport/tests` (941) and `tools/android` (210) passed. **My first list (279 files) did not follow loads by file path**
+  and missed `tools/android/interactive/build_apk.py`, which `armport/app/interactive_host.py` reaches through four of them.
+- *The old tracks' tests.* I had told the owner "their 74 test files": a miscount (12 test files and 62 scripts mention an
+  old workflow's name). Measured with the files moved: 69 tests in 34 files of `tools/android/interactive` failed with
+  `FileNotFoundError`, 51 on a read in the test and 18 inside `build_apk.py`; none of the 34 is a file a workflow runs.
+  They hold 613 tests and 14 also test modules the build uses, so they stay, and the reads go through the new
+  `tools/android/interactive/archived.py` (`located(path)`: the path, or `archive/workflows/NAME` for a workflow that
+  moved): 45 reads in 29 test files, `build_apk.file_pin` and `checked_file`, two reads in
+  `tools/android/atlasgame/test_qualify_published_server_caches.py`.
+- *A blind spot of the local comparison, closed.* One of the 69 failed only in two subtests. `allsuites.sh` compared
+  FAILED and ERROR lines with the known list and never SUBFAILED ones, so its list of new failures was empty while the
+  count read 103 failed against the known 101. The count gave it away; the script and the known list (now 172 lines:
+  93 failed, 71 errors, 8 subtests) compare subtests too. **Read the count as well as the list.**
+- *`build_apk.py` gets no new import.* My first form put `import archived` at its top; loaded by path that failed
+  (`No module named 'archived'`) and `test_client_interactive_evidence` and `test_client_session_contract` could not
+  load. The local suite caught it before any commit. Final form: `build_apk.located()` returns a path that exists as it
+  is and loads `archived.py` from its own folder only for a path that does not exist.
+- *Guards.* `armport/tests/test_workflows_on_main.py` (4 tests): no file with the name of an archived workflow stands in
+  `.github/workflows` (`native-*`, `android-*` and the 18 other names, listed in the test so that it works in the build
+  job's partial checkout, which has no `archive/`); no `armport-*` workflow is scheduled, lacks a start by hand, or has
+  a push or pull-request trigger that `main` matches; the archive holds the 180. Twelve cases on temporary folders are
+  in the test; eight wrong versions of it each fail. `tools/android/interactive/test_archived.py` (5 tests; five wrong
+  versions of the builder change each fail one).
+- *Another line of work appeared meanwhile.* At 00:30 UTC on 12-26 a branch `steamos` was pushed by another session: one
+  commit on `main` at `4e9bc5214` (`steamos/`, 32 files, and `steamos-client.yml`, which starts on pushes to that branch
+  only; its run 51871187768 passed). The guard as first written allowed only `armport-*` files, so merging that branch
+  into `main` would have turned the Android build's unit tests red; `a85390108` narrowed it before anything was pushed.
+  A workflow that is neither archived nor `armport-*` is not judged. Nothing of that branch was changed or merged; it
+  still has the 180 old workflows in `.github/workflows`, and a merge with `main` keeps them moved (it did not touch them).
+- *Not changed.* The frozen `native-android` tree: 4 of its tests and 42 of its scripts name a moved workflow at the old
+  path; nothing runs them. The release pages of 14.0.20 and 14.0.21 name their sheet without the new folder (this
+  session cannot edit a release).
+- *Test sheets.* The 72 `THOR-TEST-<version>.md` moved from the root to `docs/thor-tests/`; 33 links in them and three
+  in `HANDOFF-X86.md` and `X86-THOR-TEST.md` follow; the release notes name the sheet with its folder from the next
+  release on (`armport-thor-apk.yml`, `test_release_notes.py`). **A new sheet is written to `docs/thor-tests/`.**
+- *README and roadmap.* The old `README.md` (the test apps of September and October) and `ROADMAP.md` (the native
+  experiment, 2026-10-21) are in `docs/history/` with their links corrected. The new README: what the app is and does,
+  install in the app's own order (import the packs, then "Set up / update runtime"), layers, layout, how a release is
+  built, the releases the build needs, tests. The new ROADMAP: the six goals with "done when" and where each stands,
+  what is left, housekeeping.
+- *Checks.* `7a120b1bb` (workflows), `c2c8b05fe` (sheets), `fef24d81d` (README, roadmap), `a85390108` (guard). Local on that tree:
+  `armport/tests` 945 OK, `tools/android` 210 OK, the app's suite 101 failed and 71 errors as known (172 lines compared,
+  subtests included: 0 new, 0 gone; 3,610 passed), javac 244 classes; the build job's 20 guard commands pass in a partial
+  checkout of `a85390108` (945 tests, no `archive/` there). Pushed 2026-12-26 about 01:29 UTC by plain pushes: the working
+  branches and `main` `4e9bc5214..a85390108`; every commit carries `[skip ci]` and no workflow started (the newest run
+  stayed 51871187768, the other session's). Read back: 12 files in `.github/workflows` on `main`, 180 in
+  `archive/workflows`, 14 files in the root (86 before). **No build has run since the releases were cleaned or since
+  this move; the next chain is the proof.**
+
+**Open.** Each waits for the owner's word: one full chain on the cleaned repository without publishing (the proof;
+about 2 h 15 min for build, runtime stage and dry APK, 4 h with all four runtime stages); the 32 contained branches (this
+session may not delete a branch) and the 31 with commits of their own; `STATUS.md` in a shorter form; the app's large
+suite (101 failures and 71 errors in 37 test files that no build runs; most belong to the 44 per-version APK builders,
+whose donors are deleted releases: 358 links in 121 files point at those); the working branch's name (two workflows name
+`x86/perf-round3`); `ARMPORT.md`, `PORT-PLAN.md`, `SHORT-HANDOFF.md` and `X86-THOR-TEST.md` to `docs/history/`. Seen and
+left alone: five of the 12 kept workflows last ran in October and November (`armport-reference`, `-modern-runtime`,
+`-range-discovery`, `-shaders`, `-symbolize`), and `armport/modern-runtime/test_modern_runtime.py` has 3 errors at this head.
 
 ## 14.0.21 (136): the Keyboard box, traders for more items, the vendor as pictures, teammates' share, store accolades, the merit box, second screen powers, the hero to get ready
 
