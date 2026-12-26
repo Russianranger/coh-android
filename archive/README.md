@@ -37,7 +37,7 @@ these workflows at the old path. Nothing runs them.
 Move it back: `git mv archive/workflows/NAME.yml .github/workflows/NAME.yml`. Four of them
 call another of these files by its path (`uses: ./.github/workflows/...`), so those go
 back together. `armport/tests/test_workflows_on_main.py` then has to be told about it:
-it fails while a file that is not `armport-*` stands in `.github/workflows`.
+it fails while a file with the name of an archived workflow stands in `.github/workflows`.
 Most of them need inputs that no longer exist. Workflow artifacts expire after 90 days,
 and the releases of every version before 14.0.20 were deleted on 2026-12-25; of the old
 versions only the 0.13.36 APK is kept, because every later APK is built on top of it.
