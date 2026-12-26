@@ -188,6 +188,7 @@ class ThePlan(unittest.TestCase):
         self.assertIn('stays   later', text)
         self.assertIn('contained, 99 behind', text)
         self.assertIn('3 commits of its own, 12 behind', text)
+        self.assertIn('stays   %-48s %s  1 commit of its own, 5 behind' % ('other-line', sha(8)[:9]), text)
 
     def test_a_listed_branch_that_moved_is_left_alone(self):
         def moved(live):

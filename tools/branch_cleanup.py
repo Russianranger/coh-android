@@ -236,7 +236,7 @@ def describe(plan, doing):
         if state is None:
             words = 'not compared'
         elif state['ahead']:
-            words = '%d commits of its own, %d behind' % (state['ahead'], state['behind'])
+            words = '%d commit%s of its own, %d behind' % (state['ahead'], '' if state['ahead'] == 1 else 's', state['behind'])
         else:
             words = 'contained, %d behind' % state['behind']
         lines.append('  stays   %-48s %s  %s' % (item['branch']['name'], item['branch']['sha'][:9], words))
