@@ -195,6 +195,23 @@
    "tree_sha256": "cf6cbe5c09baea320dfd8410d312e2617a750d45be189b2ed2f1b6fcebd8e12b"
   },
   {
+   "artifact": "coh-gpu-a8xx-package",
+   "bytes": 3171516,
+   "files": 2,
+   "parts": [
+    {
+     "asset_id": 947205322,
+     "bytes": 3184640,
+     "name": "coh-gpu-a8xx-package-51962072138.tar.000",
+     "sha256": "41b4b16b26c3699ea64dadabe5155c1b198faa5695706a42b0fb23a865f591e3"
+    }
+   ],
+   "run_id": 51962072138,
+   "tar_bytes": 3184640,
+   "tar_sha256": "41b4b16b26c3699ea64dadabe5155c1b198faa5695706a42b0fb23a865f591e3",
+   "tree_sha256": "a484197afe51fd97ca2ae0ff75952955571a30849906ef22b2016b40192f98cd"
+  },
+  {
    "artifact": "coh-navigation-maps",
    "bytes": 102389,
    "files": 2,
