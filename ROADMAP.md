@@ -43,6 +43,8 @@ Done on 2026-12-25 and 26:
   they cannot start.
 - The test sheets are under `docs/thor-tests/`; the README and this file describe the
   present, and their October versions are in `docs/history/`.
+- 30 old branches that `main` wholly contained were deleted from a reviewed list; 35
+  branches remain.
 - A build chain at the cleaned repository passed without publishing (build, one runtime
   stage, the APK as a dry run; 2026-12-26). It used the build caches, so the restore of
   the game data from its release file was not exercised.
@@ -51,9 +53,7 @@ Left:
 
 - The app's large test suite (`tools/android/interactive`): 101 failures and 71 errors, in 37
   test files that no build runs. They have not been sorted into repair or remove.
-- 30 branches that are wholly contained in `main` are listed for deletion; a dry run
-  printed the list (2026-12-26) and nothing is deleted before the owner's word.
-- 31 branches with commits of their own.
+- 31 branches with commits of their own (27 of them `codex/` experiments).
 - `STATUS.md` in a shorter form.
 
 ## Not in scope

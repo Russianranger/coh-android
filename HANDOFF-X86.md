@@ -623,7 +623,7 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
-## Housekeeping, 2026-12-25: everything on `main`; 122 old releases deleted from a reviewed list, seven kept; 180 old workflows archived; a proof chain; 30 branches listed
+## Housekeeping, 2026-12-25: everything on `main`; 122 old releases deleted from a reviewed list, seven kept; 180 old workflows archived; a proof chain; 30 old branches deleted
 
 **Owner, 2026-12-25 16:02 and 16:36 EST.** "Let's focus on housekeeping first, I would like this on main and want to
 clean up my releases since I have a lot of them", then yes to: bring in pull request #12's document, move `main` and
@@ -810,15 +810,26 @@ workflow run in dry mode only).**
   `tools/android` 210 OK, the app's suite at its known 101 failed and 71 errors, javac 244; the build job's 20 guards pass
   in a partial checkout.
 
-**Open.** Each waits for the owner's word: deleting the 30 listed branches (mode `delete`, `delete 30 branches`), and
-whether `archive/native-evidence-2026-10-20` goes too; the 31 branches with commits of their own; a chain on a branch without
-caches, the only thing that would exercise the restore from the draft release; `STATUS.md` in a shorter form; the app's large
-suite (101 failures and 71 errors in 37 test files that no build runs; most belong to the 44 per-version APK builders,
-whose donors are deleted releases: 358 links in 121 files point at those); the working branch's name (two workflows name
-`x86/perf-round3`); `ARMPORT.md`, `PORT-PLAN.md`, `SHORT-HANDOFF.md` and `X86-THOR-TEST.md` to `docs/history/`. Seen and
-left alone: five of the 12 `armport-*` workflows of the release track last ran in October and November (`armport-reference`,
-`-modern-runtime`, `-range-discovery`, `-shaders`, `-symbolize`), and `armport/modern-runtime/test_modern_runtime.py` has 3
-errors at this head.
+**The 30 branches deleted (owner, 22:49 EST: "Yes, delete the 30 branches listed in branch-cleanup-list.md").** A plan made
+here just before read the same: 30 to delete, no problem. Run 51892894733 on `main` at `295b0d714`, mode `delete`,
+confirmation `delete 30 branches` (03:51 to 03:54 UTC on 12-26): job `plan` passed; job `delete` deleted the 30, none had
+moved, none was refused, and its look afterwards found nothing wrong. So the workflow's token (`contents: write`) may delete
+a branch. Checked from outside the tool: 65 to 35 branches; the 30 that are gone are exactly the 30 listed, and each stood
+on its listed commit; no other branch moved or appeared; `main`, the two working branches, `steamos` and
+`archive/native-evidence-2026-10-20` stand where they stood (the owner answered for the 30 only, so that one stays); all 30
+commits are ancestors of `main` in git here; 128 tags, 7 releases, latest 14.0.21; pull requests #7 and #12 still show
+their branches' commits. To put one back: `git push origin <commit>:refs/heads/<name>`, with the commit from
+`armport/housekeeping/branch-cleanup.json`.
+
+**Open.** Each waits for the owner's word: the 31 branches with commits of their own (27 `codex/`, three x86 trials; `steamos`
+is another session's work); a chain on a branch without caches, the only thing that would exercise the restore from the
+draft release; `STATUS.md` in a shorter form; the app's large suite (101 failures and 71 errors in 37 test files that no
+build runs; most belong to the 44 per-version APK builders, whose donors are deleted releases: 358 links in 121 files point
+at those); the working branch's name (two workflows name `x86/perf-round3`); `ARMPORT.md`, `PORT-PLAN.md`,
+`SHORT-HANDOFF.md` and `X86-THOR-TEST.md` to `docs/history/`. Seen and left alone: five of the `armport-*` workflows of the
+release track last ran in October and November (`armport-reference`, `-modern-runtime`, `-range-discovery`, `-shaders`,
+`-symbolize`), and seven have a push trigger that now matches no branch; `armport/modern-runtime/test_modern_runtime.py`
+has 3 errors at this head.
 
 ## 14.0.21 (136): the Keyboard box, traders for more items, the vendor as pictures, teammates' share, store accolades, the merit box, second screen powers, the hero to get ready
 
