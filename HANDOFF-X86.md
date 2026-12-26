@@ -659,6 +659,35 @@ Odin 3.
   chip, `onTimeout`. 2: a second driver package for the 8xx from pinned sources, chosen by chip id, the Thor's driver
   untouched. 3: the game on the GPU. 4: fallbacks. 5: a newer FEX if needed.
 
+## Build fix, 2026-12-26: one job of the build downloaded from a release the cleanup had deleted
+
+**Owner, 2026-12-26 12:57 EST:** yes to this fix on `main` and the two x86 working branches, as one small commit with
+no release.
+
+- **What broke.** `armport-build.yml`, job `server-metrics-source`, ran `tools/android/interactive/map_startup_inputs.py`,
+  which downloads `COH-Atlas-Gameplay-0.13.31.apk` from release `coh-atlas-gameplay-v0.13.31` whenever the job's cache
+  (`armport-metrics-animation-inputs-465d…`) is cold. The release cleanup of 2026-12-25 (next section) deleted that
+  release; its reviewed list did not catch this reference. The job never read that APK: `server_metrics_producer.py
+  stage` takes `server-animations.pigg` and `server-animation-manifest.json`, members of the Base part of
+  `coh-assets-v1.0.0`.
+- **How it showed.** The first build on a branch without caches: run 51972055913 on `odin3` (2026-12-26). Every client
+  and server job passed, then this job stopped with "HTTP Error 404: Not Found". The proof chain of 2026-12-26
+  (51886672353 on `x86/perf-round1`) had passed on a warm cache, and so would every build here until its cache had
+  gone a week unused.
+- **The fix.** `tools/android/interactive/metrics_animation_inputs.py` stages only the two files, with
+  `map_startup_inputs`'s own `download`, `checked` and pins, into the same folders, and the job calls it.
+  `map_startup_inputs.py` is unchanged: its bytes (`4569c16039…`) are named by recorded evidence under
+  `native-android/`. `armport/tests/test_metrics_animation_inputs.py` (6 tests) also holds that the three chain
+  workflows name no release of this repository other than `coh-atlas-gameplay-v0.13.36` and `coh-assets-v1.0.0`.
+- **Checked.** The other names of deleted releases in the tree are in the per-release builders under
+  `tools/android/interactive/` (`build_client_*_apk.py` and their kind), which no chain workflow and no script of
+  `armport/app` or `armport/scripts` runs. On `odin3` the same change is
+  `f7c6ffc3b`; its build 51984926737 ran the fixed job with a cold cache ("Cache not found for input keys"): the
+  Base part was downloaded, both files were staged against their pins, the stage step ended `stage_complete`, and
+  the job passed in 2 min 11 s.
+- **Checks.** armport/tests 992 OK; tools/android 210 OK; interactive 101 failed / 71 errors (the known state; one
+  known process-scan test failed in the full run and passes alone); javac 244 classes; sparse guards failed: 0.
+
 ## Housekeeping, 2026-12-25: everything on `main`; 122 old releases deleted from a reviewed list, seven kept; 180 old workflows archived; a proof chain; 30 old branches deleted
 
 **Owner, 2026-12-25 16:02 and 16:36 EST.** "Let's focus on housekeeping first, I would like this on main and want to
