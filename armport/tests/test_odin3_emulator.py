@@ -407,7 +407,14 @@ class TheWorkflow(unittest.TestCase):
             self.assertNotIn(word, text)
         self.assertEqual(text.count('persist-credentials: false'), 2)
         self.assertEqual(re.findall(r'uses: (\S+)', text),
-                         ['actions/checkout@v4', 'actions/checkout@v4', 'actions/setup-java@v4', 'actions/upload-artifact@v4'])
+                         ['actions/checkout@v4', 'actions/checkout@v4', 'actions/setup-java@v4', 'android-actions/setup-android@v3',
+                          'actions/upload-artifact@v4'])
+        # sdkmanager and avdmanager come from the same action, with the same options, as in the APK workflow.
+        apk_workflow = WORKFLOW.with_name('armport-thor-apk.yml')
+        setup = '      - uses: android-actions/setup-android@v3\n        with: {packages: platform-tools, log-accepted-android-sdk-licenses: false}\n'
+        self.assertIn(setup, text)
+        if apk_workflow.is_file():
+            self.assertIn(setup, apk_workflow.read_text())
 
     def test_what_it_compares_is_pinned(self):
         text = self.text
