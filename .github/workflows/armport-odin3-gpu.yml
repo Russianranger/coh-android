@@ -1,0 +1,161 @@
+name: ArmPort Odin 3 GPU package
+# The app ships one Vulkan driver package, hardware-renderer.zip: Turnip from Mesa 26.0.0 with a
+# probe that accepts the Thor's Adreno 740 only. The AYN Odin 3 has an Adreno 830, which that
+# Mesa does not support. This workflow builds a second package beside the first,
+# hardware-renderer-a8xx.zip, from tools/android/gpu-runtime/a8xx: Turnip from the Mesa release
+# pinned there, built in the same pinned Debian image as the first package, with a probe that
+# accepts the chips its lock file lists. The Thor's package is not rebuilt or changed.
+#
+# discover (the default, and what a push of this file runs) builds nothing: it runs the recipe's
+# tests and prints what the pinned Mesa URL serves, so a new pin can be checked before it is
+# written into lock.json. build makes the package, checks both ELF files against the guest's
+# exact base system and uploads the package as an artifact. build-and-shim also runs the checks
+# that need no GPU (Mesa's DRM shim; shim_check.py); those steps may fail without failing the
+# package.
+#
+# What no run here can show: that the driver draws correctly on an Adreno 830, at what speed,
+# or anything about the KGSL kernel interface. No device is involved, nothing is published,
+# no release and no APK is touched. Two compiler processes at most (ninja -j2).
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: discover prints what the pinned sources serve; build makes the package; build-and-shim adds the no-GPU checks
+        type: choice
+        options: [discover, build, build-and-shim]
+        default: discover
+  push:
+    branches: ['odin3']
+    paths: ['.github/workflows/armport-odin3-gpu.yml']
+permissions:
+  contents: read
+concurrency:
+  group: armport-odin3-gpu
+  cancel-in-progress: false
+env:
+  MODE: ${{ inputs.mode || 'discover' }}
+  DONOR_ASSET_ID: '635975286'
+jobs:
+  sources:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          lfs: false
+          sparse-checkout: |
+            /tools/android/gpu-runtime/
+            /tools/android/interactive/package_client_gpu_runtime.py
+            /tools/package_reference_runtime.py
+            /android/runtime-lock.json
+            /android/guest/
+            /armport/tests/test_gpu_a8xx_package.py
+            /.github/workflows/armport-odin3-gpu.yml
+          sparse-checkout-cone-mode: false
+      - name: The recipe's own tests
+        run: python3 -m unittest discover -s armport/tests -p 'test_gpu_a8xx_package.py' -v
+      - name: What the pinned Mesa URL serves (a difference fails every mode but discover)
+        run: python3 tools/android/gpu-runtime/a8xx/package.py discover || [ "$MODE" = discover ]
+  package:
+    needs: sources
+    if: inputs.mode == 'build' || inputs.mode == 'build-and-shim'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          lfs: false
+          sparse-checkout: |
+            /tools/android/gpu-runtime/
+            /tools/android/interactive/package_client_gpu_runtime.py
+            /tools/package_reference_runtime.py
+            /android/runtime-lock.json
+            /.github/workflows/armport-odin3-gpu.yml
+          sparse-checkout-cone-mode: false
+      - name: Download the public 0.13.36 donor APK (the Windows probe is taken from its driver package)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/donor"
+          gh api -H 'Accept: application/octet-stream' \
+            "repos/${GITHUB_REPOSITORY}/releases/assets/${DONOR_ASSET_ID}" > "$RUNNER_TEMP/donor/COH-Atlas-Gameplay-0.13.36.apk"
+          echo "14d88da1796d155dc1b98e45ac642c7702ff3286e7ef0f2a0772f8e48693b12f  $RUNNER_TEMP/donor/COH-Atlas-Gameplay-0.13.36.apk" | sha256sum -c -
+      - name: Build the driver and the probe in the pinned image, check them, write the package
+        run: >-
+          python3 tools/android/gpu-runtime/a8xx/package.py build
+          --output out/gpu-a8xx
+          --repository-commit "$GITHUB_SHA"
+          --run-url "https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          --donor-apk "$RUNNER_TEMP/donor/COH-Atlas-Gameplay-0.13.36.apk"
+      - name: Check the package again from its folder alone
+        run: python3 tools/android/gpu-runtime/a8xx/package.py verify --directory out/gpu-a8xx --repository-commit "$GITHUB_SHA"
+      - name: What the package holds
+        run: |
+          ls -l out/gpu-a8xx
+          sha256sum out/gpu-a8xx/*
+          python3 - <<'PY'
+          import json, zipfile
+          archive = zipfile.ZipFile('out/gpu-a8xx/hardware-renderer-a8xx.zip')
+          for entry in archive.infolist():
+              print('%-40s %10d' % (entry.filename, entry.file_size))
+          receipt = json.loads(archive.read('hardware-renderer-build-input.json'))
+          evidence = receipt['container_build']['mesa_source_evidence']
+          for name, record in evidence.items():
+              if isinstance(record, dict):
+                  print('==', name, {key: record.get(key) for key in ('present', 'bytes', 'matching_lines')})
+                  for line in record.get('lines', [])[:120]:
+                      print('   ', line)
+              else:
+                  print('==', name, record)
+          print('chip table:', json.dumps(receipt['binary_checks']['chip_table'], sort_keys=True))
+          driver = receipt['binary_checks']['libvulkan_freedreno.so']
+          print('driver needs:', driver['elf']['needed'])
+          print('driver symbol versions:', json.dumps(driver['elf']['version_needs'], sort_keys=True))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coh-gpu-a8xx-package
+          path: out/gpu-a8xx/
+          if-no-files-found: error
+          retention-days: 90
+      - name: 'Shim: a second Turnip with the msm back end and Mesa''s no-op DRM shim'
+        if: inputs.mode == 'build-and-shim'
+        continue-on-error: true
+        run: python3 tools/android/gpu-runtime/a8xx/package.py shim --output out/gpu-a8xx-shim
+      - name: 'Shim: the guest''s exact base system as a container'
+        if: inputs.mode == 'build-and-shim'
+        continue-on-error: true
+        run: |
+          python3 tools/android/interactive/package_client_gpu_runtime.py download-base --output out/gpu-base/rootfs.tar.gz
+          docker import --platform linux/arm64 out/gpu-base/rootfs.tar.gz coh-guest-base:local
+      - name: 'Shim: Vulkan device and the guest''s own OpenGL layer on the new Turnip, no GPU'
+        if: inputs.mode == 'build-and-shim'
+        continue-on-error: true
+        run: |
+          mkdir -p out/shim-results && chmod 777 out/shim-results
+          docker run --rm --platform linux/arm64 \
+            -v "$PWD/out/gpu-a8xx-shim:/shim:ro" \
+            -v "$PWD/tools/android/gpu-runtime/a8xx:/src:ro" \
+            -v "$PWD/out/shim-results:/results" \
+            coh-guest-base:local /usr/bin/python3 /src/shim_check.py --shim /shim --output /results/shim-check.json
+          python3 - <<'PY'
+          import json
+          results = json.load(open('out/shim-results/shim-check.json'))
+          print(json.dumps(results['comparison'], indent=1, sort_keys=True))
+          for chip, record in results['chips'].items():
+              print('== chip', chip)
+              print('   vulkan:', json.dumps(record['vulkan'].get('result'), sort_keys=True))
+              print('   vulkan stderr:', record['vulkan'].get('stderr', '')[-600:])
+              print('   opengl:', json.dumps(record['opengl'].get('result'), sort_keys=True))
+              print('   opengl stderr:', record['opengl'].get('stderr', '')[-600:])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: inputs.mode == 'build-and-shim' && always()
+        continue-on-error: true
+        with:
+          name: coh-gpu-a8xx-shim-check
+          path: out/shim-results/
+          if-no-files-found: warn
+          retention-days: 30
