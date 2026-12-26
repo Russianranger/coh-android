@@ -23,12 +23,18 @@ class Prefix:
 
     def environment(self, **extra):
         value = clean_environment()
-        value.update(WINEPREFIX=str(self.path), WINEARCH='win64', WINEDEBUG='err+all,fixme-all',
-                     # No menu entries on the Deck's desktop, no .NET or browser downloads, no debugger window.
-                     WINEDLLOVERRIDES='winemenubuilder.exe,mscoree,mshtml=;winedbg.exe=')
-        if not self.screen:
+        # No menu entries on the Deck's desktop, no .NET or browser downloads, no debugger window.
+        off = 'winemenubuilder.exe,mscoree,mshtml=;winedbg.exe='
+        if self.screen:
+            # Controllers come through SDL. It hides the one Steam makes for a game unless this says not to; Steam may
+            # say so itself, but without it there is no controller. And it would take the Deck's own controls as a
+            # second one, on the desktop beside the mouse and the keys Steam makes of them there.
+            value.update(SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD='1', SDL_JOYSTICK_HIDAPI_STEAMDECK='0')
+        else:
+            off += ';winebus.sys='  # the servers leave the controllers alone
             for name in ('DISPLAY', 'WAYLAND_DISPLAY'):
                 value.pop(name, None)
+        value.update(WINEPREFIX=str(self.path), WINEARCH='win64', WINEDEBUG='err+all,fixme-all', WINEDLLOVERRIDES=off)
         value.update({name: str(text) for name, text in extra.items()})
         return value
 

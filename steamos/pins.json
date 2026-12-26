@@ -12,8 +12,8 @@
   "client": {
    "label": "PC client",
    "path": "client/coh-client-x86_64.tar.xz",
-   "bytes": 7314776,
-   "sha256": "ba27c61ae006c2720ef250b04c43f3c005dc2b518c8c12396c4f6186712a4792"
+   "bytes": 7312260,
+   "sha256": "841e4cf083d0892d1bb4a2e127ec5b27d4aef433a360f0289db1fe90a875446a"
   },
   "wine": {
    "label": "Wine 11.0",

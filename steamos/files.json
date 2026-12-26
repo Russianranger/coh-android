@@ -7,15 +7,15 @@
   },
   "pins.json": {
    "bytes": 3596,
-   "sha256": "d36d6e5b37fa981da9036467181f172b2e754c8e02943cdacd27525f32f8f786"
+   "sha256": "aa2cb4db87ce6b5ef8435af4823b86049e0a1fd3acf0306a24f4161dbec8a018"
   },
   "README.md": {
    "bytes": 6637,
    "sha256": "666d86377720efee1913ab7dd053f60f6fc0da62a23b495b078fe4c523dc5d1d"
   },
   "client/coh-client-x86_64.tar.xz": {
-   "bytes": 7314776,
-   "sha256": "ba27c61ae006c2720ef250b04c43f3c005dc2b518c8c12396c4f6186712a4792"
+   "bytes": 7312260,
+   "sha256": "841e4cf083d0892d1bb4a2e127ec5b27d4aef433a360f0289db1fe90a875446a"
   },
   "server/doors.db.xz": {
    "bytes": 92144,
@@ -26,8 +26,8 @@
    "sha256": "de800a18ab9f37c50ff272258a21d9b81aef21523e6616ddfbabf10ad114a4b4"
   },
   "coh/client.py": {
-   "bytes": 8469,
-   "sha256": "98c4b28d2f8a5dfa19a2c3def7ef1cefbd7bc033b481fc43e2eea715e88c722b"
+   "bytes": 8724,
+   "sha256": "5362a4fda783b7f3483cb657035348b9623323500c0950f1d7d02ddcc780415c"
   },
   "coh/common.py": {
    "bytes": 5599,
@@ -62,8 +62,8 @@
    "sha256": "aa187f55c653b138dcbdae3dd82ffe655e1cf58ccdce856a0f1a0711144fe7c9"
   },
   "coh/report.py": {
-   "bytes": 14003,
-   "sha256": "7c62ececa6196cf99fa7469a7e6e5c425015ce67f1668b0b140661dee9724a07"
+   "bytes": 14337,
+   "sha256": "37392dc28e6a3f65fb6b6d55d75a3cb549eb6a1fd715be5d05f04b8392988202"
   },
   "coh/servers.py": {
    "bytes": 13455,
@@ -90,8 +90,8 @@
    "sha256": "82c0889658c762a7d1f5a64cc5ed5771635838750d9b7a0eece7d1a6a0880736"
   },
   "coh/wine.py": {
-   "bytes": 4775,
-   "sha256": "794e206ea4a85976f85cfc5ca4dbdc3d70f0cb56d2f0a98282cd733b50febb8a"
+   "bytes": 5291,
+   "sha256": "6bc35009baa905036347834033e2d5850523f8cfc5d6ddeafca5f44cf73ee8b8"
   },
   "coh/zones.py": {
    "bytes": 21371,

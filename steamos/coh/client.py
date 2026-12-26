@@ -15,10 +15,13 @@ STDIO = CLIENT / 'armport_stdio.txt'
 LAYOUTS = SAVES / 'controller'  # consoleport.json, as the Thor app has it, and one for each hero that has its own
 KEYBOARD = RUN / 'keyboard'     # the game makes this file when somebody wants to type
 REGISTRY = RUN / 'game.reg'
-# Two questions the game does not have to ask at its start: whether to go into its "safe mode", when the last start did
-# not finish, and, once, whether to use its heaviest graphics. "Yes" there would undo what the launcher sets.
-ANSWERED = (b'REGEDIT4\r\n\r\n[HKEY_CURRENT_USER\\Software\\Cryptic\\CoH]\r\n'
-            b'"GameProgress"=-\r\n"ShowLoginDialog"="1"\r\n')
+# What is in the registry at every start. Two questions the game does not have to ask: whether to go into its "safe
+# mode", when the last start did not finish, and, once, whether to use its heaviest graphics; "yes" there would undo what
+# the launcher sets. And Wine takes every controller through SDL, as one the game knows, none of them raw.
+AT_START = (b'REGEDIT4\r\n\r\n[HKEY_CURRENT_USER\\Software\\Cryptic\\CoH]\r\n'
+            b'"GameProgress"=-\r\n"ShowLoginDialog"="1"\r\n\r\n'
+            b'[HKEY_LOCAL_MACHINE\\System\\CurrentControlSet\\Services\\winebus]\r\n'
+            b'"DisableHidraw"=dword:00000001\r\n')
 NATIVE = (1280, 800)
 SIZES = ((800, 600), (1024, 768), (1280, 720), (1280, 800), (1280, 960), (1600, 900), (1920, 1080), (1920, 1200))
 
@@ -99,7 +102,7 @@ class Game:
         STDIO.unlink(missing_ok=True)
         KEYBOARD.unlink(missing_ok=True)
         LAYOUTS.mkdir(parents=True, exist_ok=True)
-        REGISTRY.write_bytes(ANSWERED)
+        REGISTRY.write_bytes(AT_START)
         self.prefix.run(['reg', 'import', windows_path(REGISTRY), '/reg:64'], check=False, timeout=60)
         self.child = Child('game', [PROGRAM, './CityOfHeroes.exe', '-fullscreen', '1' if full_screen else '0',
                                     '-screen', str(width), str(height), '-showfps', '1', '-verbose', '1', '-maxfps', str(fps_cap),

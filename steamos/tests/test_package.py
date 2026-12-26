@@ -21,7 +21,7 @@ SCRATCH = tempfile.TemporaryDirectory(prefix='coh-tests-')
 os.environ['COH_HOME'] = SCRATCH.name
 sys.path.insert(0, str(HERE))
 
-from coh import client, common, fetch, options, paths, report, servers, setup, steam, unpack, zones  # noqa: E402
+from coh import client, common, fetch, options, paths, report, servers, setup, steam, unpack, wine, zones  # noqa: E402
 
 
 def pin(raw, name='pack.bin', port=0):
@@ -680,11 +680,26 @@ class TheStartOfTheGame(unittest.TestCase):
         self.assertNotIn('COH_PAD_ALONE', self.surroundings(XDG_CURRENT_DESKTOP='KDE'))
         self.assertNotIn('COH_PAD_ALONE', self.surroundings())
 
-    def test_the_game_asks_nothing_at_its_start(self):
+    def test_what_the_registry_gets_at_the_start(self):
         """regedit's format: an old one that needs no UTF-16, lines that end as Windows wants them, a value to delete."""
-        lines = client.ANSWERED.decode('ascii').split('\r\n')
-        self.assertEqual(lines[:3], ['REGEDIT4', '', '[HKEY_CURRENT_USER\\Software\\Cryptic\\CoH]'])
-        self.assertEqual(sorted(lines[3:]), ['', '"GameProgress"=-', '"ShowLoginDialog"="1"'])
+        text = client.AT_START.decode('ascii')
+        self.assertNotIn('\n', text.replace('\r\n', ''))
+        head, game, controllers = text.split('\r\n\r\n')
+        self.assertEqual(head, 'REGEDIT4')
+        self.assertEqual(game.split('\r\n'), ['[HKEY_CURRENT_USER\\Software\\Cryptic\\CoH]', '"GameProgress"=-',
+                                              '"ShowLoginDialog"="1"'])
+        self.assertEqual(controllers.split('\r\n'), ['[HKEY_LOCAL_MACHINE\\System\\CurrentControlSet\\Services\\winebus]',
+                                                     '"DisableHidraw"=dword:00000001', ''])
+
+    def test_the_game_gets_steams_controller_and_the_servers_none(self):
+        """SDL hides 28de:11ff without the first; on the desktop it would take the Deck's own controls without the second."""
+        with mock.patch.dict(os.environ, {'SDL_GAMECONTROLLER_IGNORE_DEVICES': '0x28de/0x1205', 'DISPLAY': ':1'}, clear=True):
+            game, servers_ = wine.client_prefix().environment(), wine.server_prefix().environment()
+        self.assertEqual((game['SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD'], game['SDL_JOYSTICK_HIDAPI_STEAMDECK']), ('1', '0'))
+        self.assertEqual(game['SDL_GAMECONTROLLER_IGNORE_DEVICES'], '0x28de/0x1205')
+        self.assertNotIn('winebus', game['WINEDLLOVERRIDES'])
+        self.assertIn('winebus.sys=', servers_['WINEDLLOVERRIDES'].split(';'))
+        self.assertNotIn('DISPLAY', servers_)
 
 
 class TheDoorList(unittest.TestCase):

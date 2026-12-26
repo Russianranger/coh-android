@@ -71,15 +71,39 @@ static struct {
                                 // short press would otherwise fall between two frames
 } s_reader;
 
-// A thread of its own, 250 times a second: a controller that comes or goes must not stop the game.
+static int in_use(const XPad *pad)
+{
+    return pad->buttons || pad->lt > 60 || pad->rt > 60 || abs(pad->lx) > 14000 || abs(pad->ly) > 14000
+        || abs(pad->rx) > 14000 || abs(pad->ry) > 14000;
+}
+
+// A thread of its own, 250 times a second: a controller that comes or goes must not stop the game. Of several the one
+// somebody uses counts: a Deck in its dock has its own and the one on the sofa.
 static unsigned WINAPI reader(void *unused)
 {
-    int slot = 0, wait = 0;
-    XState state;
+    int slot = 0, other = 0, round = 0, wait = 0;
+    DWORD used = 0, empty[4] = { 0 };       // when somebody used it, and when a place was found empty
+    XState state, second;
     (void)unused;
     for (;;) {
+        DWORD now = GetTickCount();
         memset(&state, 0, sizeof(state));
         if (s_reader.read(slot, &state) == ERROR_SUCCESS) {
+            if (in_use(&state.pad))
+                used = now;
+            else if (now - used > 100 && ++round % 2 == 0) {
+                other = (other + 1) % 4;
+                memset(&second, 0, sizeof(second));
+                if (other != slot && now - empty[other] > 1000) {
+                    if (s_reader.read(other, &second) != ERROR_SUCCESS)
+                        empty[other] = now;
+                    else if (in_use(&second.pad)) {
+                        slot = other;
+                        state = second;
+                        used = now;
+                    }
+                }
+            }
             EnterCriticalSection(&s_reader.lock);
             s_reader.went_down |= state.pad.buttons & ~s_reader.now.buttons;
             s_reader.now = state.pad;
@@ -843,7 +867,7 @@ static void ask_for_focus(void)
 void cohPadFrame(int focus)
 {
     static LARGE_INTEGER last;
-    static int used, traced;
+    static int used, traced, place;
     LARGE_INTEGER now, frequency;
     Entity *e = playerPtr();
     CpWorld world;
@@ -897,6 +921,11 @@ void cohPadFrame(int focus)
             inpPadMouseHeld();
     if (was != s_input.connected)
         printf("COH_PAD_V1 controller %s\n", s_input.connected ? "connected" : "gone");
+    if (pad.connected && pad.connected != place) {
+        if (place)
+            printf("COH_PAD_V1 now the controller in place %d\n", pad.connected);
+        place = pad.connected;
+    }
     if (!s_input.connected)
         cohPadPointerOff();
     if (s_trace && s_pointer.on && (int)s_pointer.x + 10000 * (int)s_pointer.y != traced) {

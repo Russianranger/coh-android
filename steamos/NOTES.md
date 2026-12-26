@@ -46,8 +46,10 @@ can be merged in at any time.
 - `0005`: the controller layer's hooks (below), a few lines in each of 18 files, mostly the user interface.
 - `0006`: the login waits until the file `COH_SERVERS_FILE` is there and says so on the screen.
   The launcher starts the game and the servers at the same time; that saves about five seconds.
-- `0007`: a screen that has the wanted mode already is not switched. This is a cure for a flaw in
-  Wine 11.0, not only a saving; see *Known traps*.
+- `0007`: a screen that has the wanted size already is not switched, and how often it draws is its own
+  business. The game asks for 60 Hz, and on a screen that runs at 90 only, **as a Deck OLED's does**, its size
+  counted as "not supported" and it went to 1024x768. Not switching is also a cure for a flaw in Wine 11.0;
+  see *Known traps*.
 - `0008`: **the whole interface was black for a moment** when a window with new pictures opened
   (costumes, portraits). Every element is multiplied with a white picture on the second texture unit,
   which `rdrSetup2DRendering` puts there. Then the elements are collected, and that can load textures
@@ -66,7 +68,7 @@ file, so CI can compare its own build with the one in `client/`.
 
 The client starts with `-nopopups`: heroes here have access level 9, and then every
 flaw in the game's data opens a Windows dialog in the middle of a loading screen. The launcher
-also answers two questions of the game before each start, in its registry (`client.ANSWERED`): "safe
+also answers two questions of the game before each start, in its registry (`client.AT_START`): "safe
 mode?" after a start that did not finish, and once, on a graphics chip as new as the Deck's, "use Ultra
 Mode?". Yes to that one would switch on all the effects the launcher switches off.
 
@@ -82,7 +84,14 @@ The rules, the default layout and the layout file (`consoleport.json`) are the s
   with a test. `cohpad_game.c` is the only file that knows the game.
 - The controller comes through XInput. In Gaming Mode Steam makes a virtual Xbox pad (28de:11ff),
   SDL sees it, Wine's winebus passes it on. A thread polls it 250 times a second and remembers short
-  presses; the log says `COH_PAD_V1 controller connected`, `first input`, `gone`.
+  presses; the log says `COH_PAD_V1 controller connected`, `first input`, `gone`. Of several controllers
+  the one somebody uses counts, for a Deck in its dock.
+- **SDL hides that pad** unless `SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD` says not to. Steam may set it
+  for a game of its library; the launcher does in any case (`coh/wine.py`), and the report tells what Steam
+  said (`steam_input`). It also sets `SDL_JOYSTICK_HIDAPI_STEAMDECK=0`: SDL has a driver of its own for the
+  Deck's controls, and they would be a second controller, on the desktop beside the mouse and the keys Steam
+  makes of them. All others come through SDL too, not raw (`DisableHidraw`), so a PlayStation controller is
+  one the game knows. The servers' Wine has no controllers at all (`winebus.sys=`).
 - What the PC version does and the Thor's does not: B closes the window in front and Y says yes
   to a question, a window that opens frees the cursor until it is closed, A sends a chat line, LB and RB
   scroll as long as they are held. The first time a hero is played with a controller the three sets get
@@ -111,7 +120,8 @@ The rules, the default layout and the layout file (`consoleport.json`) are the s
   32, 64, 128 or 256 is never uploaded.
 - `COH_PAD=0` in the environment switches it off, `COH_PAD_TRACE=1` logs where the pointer is and what
   it chose from. A changed layout file is taken within half a second.
-- Tests without a controller: `tests/fake_xinput.c` built as `xinput1_4.dll`, played by `tests/pad.py`.
+- Tests without a controller: `tests/fake_steam_pad.c` is Steam's pad as the kernel shows it, so the whole way
+  is played; `tests/fake_xinput.c`, built as `xinput1_4.dll`, is the short cut. `tests/pad.py` plays both.
 
 ## Gaming Mode (`coh/steam.py`)
 
@@ -255,19 +265,22 @@ With the real client:
 Installation from nothing: 5 min 10 s, a gigabyte of downloads among it. Update of test 1: 3 min
 56 s, heroes kept.
 
-Test 3, with the real client, a virtual controller that takes the Deck's way (SDL, winebus, XInput)
+Test 3, with the real client, a virtual controller that takes the Deck's way (evdev, SDL, winebus, XInput)
 and stand-ins for `steam`, `steamos-add-to-steam` and Steam's `reaper`:
 
 - without mouse or keyboard except for typed words: start with one press, a hero created from the
   first page to Atlas Park, talking, fighting, the three trays, rings, chat, auction house, settings,
   powers dragged into a tray, eight other windows, the way out through the game's menu;
-- the controller unplugged while the hero walks, and plugged in again; layout files, a broken one too;
+- the controller unplugged while the hero walks, and plugged in again; two controllers in turn; layout
+  files, a broken one too;
 - a start as from Steam: the window carries Steam's number, *Exit game* saves and ends all in 6 s, an
   error opens a window; quit from the game's menu: all has ended after 10 s;
 - a bid in the auction house, bought and still there after a restart; four teammates who fight, travel
   along and come back after a restart; Positron's task force started alone, its first mission opened;
 - the settings by window, by words and in a terminal;
 - the focus taken away by another program: the game has it back within two seconds;
+- a Wayland desktop with Xwayland at 90 Hz (weston without a screen; its fixed 60 Hz changed), and a graphics
+  card that says it is AMD's: the game asks those for their memory through DirectDraw;
 - installation from nothing with the packs already there: 2 min 51 s, then one press from the hero list to
   Atlas Park.
 

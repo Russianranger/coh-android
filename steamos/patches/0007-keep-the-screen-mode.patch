@@ -1,8 +1,8 @@
 diff --git a/Game/src/win/win_init.c b/Game/src/win/win_init.c
-index fe21462..43e4008 100644
+index fe21462..6d813be 100644
 --- a/Game/src/win/win_init.c
 +++ b/Game/src/win/win_init.c
-@@ -1021,6 +1021,41 @@ void windowInit()
+@@ -1021,13 +1021,48 @@ void windowInit()
      }
  }
  
@@ -20,10 +20,9 @@ index fe21462..43e4008 100644
 +
 +    now.dmSize = sizeof(now);
 +    if (!s_cohModeChanged && EnumDisplaySettings(NULL, ENUM_CURRENT_SETTINGS, &now)
-+        && now.dmPelsWidth == wanted->dmPelsWidth && now.dmPelsHeight == wanted->dmPelsHeight && now.dmBitsPerPel == wanted->dmBitsPerPel
-+        && (!(wanted->dmFields & DM_DISPLAYFREQUENCY) || now.dmDisplayFrequency == wanted->dmDisplayFrequency))
++        && now.dmPelsWidth == wanted->dmPelsWidth && now.dmPelsHeight == wanted->dmPelsHeight && now.dmBitsPerPel == wanted->dmBitsPerPel)
 +    {
-+        printf("COH_MODE_V1 kept %dx%d\n", (int)now.dmPelsWidth, (int)now.dmPelsHeight);
++        printf("COH_MODE_V1 kept %dx%d at %d Hz\n", (int)now.dmPelsWidth, (int)now.dmPelsHeight, (int)now.dmDisplayFrequency);
 +        return DISP_CHANGE_SUCCESSFUL;
 +    }
 +    result = ChangeDisplaySettings(wanted, CDS_FULLSCREEN);
@@ -44,6 +43,15 @@ index fe21462..43e4008 100644
  void windowResize(int *widthp,int *heightp,int *refreshRatep,int x0,int y0,int fullscreen)
  {
      int        old_ignore = game_state.ignore_activity;
+     int        width,height,refreshRate;
+     DEVMODE dm;
+     DWORD    window_style;
+-    int useRefreshRate = 1;
++    int useRefreshRate = 0;     // PC build (0007): how often the screen draws is its own business. The game asks for 60 Hz,
++                                // and a Deck OLED that runs at 90 had no "supported" size at all: 1024x768
+ 
+     game_state.ignore_activity = 1;
+     windowProcessMessages();
 @@ -1113,7 +1148,7 @@ void windowResize(int *widthp,int *heightp,int *refreshRatep,int x0,int y0,int f
          dm.dmBitsPerPel = 32;//game_state.screendepth;
          dm.dmFields     = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | ((useRefreshRate&&refreshRate)?DM_DISPLAYFREQUENCY:0);
@@ -53,7 +61,17 @@ index fe21462..43e4008 100644
  
          if( fullScreenResult != DISP_CHANGE_SUCCESSFUL )
          {
-@@ -1256,7 +1291,7 @@ void windowResizeToggle(int *widthp,int *heightp,int *refreshRatep,int x0,int y0
+@@ -1204,7 +1239,8 @@ void windowResizeToggle(int *widthp,int *heightp,int *refreshRatep,int x0,int y0
+     int        width,height,refreshRate;
+     DEVMODE dm;
+     DWORD    window_style;
+-    int useRefreshRate = 1;
++    int useRefreshRate = 0;     // PC build (0007): how often the screen draws is its own business. The game asks for 60 Hz,
++                                // and a Deck OLED that runs at 90 had no "supported" size at all: 1024x768
+     game_state.fullscreen = fullscreen;
+ 
+     game_state.ignore_activity = 1;
+@@ -1256,7 +1292,7 @@ void windowResizeToggle(int *widthp,int *heightp,int *refreshRatep,int x0,int y0
  
          PERFINFO_AUTO_STOP_START("ChangeDisplaySettings",1);
          s_ignore_wm_size = 1;
@@ -62,7 +80,7 @@ index fe21462..43e4008 100644
          s_ignore_wm_size = 0;
      }
      PERFINFO_AUTO_STOP_START("Misc",1);
-@@ -1347,7 +1382,7 @@ void windowResizeToggle(int *widthp,int *heightp,int *refreshRatep,int x0,int y0
+@@ -1347,7 +1383,7 @@ void windowResizeToggle(int *widthp,int *heightp,int *refreshRatep,int x0,int y0
          dm.dmFields     = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | ((useRefreshRate&&refreshRate)?DM_DISPLAYFREQUENCY:0);
  
          PERFINFO_AUTO_STOP_START("ChangeDisplaySettings",1);
@@ -71,7 +89,7 @@ index fe21462..43e4008 100644
  
          if( fullScreenResult != DISP_CHANGE_SUCCESSFUL )
          {
-@@ -1486,7 +1521,7 @@ void windowExit(int exitCode)
+@@ -1486,7 +1522,7 @@ void windowExit(int exitCode)
      }
  
      if(game_state.fullscreen)

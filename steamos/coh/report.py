@@ -138,7 +138,10 @@ def machine():
             'kernel': platform.release(), 'model': read('/sys/class/dmi/id/product_name') or '?',
             'processor': chip[1] if chip else '?', 'python': platform.python_version(),
             'desktop': ' '.join(filter(None, (os.environ.get('XDG_CURRENT_DESKTOP'), os.environ.get('XDG_SESSION_TYPE')))),
-            'steam': 'SteamGameId' in os.environ}
+            'steam': 'SteamGameId' in os.environ,
+            # What Steam says about controllers: whether it makes one for the game, and which ones it keeps from it.
+            'steam_input': {name: value[:300] for name, value in sorted(os.environ.items())
+                            if name.startswith('SDL_') or name in ('EnableConfiguratorSupport', 'SteamVirtualGamepadInfo')}}
 
 
 def controllers():
