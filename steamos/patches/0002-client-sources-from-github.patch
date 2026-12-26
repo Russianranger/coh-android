@@ -1,0 +1,102 @@
+diff --git a/cmake/dependencies/CubeMapGen.cmake b/cmake/dependencies/CubeMapGen.cmake
+index 104e262..a484af6 100644
+--- a/cmake/dependencies/CubeMapGen.cmake
++++ b/cmake/dependencies/CubeMapGen.cmake
+@@ -1,56 +1,10 @@
+ include_guard(GLOBAL)
+-include(CPM)
+ 
+-# ArmPort: the library sources also build for ARM64 Windows.
+-if(NOT COX_ARMPORT_WINDOWS AND (NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4))
+-	message(FATAL_ERROR "CubeMapGen requires MSVC Win32")
+-endif()
+-
+-# AMD's library-only download contains binaries, not the library sources.
+-CPMAddPackage(
+-	NAME cubemapgen
+-	VERSION 1.4
+-	URL "https://gpuopen.com/download/CubeMapGen-1.4-Source.zip"
+-	URL_HASH
+-		"SHA256=fe05c945002d018e9ff2ace0f6a00c41806045abc28bb8dedb6da8df8fdab469"
+-	DOWNLOAD_ONLY YES
+-)
+-
+-# These four library units match the fork's filtering implementation. The
+-# pristine header also enables HDR export, which requires HDRWrite.cpp.
+-# Consumers use only the filtering API; no GUI or sample program is built.
+-function(cox_add_cubemapgen)
+-	set(source_dir "${cubemapgen_SOURCE_DIR}/CubeMapGen-1.4-Source")
+-	set(sources CBBoxInt32.cpp CCubeMapProcessor.cpp CImageSurface.cpp
+-		ErrorMsg.cpp HDRWrite.cpp)
+-	list(TRANSFORM sources PREPEND "${source_dir}/")
+-	add_library(cubemapgen STATIC EXCLUDE_FROM_ALL ${sources})
+-	add_library(CubeMapGen::CubeMapGen ALIAS cubemapgen)
+-
+-	# Preserve the existing namespaced include layout without editing headers.
+-	foreach(header CBBoxInt32.h CCubeMapProcessor.h CImageSurface.h
+-		ErrorMsg.h Types.h VectorMacros.h HDRWrite.h)
+-		configure_file("${source_dir}/${header}"
+-			"${cubemapgen_BINARY_DIR}/include/libcubemapgen/${header}"
+-			COPYONLY)
+-	endforeach()
+-	if(COX_ARMPORT_WINDOWS)
+-		# ArmPort: the sources include "types.h"; the file is Types.h and the
+-		# Linux build host is case-sensitive.
+-		configure_file("${source_dir}/Types.h"
+-			"${cubemapgen_BINARY_DIR}/include/libcubemapgen/types.h" COPYONLY)
+-		configure_file("${source_dir}/Types.h"
+-			"${cubemapgen_BINARY_DIR}/case-alias/types.h" COPYONLY)
+-		target_include_directories(cubemapgen PRIVATE "${cubemapgen_BINARY_DIR}/case-alias")
+-	endif()
+-	target_include_directories(cubemapgen PUBLIC
+-		"${cubemapgen_BINARY_DIR}/include")
+-	target_compile_definitions(cubemapgen PRIVATE UNICODE _UNICODE _LIB)
+-	target_link_libraries(cubemapgen PUBLIC user32)
+-	set_target_properties(cubemapgen PROPERTIES
+-		CXX_STANDARD 98
+-		CXX_STANDARD_REQUIRED YES
+-		MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+-endfunction()
+-
+-cox_add_cubemapgen()
++# PC build (steamos/patches): AMD's CubeMapGen only serves a developer command
++# that writes cube maps (render/cubemap_filter.cpp, inside #ifndef FINAL). The
++# Release client that ships is FINAL and holds none of it, so an empty library
++# stands in for a download that has one single home.
++file(WRITE "${CMAKE_BINARY_DIR}/cubemapgen_unused.cpp"
++	"int cox_cubemapgen_is_not_part_of_the_release_client;\n")
++add_library(cubemapgen STATIC EXCLUDE_FROM_ALL "${CMAKE_BINARY_DIR}/cubemapgen_unused.cpp")
++add_library(CubeMapGen::CubeMapGen ALIAS cubemapgen)
+diff --git a/cmake/dependencies/Zlib.cmake b/cmake/dependencies/Zlib.cmake
+index e1c6ac9..c529b6b 100644
+--- a/cmake/dependencies/Zlib.cmake
++++ b/cmake/dependencies/Zlib.cmake
+@@ -1,10 +1,24 @@
+ include_guard(GLOBAL)
+ include(CPM)
+ 
++# PC build (steamos/patches): the same zlib interface from its GitHub home, at
++# the commit armport/toolchain/fetch.sh already pins, so that every source of
++# this client comes from GitHub. (The ARM64 client takes Chromium's copy.)
+ CPMAddPackage(
+ 	NAME chromium_zlib
+-	GIT_REPOSITORY
+-		"https://chromium.googlesource.com/chromium/src/third_party/zlib"
+-	GIT_TAG cf333892c34ab6dbaed37c38a1d5aa6da7b2f99d
+-	PATCHES "${CMAKE_CURRENT_LIST_DIR}/../patches/chromium-zlib-cmake.patch"
++	GIT_REPOSITORY "https://github.com/madler/zlib"
++	GIT_TAG 05527a1b1ef39014b44281fbbbec5deabb4be106
++	DOWNLOAD_ONLY YES
+ )
++
++function(cox_add_zlib)
++	set(sources adler32.c compress.c crc32.c deflate.c gzclose.c gzlib.c
++		gzread.c gzwrite.c infback.c inffast.c inflate.c inftrees.c trees.c
++		uncompr.c zutil.c)
++	list(TRANSFORM sources PREPEND "${chromium_zlib_SOURCE_DIR}/")
++	add_library(chromium_zlib STATIC EXCLUDE_FROM_ALL ${sources})
++	add_library(ZLIB::ZLIB ALIAS chromium_zlib)
++	target_include_directories(chromium_zlib PUBLIC "${chromium_zlib_SOURCE_DIR}")
++endfunction()
++
++cox_add_zlib()

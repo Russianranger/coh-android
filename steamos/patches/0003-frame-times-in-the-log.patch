@@ -1,0 +1,115 @@
+diff --git a/Game/src/graphics/armport_frame_rate_log.h b/Game/src/graphics/armport_frame_rate_log.h
+index e9b2344..b360b88 100644
+--- a/Game/src/graphics/armport_frame_rate_log.h
++++ b/Game/src/graphics/armport_frame_rate_log.h
+@@ -42,6 +42,61 @@ static void armportFrameRateLogWrite(float fps, int frames, float seconds, int m
+     fflush(stdout);
+ }
+ 
++/* PC build (steamos/patches 0003): how long the single frames of a window took,
++ * written after its ARMPORT_FRAME_RATE_V1 line when COH_FRAME_TIMES_LOG=1. An
++ * average hides stutter: 59 frames of 10 ms and one of 400 ms still make 60 in
++ * a second. ms= lists whole milliseconds and how many frames took them; the
++ * last bucket holds everything of 200 ms and over. world=1: a hero was in the
++ * zone, with no loading screen, for the whole window. */
++#define COH_FRAME_TIME_BUCKETS 201
++static int coh_frame_time_counts[COH_FRAME_TIME_BUCKETS];
++static float coh_frame_time_longest;
++static int coh_frame_time_outside;
++
++static int cohFrameTimesEnabled(void)
++{
++    static int enabled = -1;
++    if (enabled < 0) {
++        const char *value = getenv("COH_FRAME_TIMES_LOG");
++        enabled = value && value[0] == '1' && value[1] == 0;
++    }
++    return enabled;
++}
++
++static void cohFrameTimesAdd(float ms, int in_world)
++{
++    int bucket = ms > 0 ? (int)ms : 0;
++    if (bucket >= COH_FRAME_TIME_BUCKETS)
++        bucket = COH_FRAME_TIME_BUCKETS - 1;
++    ++coh_frame_time_counts[bucket];
++    if (ms > coh_frame_time_longest)
++        coh_frame_time_longest = ms;
++    if (!in_world)
++        coh_frame_time_outside = 1;
++}
++
++static void cohFrameTimesWrite(float x, float y, float z)
++{
++    char line[2048];
++    int i, frames = 0, at;
++    for (i = 0; i < COH_FRAME_TIME_BUCKETS; ++i)
++        frames += coh_frame_time_counts[i];
++    at = snprintf(line, sizeof(line), "COH_FRAME_TIMES_V1 world=%d frames=%d longest_ms=%.1f pos=%.0f,%.0f,%.0f ms=",
++        !coh_frame_time_outside, frames, coh_frame_time_longest, x, y, z);
++    for (i = 0; i < COH_FRAME_TIME_BUCKETS && at > 0 && at < (int)sizeof(line) - 32; ++i) {
++        if (coh_frame_time_counts[i])
++            at += snprintf(line + at, sizeof(line) - at, "%d:%d,", i, coh_frame_time_counts[i]);
++        coh_frame_time_counts[i] = 0;
++    }
++    for (; i < COH_FRAME_TIME_BUCKETS; ++i)
++        coh_frame_time_counts[i] = 0;
++    coh_frame_time_longest = 0;
++    coh_frame_time_outside = 0;
++    fputs(line, stdout);
++    fputs("\n", stdout);
++    fflush(stdout);
++}
++
+ typedef struct ArmportWorkerSample
+ {
+     long sleeps, spin_hits;
+diff --git a/Game/src/graphics/gfx.c b/Game/src/graphics/gfx.c
+index d6eb2a1..89fcb9f 100644
+--- a/Game/src/graphics/gfx.c
++++ b/Game/src/graphics/gfx.c
+@@ -386,10 +386,24 @@ void showFrameRate()
+             if (!fps_started) { fps_started = 1; fps_since = curr; armportWorkerLogStart(); }
+             elapsed = (F32)(U32)(curr - fps_since) / (F32)timerCpuSpeed();
+             fps_frames++;
++            if (cohFrameTimesEnabled()) {
++                // PC build: one frame's time, and whether a hero is in the zone.
++                static U32 frame_since;
++                Entity *hero = playerPtr();
++                if (frame_since)
++                    cohFrameTimesAdd((F32)(U32)(curr - frame_since) * 1000.f / (F32)timerCpuSpeed(),
++                        hero && game_state.game_mode == SHOW_GAME && isMenu(MENU_GAME));
++                frame_since = curr;
++            }
+             if (elapsed >= 5.0f) {
+                 armportFrameRateLogWrite(fps_frames / elapsed, fps_frames, elapsed,
+                     game_state.maxfps, game_state.maxMenuFps);
+                 armportWorkerLogWrite(elapsed);
++                if (cohFrameTimesEnabled()) {
++                    Entity *hero = playerPtr();
++                    const F32 *at = hero ? ENTPOS(hero) : zerovec3;
++                    cohFrameTimesWrite(at[0], at[1], at[2]);
++                }
+                 fps_frames = 0;
+                 fps_since = curr;
+             }
+@@ -427,7 +441,18 @@ void showFrameRate()
+     {
+         xyprintf(38 + TEXT_JUSTIFY,line++,"active volume: %s", g_activeMaterialTrackerName);
+     }
+-    if (!game_state.e3screenshot && game_state.fps && game_state.showfps && !doingHeadShot())
++    if (!game_state.e3screenshot && game_state.fps && game_state.showfps && !doingHeadShot() && cohFrameTimesEnabled())
++    {
++        // PC build: large enough for a hand-held's screen, in the gap between the target
++        // and the compass; the stock line below is small and half behind the health bar.
++        fontDefaults();
++        fontSet(0);
++        fontScale(2.f, 2.f);
++        fontColor(game_state.fps >= 59.5f ? 0x80ff80 : game_state.fps >= 40.f ? 0xffe060 : 0xff8060);
++        fontTextf(game_state.screen_x * 0.31f, 14, "%.0f fps", game_state.fps);
++        fontDefaults();
++    }
++    else if (!game_state.e3screenshot && game_state.fps && game_state.showfps && !doingHeadShot())
+     {
+            xyprintf(38 + TEXT_JUSTIFY,line++,"% 2.2f (%0.1fm/fm)", game_state.fps, 1000.f/game_state.fps);
+     }

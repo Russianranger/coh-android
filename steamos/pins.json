@@ -1,0 +1,61 @@
+{
+ "format": 1,
+ "unpacked_bytes": 13000000000,
+ "downloads": {
+  "app": {
+   "label": "Servers (from the Thor app 14.0.21)",
+   "file": "COH-Atlas-Gameplay-14.0.21.apk",
+   "url": "https://github.com/Russianranger/coh-android/releases/download/coh-atlas-gameplay-v14.0.21/COH-Atlas-Gameplay-14.0.21.apk",
+   "bytes": 94560934,
+   "sha256": "cab2ae851aaf6774e4645ff6f0346f35ce0dc23b24f6f2649106b4d34f9d9e9d"
+  },
+  "client": {
+   "label": "PC client",
+   "path": "client/coh-client-x86_64.tar.xz",
+   "bytes": 7244820,
+   "sha256": "fb9d094ef32b4d262595080b64c29691e4fb1e84124fc84e58ae672960f6d796"
+  },
+  "wine": {
+   "label": "Wine 11.0",
+   "file": "wine-11.0-amd64-wow64.tar.xz",
+   "url": "https://github.com/Kron4ek/Wine-Builds/releases/download/11.0/wine-11.0-amd64-wow64.tar.xz",
+   "bytes": 73144724,
+   "sha256": "39574efa1132c3ca0d5c77dd2eddbe4a49cca0d6cc2c290ff4924493a1c40314"
+  },
+  "postgres": {
+   "label": "PostgreSQL 18.7",
+   "file": "embedded-postgres-linux-x64-18.7.0-beta.19.tgz",
+   "url": "https://registry.npmjs.org/@embedded-postgres/linux-x64/-/linux-x64-18.7.0-beta.19.tgz",
+   "bytes": 23774605,
+   "sha256": "0b7fc353709292f0b24548caf18fc98af0642efdc79ccedd5393c938a1439351"
+  },
+  "base": {
+   "label": "Game data 1 of 4 (Base)",
+   "file": "COH-Assets-1.0.0-Base.zip",
+   "url": "https://github.com/Russianranger/coh-android/releases/download/coh-assets-v1.0.0/COH-Assets-1.0.0-Base.zip",
+   "bytes": 1630092780,
+   "sha256": "6d6e3304e48b89f8fdb218754a57380b3108140ef31bddb30f699ebcf28c2e3d"
+  },
+  "reference": {
+   "label": "Game data 2 of 4 (Reference)",
+   "file": "COH-Assets-1.0.0-Reference.zip",
+   "url": "https://github.com/Russianranger/coh-android/releases/download/coh-assets-v1.0.0/COH-Assets-1.0.0-Reference.zip",
+   "bytes": 615545248,
+   "sha256": "e15cf9519dbff750ed900a69a826bd424e81d6c004eaff2fe77197a1596b840e"
+  },
+  "zones": {
+   "label": "Game data 3 of 4 (Zones)",
+   "file": "COH-Assets-1.0.0-Zones.zip",
+   "url": "https://github.com/Russianranger/coh-android/releases/download/coh-assets-v1.0.0/COH-Assets-1.0.0-Zones.zip",
+   "bytes": 1693058889,
+   "sha256": "f3a3f78caceeccbe00dc97723244e12910161e2c952347e70e83b56a29558087"
+  },
+  "audio": {
+   "label": "Game data 4 of 4 (Audio)",
+   "file": "COH-Assets-1.0.0-Audio.zip",
+   "url": "https://github.com/Russianranger/coh-android/releases/download/coh-assets-v1.0.0/COH-Assets-1.0.0-Audio.zip",
+   "bytes": 848122891,
+   "sha256": "2c4bff8917d30a3835bd92e4f139a948f3c76f1e60900db01bc524b434e39d0b"
+  }
+ }
+}

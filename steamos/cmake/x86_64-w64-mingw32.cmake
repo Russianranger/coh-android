@@ -1,0 +1,18 @@
+# The PC client: 64-bit x86 Windows with the llvm-mingw release the ARM64
+# client is built with (armport/cmake/aarch64-w64-mingw32.cmake is its twin).
+set(CMAKE_SYSTEM_NAME Windows)
+set(CMAKE_SYSTEM_PROCESSOR x86_64)
+if(NOT DEFINED ENV{COH_LLVM_MINGW})
+    message(FATAL_ERROR "Set COH_LLVM_MINGW to the pinned llvm-mingw toolchain")
+endif()
+set(_coh_prefix "$ENV{COH_LLVM_MINGW}/bin/x86_64-w64-mingw32-")
+set(CMAKE_C_COMPILER "${_coh_prefix}clang")
+set(CMAKE_CXX_COMPILER "${_coh_prefix}clang++")
+set(CMAKE_RC_COMPILER "${_coh_prefix}windres")
+set(CMAKE_AR "$ENV{COH_LLVM_MINGW}/bin/llvm-ar" CACHE FILEPATH "")
+set(CMAKE_RANLIB "$ENV{COH_LLVM_MINGW}/bin/llvm-ranlib" CACHE FILEPATH "")
+set(CMAKE_FIND_ROOT_PATH "$ENV{COH_LLVM_MINGW}/x86_64-w64-mingw32")
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)

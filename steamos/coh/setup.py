@@ -1,0 +1,322 @@
+"""The installer: fetch, unpack, and start everything once, so that the first evening begins quickly."""
+import ctypes
+import hashlib
+import io
+import json
+import os
+import platform
+import shutil
+import sys
+import tarfile
+import time
+import zipfile
+
+from . import VERSION, fetch, hero, unpack
+from .common import (APP, CLIENT, HOME, LOGS, PGSQL, RUN, SERVER, WINE, OnlyOne, State, log_to, note, pins, progress,
+                     remove_tree, require, say, seconds, size)
+from .session import Backstage, Clock, Interrupted, Signals, desktop_folder
+from .wine import client_prefix, install_database_driver, server_prefix, version as wine_version
+
+LAYOUT = 1  # raise when the folders are laid out differently from the same downloads
+PARTS = HOME / 'runtime' / 'parts'
+GAME_PACKS = ('base', 'reference', 'zones', 'audio')
+
+# 64-bit system libraries Wine loads for the window, the picture and the sound.
+NEEDED = {'libX11.so.6': 'windows', 'libXext.so.6': 'windows', 'libfreetype.so.6': 'text', 'libGL.so.1': 'the picture',
+          'libEGL.so.1': 'the picture'}
+WELCOME = {'libfontconfig.so.1': 'text', 'libXrandr.so.2': 'the screen size', 'libXcursor.so.1': 'the pointer',
+           'libXi.so.6': 'the mouse', 'libXrender.so.1': 'the pointer', 'libpulse.so.0': 'sound',
+           'libvulkan.so.1': 'the picture'}
+
+
+def key(*parts):
+    return hashlib.sha256(json.dumps([LAYOUT, *parts], sort_keys=True).encode()).hexdigest()
+
+
+def library(name):
+    try:
+        ctypes.CDLL(name)
+        return True
+    except OSError:
+        return False
+
+
+def preflight(missing_bytes, unpacked):
+    require(os.getuid() != 0, 'Run this as the normal user (deck), without sudo.')
+    require(platform.machine() == 'x86_64', 'This package is for 64-bit PCs such as the Steam Deck.')
+    require(sys.version_info >= (3, 9), f'Python 3.9 or newer is needed; this is {platform.python_version()}.')
+    require(len(str(RUN)) < 80 and all(32 < ord(c) < 127 and c not in '"\'\\%' for c in str(HOME)),
+            f'The folder name {HOME} has spaces or unusual letters, or is too long. Choose another folder.')
+    require(unpack.hard_links_work(HOME), f'{HOME} is on a disk that cannot hold the game (for example an SD card '
+                                          'formatted for Windows). Use the Deck’s own storage.')
+    absent = [f'{name} ({use})' for name, use in NEEDED.items() if not library(name)]
+    require(not absent, 'This system lacks ' + ', '.join(absent) + '.')
+    for name, use in WELCOME.items():
+        if not library(name):
+            note(f'not on this system: {name} ({use})')
+    free = shutil.disk_usage(HOME).free
+    needed = missing_bytes + unpacked + 2_000_000_000
+    require(free >= needed, f'The game needs {size(needed)} of free space; {size(free)} is free.')
+
+
+def extract_tar(source, target, *, strip=0, only=lambda name: True):
+    """Unpack a tar beside its place and move it in when whole."""
+    pending = target.with_name(target.name + '.new')
+    remove_tree(pending)
+    pending.mkdir(parents=True)
+    with tarfile.open(source) if not hasattr(source, 'read') else tarfile.open(fileobj=source) as archive:
+        members = []
+        for member in archive:
+            parts = member.name.split('/')
+            if len(parts) <= strip or not only(member.name):
+                continue
+            member.name = '/'.join(parts[strip:])
+            if member.islnk():
+                member.linkname = '/'.join(member.linkname.split('/')[strip:])
+            members.append(member)
+        options = {'filter': 'data'} if hasattr(tarfile, 'data_filter') else {}
+        archive.extractall(pending, members=members, **options)
+    remove_tree(target)
+    pending.rename(target)
+
+
+def step(state, name, value, work):
+    if state.done(name, value):
+        return False
+    state.forget(name)
+    work()
+    state.finish(name, value)
+    return True
+
+
+def install_wine(pin):
+    progress('  Wine ...')
+    extract_tar(fetch.path_of(pin), WINE, strip=1)
+    progress('  ' + wine_version(), last=True)
+
+
+def install_postgres(pin):
+    progress('  PostgreSQL ...')
+    extract_tar(fetch.path_of(pin), PGSQL, strip=2, only=lambda name: name.startswith('package/native/'))
+    # The npm registry drops symbolic links; the package lists them instead.
+    for link in json.loads((PGSQL / 'pg-symlinks.json').read_text()):
+        source, target = (PGSQL / link[side].removeprefix('native/') for side in ('source', 'target'))
+        require(PGSQL in source.parents and PGSQL in target.parents and source.is_file(), 'PostgreSQL is incomplete.')
+        if not os.path.lexists(target):
+            target.symlink_to(os.path.relpath(source, target.parent))
+    from .pg import environment, tool
+    from .process import run
+    progress('  ' + run([tool('postgres'), '--version'], env=environment())[1].strip(), last=True)
+
+
+def install_programs(chosen):
+    """The original servers and the database driver, out of the released app."""
+    remove_tree(PARTS)
+    PARTS.mkdir(parents=True)
+    with zipfile.ZipFile(fetch.path_of(chosen['app'])) as app:
+        for name in ('psqlodbc_x86.msi', 'runtime-probe.exe', '001-coh-compat.sql', 'THIRD_PARTY_NOTICES.md',
+                     'game-package-trusted.tar.gz', 'dbserver-schema.tar.gz'):
+            with app.open('assets/runtime/' + name) as source, open(PARTS / name, 'wb') as out:
+                shutil.copyfileobj(source, out)
+    progress('  the servers', last=True)
+
+
+def install_client(chosen):
+    """The PC client from this branch, on its own: a new one needs nothing else unpacked again."""
+    fresh = PARTS / 'client'
+    extract_tar(fetch.path_of(chosen['client']), fresh)
+    for path in fresh.iterdir():
+        pending = CLIENT / (path.name + '.new')
+        shutil.copyfile(path, pending)
+        os.replace(pending, CLIENT / path.name)
+    progress('  the PC client', last=True)
+
+
+def install_data(chosen):
+    """The two folder trees. Files both programs need exist once and are linked."""
+    for folder in (CLIENT, SERVER):
+        remove_tree(folder)
+        folder.mkdir(parents=True)
+    for folder in (CLIENT / 'tools', CLIENT / 'data', SERVER / 'tools', SERVER / 'data', SERVER / 'piggs'):
+        folder.mkdir(exist_ok=True)
+    client, server = unpack.Tree(CLIENT), unpack.Tree(SERVER)
+    everything = lambda name: True
+    # The client never opens the server's own folders (ARMPORT_FOLDER_CACHE_SKIP names the same two).
+    for_client = lambda name: not name.casefold().startswith(('data/server/', 'data/scripts.loc/'))
+    data_only = lambda name: name.startswith('data/')
+
+    # The programs, and what they may change themselves.
+    with tarfile.open(PARTS / 'game-package-trusted.tar.gz') as archive:
+        for member in archive:
+            if member.isfile():
+                (SERVER / unpack.safe_name(member.name)[-1]).write_bytes(archive.extractfile(member).read())
+    with tarfile.open(PARTS / 'dbserver-schema.tar.gz') as archive:
+        for member in archive:
+            if not member.isfile():
+                continue
+            raw = archive.extractfile(member).read()
+            if member.name == 'schema-manifest.json':
+                tables = json.loads(raw)['expected_tables']
+                (SERVER / 'coh-schema.json').write_text(json.dumps(
+                    {'tables': len(tables), 'columns': sum(map(len, tables.values()))}) + '\n')
+            else:
+                with open(server.place(member.name), 'wb') as out:
+                    out.write(raw)
+    shutil.copyfile(SERVER / 'data' / 'server' / 'db' / 'servers.cfg', SERVER / 'servers.cfg.original')
+
+    app, base = fetch.path_of(chosen['app']), fetch.path_of(chosen['base'])
+    unpack.layer(unpack.inner_zip(app, 'assets/runtime/armport-client.zip'), [(client, everything)],
+                 'game settings', only=lambda name: name.startswith(('armport_cg/', 'data/')), mode=0o600)
+    both = [(server, everything), (client, for_client)]
+    unpack.layer(unpack.inner_zip(base, 'payloads/atlas/atlas-text.zip'), both, 'game rules and texts', only=data_only)
+    unpack.layer(unpack.inner_zip(fetch.path_of(chosen['reference']), 'payloads/atlas/atlas-assets.zip'), both,
+                 'maps and models', only=lambda name: name.startswith('assets/'),
+                 rename=lambda name: 'data/' + name.removeprefix('assets/'))
+    unpack.layer(unpack.inner_zip(base, 'payloads/runtime/atlas-world-supplement.zip'), both, 'Atlas Park', only=data_only)
+    unpack.layer(unpack.inner_zip(base, 'payloads/runtime/server-caches.zip'), [(server, everything)],
+                 'prepared server files', only=data_only, mode=0o600)
+    unpack.layer(unpack.inner_zip(base, 'payloads/runtime/atlas-beacons.zip'), [(server, everything)],
+                 'paths for citizens and villains', only=data_only, mode=0o600)
+    only_client = [(client, everything)]
+    unpack.layer(unpack.inner_zip(base, 'payloads/runtime/client-visual-assets.zip'), only_client,
+                 'costumes and effects', only=data_only)
+    unpack.layer(unpack.inner_zip(base, 'payloads/runtime/character-avatar-defaults.zip'), only_client,
+                 'hero models', only=data_only)
+    unpack.layer(unpack.inner_zip(fetch.path_of(chosen['zones']), 'payloads/runtime/zones-world-supplement.zip'),
+                 only_client, 'textures', only=data_only)
+    unpack.layer(unpack.inner_zip(fetch.path_of(chosen['audio']), 'payloads/runtime/zones-audio-supplement.zip'),
+                 only_client, 'sounds and music', only=data_only)
+    window = unpack.inner_zip(base, 'payloads/runtime/server-animations.pigg')
+    with open(SERVER / 'piggs' / 'server-animations.pigg', 'wb') as out:
+        shutil.copyfileobj(io.BufferedReader(Raw(window), 1024 * 1024), out)
+
+
+class Raw(io.RawIOBase):
+    def __init__(self, window):
+        self.window = window
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        data = self.window.read(len(buffer))
+        buffer[:len(data)] = data
+        return len(data)
+
+
+def first_start(state):
+    """Make the database, the Windows folders and one hero; let the zone server write its caches."""
+    logs = LOGS / 'setup'
+    logs.mkdir(parents=True, exist_ok=True)
+    back, clock = Backstage(logs), Clock()
+    with Signals():
+        try:
+            fresh = back.database.create()
+            say('  a new database for your heroes' if fresh else '  your saved heroes are still here')
+            back.windows.create(logs / 'wine.txt')
+            driver = install_database_driver(back.windows, PARTS, logs / 'wine.txt')
+            state.finish('driver', driver)
+            client_prefix().create(logs / 'wine.txt')
+            client_prefix().end()
+            back.windows.end()
+            clock.lap('Windows folders')
+            back.database.start()
+            back.database.prepare((PARTS / '001-coh-compat.sql').read_text())
+            clock.lap('database')
+            back.servers.write_config(driver)
+            back.servers.start_db()
+            clock.lap('database server, first time')
+            back.servers.start_zone()
+            clock.lap('Atlas Park, first time')
+            name = hero.make(back.servers, back.database, logs)
+            clock.lap(f'a ready-made hero, {name}')
+        except Interrupted:
+            raise KeyboardInterrupt from None
+        finally:
+            back.stop(save=False)
+
+
+def icons():
+    """Two entries on the desktop and in the menu; Steam's "Add a Non-Steam Game" lists them too."""
+    program = HOME / 'coh'
+    write_program(program)
+    picture = APP / 'icon.png'
+    made = []
+    for slug, title, extra, about in (
+            ('coh-steamos-test', 'City of Heroes (test)', '', 'Offline, with the graphics settings of the Thor app'),
+            ('coh-steamos-test-effects', 'City of Heroes (test, all effects)', ' --effects',
+             'Offline, with water, shadows and bloom')):
+        text = '\n'.join(['[Desktop Entry]', 'Type=Application', f'Name={title}', f'Comment={about}',
+                          f'Exec={program} start --hold{extra}', f'Path={HOME}', 'Terminal=true',
+                          f'Icon={picture if picture.is_file() else "applications-games"}',
+                          'Categories=Game;', 'StartupNotify=false', ''])
+        for folder in (os.path.expanduser('~/.local/share/applications'), str(desktop_folder())):
+            os.makedirs(folder, exist_ok=True)
+            path = os.path.join(folder, slug + '.desktop')
+            with open(path, 'w', encoding='utf-8') as out:
+                out.write(text)
+            os.chmod(path, 0o755)
+            made.append(path)
+    return made
+
+
+def write_program(path):
+    text = ('#!/bin/sh\n'
+            '# City of Heroes for SteamOS. "coh" alone lists what it can do.\n'
+            f'cd "{HOME}" || exit 1\n'
+            'unset LD_PRELOAD LD_LIBRARY_PATH PYTHONHOME PYTHONPATH\n'
+            f'COH_HOME="{HOME}" PYTHONDONTWRITEBYTECODE=1 exec /usr/bin/env python3 "{APP}/run.py" "$@"\n')
+    with open(path, 'w', encoding='utf-8') as out:
+        out.write(text)
+    os.chmod(path, 0o755)
+
+
+def install():
+    lock = OnlyOne()
+    log_to(LOGS / 'setup' / 'setup.txt')
+    began = time.monotonic()
+    plan = pins()
+    chosen = plan['downloads']
+    say(f'City of Heroes for SteamOS, {VERSION}. Folder: {HOME}')
+    say()
+    state = State()
+    data_key = key(*(chosen[name]['sha256'] for name in ('app', *GAME_PACKS)))
+    preflight(fetch.total_missing(chosen.values()), 0 if state.done('data', data_key) else plan['unpacked_bytes'])
+    fetch.announce(chosen.values())
+    for pin in chosen.values():
+        fetch.get(pin, pin['label'])
+    say()
+    say('Unpacking:')
+    step(state, 'wine', key(chosen['wine']['sha256']), lambda: install_wine(chosen['wine']))
+    step(state, 'postgres', key(chosen['postgres']['sha256']), lambda: install_postgres(chosen['postgres']))
+    step(state, 'programs', key(chosen['app']['sha256']), lambda: install_programs(chosen))
+    if step(state, 'data', data_key, lambda: install_data(chosen)):
+        state.forget('client', 'first start')
+    step(state, 'client', key(chosen['client']['sha256']), lambda: install_client(chosen))
+    say()
+    say('Starting everything once. This makes the database and takes a few minutes:')
+    if not step(state, 'first start', key(data_key, chosen['wine']['sha256'], chosen['postgres']['sha256']),
+                lambda: first_start(state)):
+        say('  done already')
+    icons()
+    lock.release()
+    say()
+    say(f'Ready after {seconds(time.monotonic() - began)}. "City of Heroes (test)" is on your desktop now.')
+
+
+def remove():
+    """Everything this package made, the saved heroes included."""
+    lock = OnlyOne()
+    for prefix in (server_prefix(), client_prefix()):
+        prefix.end()
+    for folder in (os.path.expanduser('~/.local/share/applications'), str(desktop_folder())):
+        for slug in ('coh-steamos-test', 'coh-steamos-test-effects'):
+            path = os.path.join(folder, slug + '.desktop')
+            if os.path.isfile(path):
+                os.unlink(path)
+    lock.release()
+    for folder in ('game', 'runtime', 'prefixes', 'run', 'logs', 'downloads', 'saves', 'app'):
+        remove_tree(HOME / folder)
+    for name in ('state.json', 'coh'):
+        (HOME / name).unlink(missing_ok=True)
+    say(f'City of Heroes is removed from {HOME}.')

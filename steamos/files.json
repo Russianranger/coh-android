@@ -1,0 +1,81 @@
+{
+ "format": 1,
+ "files": {
+  "run.py": {
+   "bytes": 3316,
+   "sha256": "75fb8c58ce7ebbb9949296db686230a6ca3dd00a1abbca18c9ce7ee1131cb04a"
+  },
+  "pins.json": {
+   "bytes": 2520,
+   "sha256": "d5f8287be572b7dc172cca236579f57211641cf1dd0a3a3616c76bdd80e0a375"
+  },
+  "README.md": {
+   "bytes": 3362,
+   "sha256": "5667528619d7e72f23c62aeeff1f43e3d9ad190cce8401d8ab6e9310c853fc7d"
+  },
+  "client/coh-client-x86_64.tar.xz": {
+   "bytes": 7244820,
+   "sha256": "fb9d094ef32b4d262595080b64c29691e4fb1e84124fc84e58ae672960f6d796"
+  },
+  "coh/__init__.py": {
+   "bytes": 124,
+   "sha256": "cbcb0d089007d128ffa4d5e870f06954e2ccb1a832bd817e83a55a2efa8d8449"
+  },
+  "coh/client.py": {
+   "bytes": 5413,
+   "sha256": "be1d5c3b607c9282e43459add5c597db141b2751283223e66bdc3fe95bd04653"
+  },
+  "coh/common.py": {
+   "bytes": 5599,
+   "sha256": "c4fc74370e5609e27a4dc61c6b4b261270cf29b8d07c1ebdeff0a7a7f59a3540"
+  },
+  "coh/fetch.py": {
+   "bytes": 4898,
+   "sha256": "9b828de4d3d12809893ce34de24f483f9b3265d6605220af3f43c1d438c41687"
+  },
+  "coh/hero.py": {
+   "bytes": 3430,
+   "sha256": "85ac19faeb91286b3ff9ce926d25a6f7722f0106c775b299150241ab3963579c"
+  },
+  "coh/measure.py": {
+   "bytes": 5075,
+   "sha256": "c46147b7d8b3721d4b5e0f217794152a8c05f97d87e335f056ddde40ca41eaf4"
+  },
+  "coh/pg.py": {
+   "bytes": 9316,
+   "sha256": "fc59689a66cf4e2ebb482be3947f44dbe501b962ab0a34638b61743b972d88ed"
+  },
+  "coh/process.py": {
+   "bytes": 2763,
+   "sha256": "d71debfe4c5016d2af75ca5c3776152ef8cbbd2fb10595fad2196d50265d9171"
+  },
+  "coh/report.py": {
+   "bytes": 8622,
+   "sha256": "6fa9a4055e90544b6ef2921afa9795738b4d80e4662a075249f7da3da5509bd2"
+  },
+  "coh/servers.py": {
+   "bytes": 9479,
+   "sha256": "5e8c044eff73778b7ed026d491611e8b40c94b7d2dd9e78d9e71da7ced889f0b"
+  },
+  "coh/session.py": {
+   "bytes": 7264,
+   "sha256": "30673a5cca0eeea4b58e2eeb19dd904c2e57ad61339a1e54511f4e9604692fac"
+  },
+  "coh/setup.py": {
+   "bytes": 15360,
+   "sha256": "c320272e44f68a543e7fdef66112e6609b02cc9d71cd87a36cbae8f156d0d4c7"
+  },
+  "coh/status.py": {
+   "bytes": 871,
+   "sha256": "ae25cd5f6c28df05aa995bac92e685da0277ec59482207ddb0aed0755a191b39"
+  },
+  "coh/unpack.py": {
+   "bytes": 7448,
+   "sha256": "d4fd56c136809ceb25940abd964c9c6602940c91e0101ab510b10eb925f57584"
+  },
+  "coh/wine.py": {
+   "bytes": 4775,
+   "sha256": "794e206ea4a85976f85cfc5ca4dbdc3d70f0cb56d2f0a98282cd733b50febb8a"
+  }
+ }
+}

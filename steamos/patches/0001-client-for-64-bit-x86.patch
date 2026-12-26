@@ -1,0 +1,458 @@
+diff --git a/Common/NovodeX/NwWrapper.h b/Common/NovodeX/NwWrapper.h
+index 2675f37..9310896 100644
+--- a/Common/NovodeX/NwWrapper.h
++++ b/Common/NovodeX/NwWrapper.h
+@@ -8,7 +8,7 @@
+ #if !BEACONIZER
+ // ArmPort: PhysX (NovodeX) is an x86-only binary SDK; off on ARM64. Leave
+ // NOVODEX undefined there: the code tests it with both #if and #ifdef.
+-#if !defined(__aarch64__) && !defined(COH_ARMPORT_REFERENCE_I686)
++#if !(defined(__aarch64__) || defined(__x86_64__)) && !defined(COH_ARMPORT_REFERENCE_I686)
+ #define NOVODEX 1
+ #endif
+ #endif
+diff --git a/Common/group/group.c b/Common/group/group.c
+index c32187a..2088a35 100644
+--- a/Common/group/group.c
++++ b/Common/group/group.c
+@@ -105,7 +105,7 @@ void groupBaseName(const char *fname,char *basename)
+     strcpy(basename,s);
+ }
+ 
+-#if CLIENT && ((defined(__aarch64__) && defined(__MINGW32__)) || defined(COH_ARMPORT_REFERENCE_I686))
++#if CLIENT && (((defined(__aarch64__) || defined(__x86_64__)) && defined(__MINGW32__)) || defined(COH_ARMPORT_REFERENCE_I686))
+ #include <utilitieslib/utils/armport_zone_trace.h>
+ /* Observe the original two-stage lookup without another lookup or fallback.
+  * Each outcome has an independent, process-wide 16-record budget. Atomic
+diff --git a/Game/src/UI/uiAutomap.c b/Game/src/UI/uiAutomap.c
+index 1a3623a..8c8bffa 100644
+--- a/Game/src/UI/uiAutomap.c
++++ b/Game/src/UI/uiAutomap.c
+@@ -3561,7 +3561,7 @@ void automap_drawMapHeader(ArchitectMapHeader * header, F32 x, F32 y, F32 z, F32
+     }
+ }
+ 
+-#if defined(__aarch64__) && defined(__MINGW32__)
++#if (defined(__aarch64__) || defined(__x86_64__)) && defined(__MINGW32__)
+ // ArmPort (patch 0150, owner, 2026-12-14: "a second screen companion ... with either maps,
+ // controller settings, list of powers, enhancements, inspirations"): the map's part of the
+ // companion file that UI/uiTray.c writes for the device app. Lines, appended at `at`:
+diff --git a/Game/src/UI/uiDialog.c b/Game/src/UI/uiDialog.c
+index aacd96d..559990f 100644
+--- a/Game/src/UI/uiDialog.c
++++ b/Game/src/UI/uiDialog.c
+@@ -151,7 +151,7 @@ static void dialogImplementation( int type, float x, float y, float wd, float ht
+      Dialog *dlog;
+     int i;
+ 
+-#if defined(__aarch64__) && defined(__MINGW32__)
++#if (defined(__aarch64__) || defined(__x86_64__)) && defined(__MINGW32__)
+     // ArmPort diagnostic (ARMPORT_STDIO_LOG only): the text of every dialog.
+     if (getenv("ARMPORT_STDIO_LOG"))
+         printf("ArmPort dialog: %.300s\n", txt ? txt : "(null)");
+diff --git a/Game/src/UI/uiLogin.c b/Game/src/UI/uiLogin.c
+index 0107d3d..41b49ab 100644
+--- a/Game/src/UI/uiLogin.c
++++ b/Game/src/UI/uiLogin.c
+@@ -4537,7 +4537,7 @@ void loginMenu()
+ 
+     int dbTimeoutSeconds = s_loginTimedOut();
+ 
+-#if defined(__aarch64__) && defined(__MINGW32__)
++#if (defined(__aarch64__) || defined(__x86_64__)) && defined(__MINGW32__)
+     // ArmPort diagnostic (ARMPORT_STDIO_LOG only): login stage changes and a
+     // heartbeat, so CI can tell which login screen the client is on.
+     {
+diff --git a/Game/src/UI/uiTray.c b/Game/src/UI/uiTray.c
+index 3c61d1c..cfb6587 100644
+--- a/Game/src/UI/uiTray.c
++++ b/Game/src/UI/uiTray.c
+@@ -3544,7 +3544,7 @@ void  tray_toggleSticky( CurTrayType tray )
+     }
+ }
+ 
+-#if defined(__aarch64__) && defined(__MINGW32__)
++#if (defined(__aarch64__) || defined(__x86_64__)) && defined(__MINGW32__)
+ #include <utilitieslib/utils/wininclude.h>
+ #include <utilitieslib/utils/sysutil.h>
+ #include "bases/DetailRecipe.h"            // patch 0150: recipe names for the companion's file
+diff --git a/Game/src/UI/uiTray.h b/Game/src/UI/uiTray.h
+index 9a4d2d6..e5bdef2 100644
+--- a/Game/src/UI/uiTray.h
++++ b/Game/src/UI/uiTray.h
+@@ -99,7 +99,7 @@ extern int gMacroOnstack;
+ CurTrayType get_cur_tray( Entity *e );
+ extern TrayObj *s_ptsActivated;
+ 
+-#if defined(__aarch64__) && defined(__MINGW32__)
++#if (defined(__aarch64__) || defined(__x86_64__)) && defined(__MINGW32__)
+ // ArmPort (patch 0140): writes the controller HUD's state file named by ARMPORT_HUD_FILE.
+ void armportHudStatePoll(void);
+ #endif
+diff --git a/Game/src/UI/uiUtil.h b/Game/src/UI/uiUtil.h
+index bc56b39..228a312 100644
+--- a/Game/src/UI/uiUtil.h
++++ b/Game/src/UI/uiUtil.h
+@@ -15,6 +15,11 @@
+ #define R4        4
+ #define R6        6
+ #define R7        7
++#if defined(__x86_64__)
++// PC build: the Windows CONTEXT record has members R10 and R12 on 64-bit x86.
++// Read it before the two names below become numbers.
++#include <utilitieslib/utils/wininclude.h>
++#endif
+ #define R10        10
+ #define R12        12
+ #define R16        16
+diff --git a/Game/src/clientcomm/armport_replay.h b/Game/src/clientcomm/armport_replay.h
+index b5c9ef4..3fa255c 100644
+--- a/Game/src/clientcomm/armport_replay.h
++++ b/Game/src/clientcomm/armport_replay.h
+@@ -5,7 +5,7 @@
+ // entReceiveInit (map-move receive reset), commNewInputPak (per-record output
+ // isolation), and setAssertMode (stderr + exit). No hand-built entity/world
+ // initialization replaces normal startup. See armport/replay/receiver.c.
+-#if (defined(__aarch64__) && defined(__MINGW32__)) || defined(COH_ARMPORT_REFERENCE_I686)
++#if ((defined(__aarch64__) || defined(__x86_64__)) && defined(__MINGW32__)) || defined(COH_ARMPORT_REFERENCE_I686)
+ #define COH_ARMPORT_REPLAY 1
+ typedef struct Entity Entity;
+ typedef struct Packet Packet;
+diff --git a/Game/src/edit/edit_cmd_file.c b/Game/src/edit/edit_cmd_file.c
+index b0d3608..66e9406 100644
+--- a/Game/src/edit/edit_cmd_file.c
++++ b/Game/src/edit/edit_cmd_file.c
+@@ -25,7 +25,7 @@ extern char    map_loadsave_name[1024];
+ void editShowTitle()
+ {
+     char        titleBuffer[1000];
+-#if defined(__aarch64__) && defined(__MINGW32__)
++#if (defined(__aarch64__) || defined(__x86_64__)) && defined(__MINGW32__)
+     /* ArmPort: the Android app identifies its owned client window by the
+      * development title format (map path and PID). Release keeps its normal
+      * behavior otherwise; only the window caption differs. */
+diff --git a/Game/src/entity/entrecv.c b/Game/src/entity/entrecv.c
+index 3e900d5..3b2d71b 100644
+--- a/Game/src/entity/entrecv.c
++++ b/Game/src/entity/entrecv.c
+@@ -3281,7 +3281,7 @@ static int entReceive(Packet *pak,int idx,int odd_send)
+     // Note that the ragdoll update must happen after the costume is received
+     // since we need the sequencer to exist.
+     START_BIT_COUNT(pak, "entGetRagdoll");
+-#if defined(RAGDOLL) && !defined(__aarch64__)
++#if defined(RAGDOLL) && !(defined(__aarch64__) || defined(__x86_64__))
+     if ( e->seq ) // we might be an out of order packet, just throw away ragdoll info in case
+         entGetRagdoll(pak,e);
+     else
+diff --git a/Game/src/game.c b/Game/src/game.c
+index 48d2774..bb52484 100644
+--- a/Game/src/game.c
++++ b/Game/src/game.c
+@@ -2,7 +2,7 @@
+ 
+ #include "win/win_init.h"
+ #include "cohClientGameplayPerformance.h"
+-#if defined(__aarch64__) && defined(__MINGW32__)
++#if (defined(__aarch64__) || defined(__x86_64__)) && defined(__MINGW32__)
+ #include "armport_fps_cap_file.h"
+ // ArmPort (patch 0140): the controller HUD's state file (UI/uiTray.c).
+ void armportHudStatePoll(void);
+@@ -214,7 +214,7 @@ void parseArgs(int argc,char **argv)
+     cmdAccessOverride(0);
+     cohGpApplyProfile(&game_state.maxfps, game_state.create_bins,
+         game_state.maxMenuFps, game_state.maxInactiveFps);
+-#if defined(__aarch64__) && defined(__MINGW32__)
++#if (defined(__aarch64__) || defined(__x86_64__)) && defined(__MINGW32__)
+     // ArmPort: -noversioncheck is a level-9 command that production builds
+     // ignore. The app's own fake-auth server accepts the client's
+     // no-version-check flag (DbServer handleLogin), and its servers are
+@@ -439,7 +439,7 @@ void engine_update_net() {
+ // If we're in development mode, and we're working on the Release branch, let them know!
+ void showBranchWarning()
+ {
+-#if defined(__aarch64__) && defined(__MINGW32__)
++#if (defined(__aarch64__) || defined(__x86_64__)) && defined(__MINGW32__)
+     if (1) {    /* ArmPort: PID caption in every build; see editShowTitle. */
+ #else
+     if (isDevelopmentMode()) {
+@@ -777,7 +777,7 @@ void engine_update()
+             showAnimationDebugInfo();
+ 
+         PERFINFO_AUTO_START("waitFps",1);
+-#if defined(__aarch64__) && defined(__MINGW32__)
++#if (defined(__aarch64__) || defined(__x86_64__)) && defined(__MINGW32__)
+             // ArmPort (patch 0121): the guest's station-wait cap, polled once a second.
+             armportFpsCapPoll(&game_state.maxfps);
+             // ArmPort (patch 0140): the tray and dialog state for the app's controller HUD.
+diff --git a/Game/src/graphics/armport_world_trace.h b/Game/src/graphics/armport_world_trace.h
+index f2ec956..296ce68 100644
+--- a/Game/src/graphics/armport_world_trace.h
++++ b/Game/src/graphics/armport_world_trace.h
+@@ -1,7 +1,7 @@
+ #ifndef ARMPORT_WORLD_TRACE_H
+ #define ARMPORT_WORLD_TRACE_H
+ /* Diagnostic counters only; original traversal/culling decisions are unchanged. */
+-#if (defined(__aarch64__) && defined(__MINGW32__)) || defined(COH_ARMPORT_REFERENCE_I686)
++#if ((defined(__aarch64__) || defined(__x86_64__)) && defined(__MINGW32__)) || defined(COH_ARMPORT_REFERENCE_I686)
+ typedef struct ArmPortWorldTrace
+ {
+     unsigned active, visits, editor_skip, distance_skip, frustum_skip;
+diff --git a/Game/src/graphics/frustum_c.c b/Game/src/graphics/frustum_c.c
+index 88b325b..6ad79e6 100644
+--- a/Game/src/graphics/frustum_c.c
++++ b/Game/src/graphics/frustum_c.c
+@@ -6,7 +6,7 @@
+ // ArmPort: MSVC exposes __m128 lanes as .m128_f32. On ARM64 (sse2neon) __m128
+ // is a NEON vector; the clang i686 reference also uses a vector type.
+ // Reach the same lanes through a float pointer on those builds.
+-#if defined(__aarch64__) || defined(COH_ARMPORT_REFERENCE_I686)
++#if (defined(__aarch64__) || defined(__x86_64__)) || defined(COH_ARMPORT_REFERENCE_I686)
+ #define M128_F32(v) ((float *)&(v))
+ #else
+ #define M128_F32(v) ((v).m128_f32)
+diff --git a/Game/src/graphics/groupdraw.c b/Game/src/graphics/groupdraw.c
+index 040d992..052e6f2 100644
+--- a/Game/src/graphics/groupdraw.c
++++ b/Game/src/graphics/groupdraw.c
+@@ -31,7 +31,7 @@
+ GroupDraw    group_draw;
+ static bool invalidate_group_ents;
+ 
+-#if (defined(__aarch64__) && defined(__MINGW32__)) || defined(COH_ARMPORT_REFERENCE_I686)
++#if ((defined(__aarch64__) || defined(__x86_64__)) && defined(__MINGW32__)) || defined(COH_ARMPORT_REFERENCE_I686)
+ #include "UI/uiCompass.h"
+ #include "UI/uiWindows.h"
+ #include "UI/uiAutomap.h"
+diff --git a/Game/src/graphics/groupdrawinline.c b/Game/src/graphics/groupdrawinline.c
+index 48cbdc2..ad48d4d 100644
+--- a/Game/src/graphics/groupdrawinline.c
++++ b/Game/src/graphics/groupdrawinline.c
+@@ -971,7 +971,7 @@ static INLINEDBG void drawDef(DrawParams *draw,F32 d,Vec3 mid,GroupDef *def,DefT
+     }
+ }
+ 
+-#if (defined(__aarch64__) && defined(__MINGW32__)) || defined(COH_ARMPORT_REFERENCE_I686)
++#if ((defined(__aarch64__) || defined(__x86_64__)) && defined(__MINGW32__)) || defined(COH_ARMPORT_REFERENCE_I686)
+ /* Four records per reason in each of the existing eight sampled frames.
+  * kind: 0 editor-only (local midpoint), 1 distance, 2 frustum, 3 survived
+  * the first three checks. These are observations, never visibility overrides.
+diff --git a/Game/src/graphics/textureatlas.c b/Game/src/graphics/textureatlas.c
+index 4880751..3b34007 100644
+--- a/Game/src/graphics/textureatlas.c
++++ b/Game/src/graphics/textureatlas.c
+@@ -984,7 +984,7 @@ void atlasFreeAll(void)
+     }
+ }
+ 
+-#if defined(__aarch64__) && defined(__MINGW32__)
++#if (defined(__aarch64__) || defined(__x86_64__)) && defined(__MINGW32__)
+ // ArmPort (patch 0142): a sprite's pixels for the device app's controller HUD (UI/uiTray.c),
+ // loaded the way atlasDemandLoadTexture loads them above (the atlas frees its own copy once
+ // the sprite is in a page). RGBA bytes, rows from the top, in a malloc'd block the caller
+diff --git a/Game/src/graphics/textureatlas.h b/Game/src/graphics/textureatlas.h
+index 1c04ad2..cffc814 100644
+--- a/Game/src/graphics/textureatlas.h
++++ b/Game/src/graphics/textureatlas.h
+@@ -61,7 +61,7 @@ void reskinTextures(void);
+ 
+ bool isDoingAtlasTex(void);
+ 
+-#if defined(__aarch64__) && defined(__MINGW32__)
++#if (defined(__aarch64__) || defined(__x86_64__)) && defined(__MINGW32__)
+ // ArmPort (patch 0142): a copy of a sprite's RGBA pixels (rows from the top) for the controller
+ // HUD's icon files; free() it. NULL without a texture file or with a side over max_side.
+ U8 *armportAtlasSpritePixels(const AtlasTex *tex, int max_side, int *width, int *height);
+diff --git a/Game/src/render/tex.c b/Game/src/render/tex.c
+index ceb87f8..efa0f18 100644
+--- a/Game/src/render/tex.c
++++ b/Game/src/render/tex.c
+@@ -45,7 +45,7 @@
+ #include <utilitieslib/utils/armport_zone_trace.h>
+ 
+ // Diagnose only the foreground queue drain; no loading or wait changes.
+-#if defined(__aarch64__) && defined(__MINGW32__)
++#if (defined(__aarch64__) || defined(__x86_64__)) && defined(__MINGW32__)
+ static int armportTracingTexQueue;
+ #define armportTexTrace(stage, detail) do { if (armportTracingTexQueue) armportZoneTrace(stage, detail); } while (0)
+ #define armportTexTraceEnable(value) (armportTracingTexQueue = (value))
+diff --git a/Game/src/render/texWords.c b/Game/src/render/texWords.c
+index cf6e3e7..787ee0e 100644
+--- a/Game/src/render/texWords.c
++++ b/Game/src/render/texWords.c
+@@ -1525,12 +1525,12 @@ static void drawQuad()
+ // ArmPort: the GCC/x86 paths below are plain C apart from x87 rounding steps.
+ // ARM64 takes them too, rounding with lrint() in double precision, as x87 does
+ // under the Windows default 53-bit precision control.
+-#if defined(__GNUC__) && defined(_WIN32) && (defined(__i386__) || defined(__aarch64__)) && !defined(_XBOX)
++#if defined(__GNUC__) && defined(_WIN32) && (defined(__i386__) || (defined(__aarch64__) || defined(__x86_64__))) && !defined(_XBOX)
+ #define TEXWORDS_GCC_PATH 1
+ #else
+ #define TEXWORDS_GCC_PATH 0
+ #endif
+-#if defined(__aarch64__)
++#if (defined(__aarch64__) || defined(__x86_64__))
+ #include <math.h>
+ #endif
+ 
+@@ -1540,7 +1540,7 @@ static void drawQuad()
+ static int texWordOverlayChannel(int top, int bottom, F32 topAlpha,
+     F32 bottomAlphaFact, F32 finalAlphaSaturateFact)
+ {
+-#if defined(__aarch64__)
++#if (defined(__aarch64__) || defined(__x86_64__))
+     return (int)lrint(((double)top * topAlpha + (double)bottom * bottomAlphaFact) * finalAlphaSaturateFact);
+ #else
+     int result;
+@@ -1611,7 +1611,7 @@ static void blendLayers(U8* dest, U8* bottom, U8* top, TexWordBlendType blend, F
+                         d->r = texWordOverlayChannel(t.r, b.r, topAlpha, bottomAlphaFact, finalAlphaSaturateFact);
+                         d->g = texWordOverlayChannel(t.g, b.g, topAlpha, bottomAlphaFact, finalAlphaSaturateFact);
+                         d->b = texWordOverlayChannel(t.b, b.b, topAlpha, bottomAlphaFact, finalAlphaSaturateFact);
+-#if defined(__aarch64__)
++#if (defined(__aarch64__) || defined(__x86_64__))
+                         alpha = (int)lrint((double)finalAlpha * float255);
+ #else
+                         __asm__ __volatile__("flds %1; fmuls %2; fistpl %0"
+@@ -2025,7 +2025,7 @@ static void filterKernelColorizeNoSpreadNoAlpha(U8* dest, U8* src, S32 *intKerne
+                         DWORD dwadd;
+                         DWORD alpha = s.a;
+ #if TEXWORDS_GCC_PATH
+-#if defined(__aarch64__)
++#if (defined(__aarch64__) || defined(__x86_64__))
+                         dwadd = (int)lrint((double)alpha * kw);
+ #else
+                         __asm__ __volatile__("fildl %1; fmuls %2; fistpl %0"
+diff --git a/Game/src/win/win_init.c b/Game/src/win/win_init.c
+index f527d65..fe21462 100644
+--- a/Game/src/win/win_init.c
++++ b/Game/src/win/win_init.c
+@@ -2126,7 +2126,7 @@ int WINAPI WinMain ( HINSTANCE hInstance, HINSTANCE hPrevInstance,
+     int        noExceptionHandler=0;
+     FILE    *file;
+ 
+-#if (defined(__aarch64__) && defined(__MINGW32__)) || defined(COH_ARMPORT_REFERENCE_I686)
++#if ((defined(__aarch64__) || defined(__x86_64__)) && defined(__MINGW32__)) || defined(COH_ARMPORT_REFERENCE_I686)
+     {
+         // ArmPort: a GUI program has no usable stdout/stderr under Wine; when
+         // ARMPORT_STDIO_LOG names a file, send both there (diagnostics only).
+diff --git a/cmake/CoXTargets.cmake b/cmake/CoXTargets.cmake
+index 9dabf1f..692249f 100644
+--- a/cmake/CoXTargets.cmake
++++ b/cmake/CoXTargets.cmake
+@@ -7,9 +7,12 @@ endif()
+ 
+ # ArmPort: 64-bit ARM Windows (llvm-mingw), run by the Android app's ARM64 Wine.
+ # Projects are built only when their COX_BUILD_<name> option is set explicitly.
++# PC build (steamos/patches): 64-bit x86 Windows takes the same road. The x86
++# binary SDKs of the original client (PhysX, Cg, nvDXT, NvParse) are 32-bit, so
++# a 64-bit PC client uses the same stand-ins as the ARM64 one.
+ set(COX_ARM64_WINDOWS OFF)
+ if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND
+-   CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|ARM64|arm64)$")
++   CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|ARM64|arm64|x86_64|AMD64)$")
+ 	set(COX_ARM64_WINDOWS ON)
+ endif()
+ 
+diff --git a/libs/UtilitiesLib/include/utilitieslib/stdtypes.h b/libs/UtilitiesLib/include/utilitieslib/stdtypes.h
+index 73fde11..c0b6048 100644
+--- a/libs/UtilitiesLib/include/utilitieslib/stdtypes.h
++++ b/libs/UtilitiesLib/include/utilitieslib/stdtypes.h
+@@ -767,7 +767,7 @@ void do_auto_runs(void);
+ // #define AUTO_TEST_GROUP(...) typedef int happyLongDummyMeaninglessNameThatMeansNothingLoopDeLoop
+ // #define AUTO_TEST_BLOCK(...) typedef int happyLongDummyMeaninglessNameThatMeansNothingLoopDeLoop
+ 
+-#if defined(_M_X64) || (defined(__GNUC__) && defined(_WIN32) && (defined(__i386__) || defined(__aarch64__)) && !defined(_XBOX))
++#if defined(_M_X64) || (defined(__GNUC__) && defined(_WIN32) && (defined(__i386__) || (defined(__aarch64__) || defined(__x86_64__))) && !defined(_XBOX))
+ #    define _DbgBreak() __debugbreak()
+ #else
+ #    define _DbgBreak() __asm { int 3 }
+diff --git a/libs/UtilitiesLib/include/utilitieslib/utils/armport_zone_trace.h b/libs/UtilitiesLib/include/utilitieslib/utils/armport_zone_trace.h
+index 9ce3fde..2ecc8ee 100644
+--- a/libs/UtilitiesLib/include/utilitieslib/utils/armport_zone_trace.h
++++ b/libs/UtilitiesLib/include/utilitieslib/utils/armport_zone_trace.h
+@@ -2,7 +2,7 @@
+ 
+ // ArmPort diagnostics only. No packet, loading or timeout behavior changes.
+ // 0051: identify APC threads without changing synchronization or scheduling.
+-#if (defined(__aarch64__) && defined(__MINGW32__)) || defined(COH_ARMPORT_REFERENCE_I686)
++#if ((defined(__aarch64__) || defined(__x86_64__)) && defined(__MINGW32__)) || defined(COH_ARMPORT_REFERENCE_I686)
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+diff --git a/libs/UtilitiesLib/src/components/WorkerThread.c b/libs/UtilitiesLib/src/components/WorkerThread.c
+index 54e3a4a..dc04fe7 100644
+--- a/libs/UtilitiesLib/src/components/WorkerThread.c
++++ b/libs/UtilitiesLib/src/components/WorkerThread.c
+@@ -11,7 +11,7 @@
+ // atomic publication of filled command slots, consumed slots and the wake
+ // handshake. Sequential consistency also forbids the producer and consumer
+ // both missing each other's publication before the consumer sleeps.
+-#if defined(__aarch64__) && defined(__MINGW32__)
++#if (defined(__aarch64__) || defined(__x86_64__)) && defined(__MINGW32__)
+ #define wtSharedLoad(value) __atomic_load_n(&(value), __ATOMIC_SEQ_CST)
+ #define wtSharedStore(value, next) __atomic_store_n(&(value), (next), __ATOMIC_SEQ_CST)
+ #else
+@@ -27,7 +27,7 @@ static void wtDispatchMessages(WorkerThread *wt);
+ // command. On ARM64 it first polls the (atomically published, patch 0050)
+ // queue for up to ARMPORT_WT_SPIN_US; it sleeps only when no work arrives.
+ // thread_asleep stays 0 while polling, so producers do not signal.
+-#if defined(__aarch64__) && defined(__MINGW32__)
++#if (defined(__aarch64__) || defined(__x86_64__)) && defined(__MINGW32__)
+ #define ARMPORT_WT_SPIN_US 2000
+ #endif
+ // Process-wide totals over all workers, read live by the frame-rate log:
+diff --git a/libs/UtilitiesLib/src/utils/Breakpoint.c b/libs/UtilitiesLib/src/utils/Breakpoint.c
+index 8abfe94..4b51c86 100644
+--- a/libs/UtilitiesLib/src/utils/Breakpoint.c
++++ b/libs/UtilitiesLib/src/utils/Breakpoint.c
+@@ -1,6 +1,6 @@
+ // ArmPort: x86 debug registers (Dr0-Dr7) do not exist on ARM64; data
+ // breakpoints are a debugging aid only, so they are no-ops there.
+-#if !defined(_XBOX) && !defined(__aarch64__)
++#if !defined(_XBOX) && !(defined(__aarch64__) || defined(__x86_64__))
+ 
+ #include "utilitieslib/utils/Breakpoint.h"
+ 
+@@ -220,7 +220,7 @@ void testBreakpoint(void)
+     }
+ }
+ 
+-#elif defined(__aarch64__)
++#elif (defined(__aarch64__) || defined(__x86_64__))
+ 
+ #include "utilitieslib/utils/Breakpoint.h"
+ 
+diff --git a/libs/UtilitiesLib/src/utils/SuperAssert.c b/libs/UtilitiesLib/src/utils/SuperAssert.c
+index cdbc33f..50d1ed9 100644
+--- a/libs/UtilitiesLib/src/utils/SuperAssert.c
++++ b/libs/UtilitiesLib/src/utils/SuperAssert.c
+@@ -2223,6 +2223,8 @@ void assertWriteFullDumpSimple(PEXCEPTION_POINTERS info)
+ 		record.ExceptionCode = EXCEPTION_BREAKPOINT;
+ #if defined(__aarch64__)
+ 		record.ExceptionAddress = (void *)(uintptr_t)context.Pc;
++#elif defined(__x86_64__)
++		record.ExceptionAddress = (void *)(uintptr_t)context.Rip;
+ #else
+ 		record.ExceptionAddress = (void *)(uintptr_t)context.Eip;
+ #endif
+@@ -2296,6 +2298,8 @@ void assertWriteMiniDumpSimple(PEXCEPTION_POINTERS info)
+ 		record.ExceptionCode = EXCEPTION_BREAKPOINT;
+ #if defined(__aarch64__)
+ 		record.ExceptionAddress = (void *)(uintptr_t)context.Pc;
++#elif defined(__x86_64__)
++		record.ExceptionAddress = (void *)(uintptr_t)context.Rip;
+ #else
+ 		record.ExceptionAddress = (void *)(uintptr_t)context.Eip;
+ #endif
+diff --git a/libs/UtilitiesLib/src/utils/utils.c b/libs/UtilitiesLib/src/utils/utils.c
+index 46efaf9..f2e2508 100644
+--- a/libs/UtilitiesLib/src/utils/utils.c
++++ b/libs/UtilitiesLib/src/utils/utils.c
+@@ -449,7 +449,7 @@ static void fixStdio(int fh, DWORD std_handle)
+ void newConsoleWindow()
+ {
+     g_isConsoleOpen = true;
+-#if (defined(__aarch64__) && defined(__MINGW32__)) || defined(COH_ARMPORT_REFERENCE_I686)
++#if ((defined(__aarch64__) || defined(__x86_64__)) && defined(__MINGW32__)) || defined(COH_ARMPORT_REFERENCE_I686)
+     // ArmPort: stdout/stderr already go to ARMPORT_STDIO_LOG (win_init.c);
+     // do not move them to a console window.
+     if (getenv("ARMPORT_STDIO_LOG"))

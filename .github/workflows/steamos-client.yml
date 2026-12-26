@@ -1,0 +1,77 @@
+name: SteamOS PC client and package
+# Branch steamos only. Runs the test package's own tests, then builds the 64-bit
+# PC client from upstream/ + armport/patches + steamos/patches and compares it with
+# the one committed in steamos/client/, which the package installs. The build keeps
+# machine names out of the program, so the two must be the same file.
+# Makes no release and touches nothing of the Android builds.
+on:
+  push:
+    branches: [steamos]
+    paths:
+      - 'steamos/**'
+      - 'armport/patches/**'
+      - 'armport/standins/**'
+      - 'armport/scripts/prepare.py'
+      - 'upstream/ouroboros/**'
+      - '.github/workflows/steamos-client.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: steamos-client-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: /steamos/
+          sparse-checkout-cone-mode: false
+          lfs: false
+      - name: The package's own tests
+        run: python3 -m unittest discover -s steamos/tests -v
+      - name: The installer script reads as shell
+        run: bash -n steamos/install.sh steamos/build_client.sh
+
+  client:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /armport/
+            !/armport/evidence/
+            /steamos/
+            /upstream/ouroboros/
+            !/upstream/ouroboros/data/
+          sparse-checkout-cone-mode: false
+          lfs: false
+      - name: Tools
+        run: sudo apt-get update -q && sudo apt-get install -y -q ninja-build
+      - name: Build the client
+        run: steamos/build_client.sh "$RUNNER_TEMP/pc" "$RUNNER_TEMP/coh-client-x86_64.tar.xz"
+      - name: Compare it with the committed one
+        run: |
+          mkdir -p "$RUNNER_TEMP/committed"
+          tar -xJf steamos/client/coh-client-x86_64.tar.xz -C "$RUNNER_TEMP/committed"
+          for name in CityOfHeroes.exe libc++.dll libunwind.dll; do
+            built=$(sha256sum "$RUNNER_TEMP/pc/client/$name" | cut -d' ' -f1)
+            kept=$(sha256sum "$RUNNER_TEMP/committed/$name" | cut -d' ' -f1)
+            echo "$name built $built committed $kept"
+            if [ "$built" != "$kept" ]; then
+              echo "::error title=The committed client is not this source::$name differs; commit the artifact of this run"
+              different=1
+            fi
+          done
+          exit ${different:-0}
+      - name: Keep the built client
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coh-client-x86_64
+          path: ${{ runner.temp }}/coh-client-x86_64.tar.xz
+          if-no-files-found: ignore
+          retention-days: 30
