@@ -262,27 +262,85 @@ public class DeviceHost {
         self.assertLess(guard, start.index('wake.acquire();'))
         # Only a game start is refused: setup, import, export and storage work stay possible there.
         opened = start.rindex('if(RUN.equals(action)||CREATE.equals(action)||RESUME_FIRST_CREATION.equals(action)){', 0, guard)
-        self.assertIn('if(unsupported!=null){stage="This device cannot run the game";detail=unsupported;declineStart();return START_NOT_STICKY;}',
+        self.assertIn('if(unsupported!=null){stage="This device cannot run the game";detail=unsupported;publish();return START_NOT_STICKY;}',
                       start[opened:guard + 300])
         self.assertLess(start.index('if(EXPORT_REPORT.equals(action)){startReportExport(intent);return START_NOT_STICKY;}'), guard)
-        # It comes after the check that nothing else is running, so leaving the foreground state
-        # can never take that state from an operation in progress.
         self.assertLess(start.index('if(busy||storageBusy||reportExporting||ClientRuntime.operationInProgress()'), guard)
         self.assertLess(start.index('if(IMPORT.equals(action)&&importUri==null)return START_NOT_STICKY;'), guard)
 
-    def test_a_refused_start_keeps_the_promise_the_activity_made_to_android(self):
-        service = (JAVA / 'ClientService.java').read_text()
-        activity = (JAVA / 'ClientActivity.java').read_text()
-        # The activity promises a foreground service with every start ...
-        self.assertIn('startForegroundService(intent);}catch(RuntimeException e){Toast.makeText(this,"Could not start.', activity)
-        # ... so the refusal enters that state, leaves it, and ends the started service.
-        body = method(service, 'private void declineStart()')
-        entered = body.index('try{startForeground(NOTICE,notification());}catch(RuntimeException ignored){}')
-        left = body.index('try{stopForeground(STOP_FOREGROUND_REMOVE);}catch(RuntimeException ignored){}')
-        self.assertLess(entered, left)
-        self.assertLess(left, body.index('publish();stopSelf();'))
-        self.assertEqual(service.count('declineStart();'), 1)
 
+@unittest.skipUnless(HAVE_JAVA, 'the app sources are not in this partial checkout')
+class AStartThatBeginsNothing(unittest.TestCase):
+    """Owner, 2026-12-26: the refused starts no longer end the app.
+
+    The activity starts the service with startForegroundService, a promise that the service enters
+    the foreground state. On an Android 15 emulator (run 51960167180) a start the service refused
+    without entering it ended in "did not then call Service.startForeground()", an ANR and the end
+    of the process 41 seconds later. Every such start is now settled right after it was handled.
+    """
+    def setUp(self):
+        self.service = (JAVA / 'ClientService.java').read_text()
+        self.activity = (JAVA / 'ClientActivity.java').read_text()
+        self.start = method(self.service, '@Override public int onStartCommand(Intent intent,int flags,int startId)')
+
+    def test_every_promised_start_is_settled_and_the_two_plain_ones_are_not(self):
+        # The promise is made for game starts, setup, import, report and storage work ...
+        self.assertIn('startForegroundService(intent);}catch(RuntimeException e){Toast.makeText(this,"Could not start.', self.activity)
+        self.assertEqual(self.activity.count('startForegroundService('), 4)
+        # ... and not for Stop (the activity's button and the notification's two actions are plain starts).
+        self.assertEqual(re.findall(r'startService\(new Intent\(this,ClientService\.class\)\.setAction\(ClientService\.([A-Z_]+)\)', self.activity), ['STOP'])
+        self.assertEqual(re.findall(r'PendingIntent\.getService\(this,\d,new Intent\(this,ClientService\.class\)\.setAction\(([A-Z]+)\)', self.service),
+                         ['FINISH', 'STOP'])
+        self.assertNotIn('getForegroundService', self.service + self.activity)
+        post = 'if(!STOP.equals(action)&&!FINISH.equals(action))main.post(this::settleStart);'
+        self.assertEqual(self.service.count(post), 1)
+        # It is asked for before the first way out of the method, so no return can skip it, and after
+        # the receipt time, which stays the method's first statement.
+        self.assertLess(self.start.index('final long serviceReceiptElapsedRealtime = SystemClock.elapsedRealtime();'), self.start.index(post))
+        self.assertLess(self.start.index(post), self.start.index('return '))
+        self.assertNotIn('declineStart', self.service)
+
+    @unittest.skipUnless(shutil.which('javac'), 'needs a Java compiler')
+    def test_it_enters_the_state_leaves_it_and_ends_the_service_only_when_nothing_of_its_own_runs(self):
+        host = r"""
+import java.util.*;
+public class SettleHost {
+ static final int NOTICE=61,STOP_FOREGROUND_REMOVE=1;
+ boolean destroyed,busy,storageBusy,reportExporting,refuse;final List<String> calls=new ArrayList<>();
+ Object notification(){calls.add("notification");return new Object();}
+ void startForeground(int id,Object notice){if(refuse)throw new IllegalStateException("not allowed");calls.add("enter");}
+ void stopForeground(int kind){calls.add("leave"+kind);}
+ void stopSelf(){calls.add("end");}
+ SETTLE
+ public static void main(String[] a){
+  for(int flags=0;flags<16;flags++){
+   SettleHost s=new SettleHost();s.destroyed=(flags&1)!=0;s.busy=(flags&2)!=0;s.storageBusy=(flags&4)!=0;s.reportExporting=(flags&8)!=0;
+   s.settleStart();System.out.println(flags+" "+String.join(",",s.calls));
+  }
+  SettleHost refused=new SettleHost();refused.refuse=true;refused.settleStart();System.out.println("refused "+String.join(",",refused.calls));
+ }
+}""".replace('SETTLE', method(self.service, 'private void settleStart()'))
+        out = run_java('SettleHost', host).splitlines()
+        self.assertEqual(out[0], '0 notification,enter,leave1,end')
+        self.assertEqual(out[1:16], ['%d ' % flags for flags in range(1, 16)])        # its own work, or a destroyed service: nothing
+        self.assertEqual(out[16], 'refused notification,leave1,end')                   # Android's refusal to enter does not stop the rest
+
+    def test_work_that_begins_is_marked_before_the_start_returns(self):
+        # settleStart runs after the start was handled; it must then find the work's mark.
+        begun = self.start.index('busy=true;stopping=false;timedOut=false;blocked=false;')
+        self.assertLess(begun, self.start.index('worker.execute('))
+        export = method(self.service, 'public Object beginReportExport(File selected) throws IOException')
+        self.assertIn('Object owner=ClientRuntime.acquireReportExport(this);exportOwner=owner;reportExporting=true;', export)
+        self.assertIn('exportOwner=owner;reportExporting=true;', method(self.service, 'private void recoverReports()'))
+        for signature in ('private void startStorage(Intent intent,boolean cleaning)', 'private void startSweep(Intent intent,final boolean removing)'):
+            body = method(self.service, signature)
+            self.assertLess(body.index('storageBusy=true;'), body.index('worker.execute('), signature)
+        # Entering the foreground state happens in five places, each for one kind of work, and in settleStart.
+        self.assertEqual(self.service.count('startForeground(NOTICE,notification())'), 6)
+
+
+@unittest.skipUnless(HAVE_JAVA, 'the app sources are not in this partial checkout')
+class TheDeviceInAReportBuilder(unittest.TestCase):
     def test_the_release_builder_knows_the_new_source(self):
         builder = ROOT / 'armport/app/build_thor_apk.py'
         if builder.is_file():

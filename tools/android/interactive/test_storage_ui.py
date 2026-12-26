@@ -162,7 +162,7 @@ class HostService extends Context {
     ClientRuntime runtime;ClientRuntime.ProfileState profileState=ClientRuntime.ProfileState.ABSENT;String profileNote="",stage="",detail="";boolean blocked;
     Object exportOwner;StorageAudit.Plan storagePlan;String storageStatus="ready";File storageReport,report;
     String session="preserved-session";long inputSent=81,inputFailed=2;int certified=12;
-    final File root;int foreground,published;List<String> preferences=new ArrayList<>();
+    final File root;int foreground,published,left,stopped;List<String> preferences=new ArrayList<>();
     static class Main {void post(Runnable runnable){runnable.run();}void removeCallbacks(Runnable runnable){}}
     static class Worker {boolean rejects,closed;List<Runnable> pending=new ArrayList<>();void execute(Runnable runnable){if(rejects)throw new RuntimeException("worker closed");pending.add(runnable);}void drain(){while(!pending.isEmpty())pending.remove(0).run();}void shutdown(){closed=true;rejects=true;}}
     final Main main=new Main();final Worker worker=new Worker();final SharedPreferences prefs=new SharedPreferences();final ActivityManager exitManager=new ActivityManager();final NotificationManager noticeManager=new NotificationManager();
@@ -175,7 +175,7 @@ class HostService extends Context {
     List<File> retainedReports(){return Arrays.asList(report);}
     void startReportExport(Intent intent){throw new AssertionError("unrelated export action reached profile dispatch fixture");}
     void recoverReports(){throw new AssertionError("unrelated recovery action reached profile dispatch fixture");}
-    void publish(){published++;}boolean requestFinish(){return true;}void startForeground(int id,Object value){if(foregroundFails)throw new RuntimeException("foreground rejected");foreground++;}void stopForeground(int kind){}void stopSelf(){}void unregisterReceiver(Object receiver){}
+    void publish(){published++;}boolean requestFinish(){return true;}void startForeground(int id,Object value){if(foregroundFails)throw new RuntimeException("foreground rejected");foreground++;}void stopForeground(int kind){left++;}void stopSelf(){stopped++;}void unregisterReceiver(Object receiver){}
     void storage(Intent intent,boolean cleaning){startStorage(intent,cleaning);}
     void checkpoint(String mode,String phase,int entries,String path,long elapsed)throws IOException{checkpointStorage(mode,phase,entries,path,elapsed);}
     void recover(){recoverStorageOperation(prefs);}JSONObject exits(){return storageProcessExits();}
@@ -213,11 +213,14 @@ public class StorageUiHost {
         case "interrupted":service.checkpoint("scan","files",17,"m2/runtime-old",12000);service.storagePlan=new StorageAudit.Plan();service.recover();need(service.storagePlan==null&&!service.storageBusy&&service.storageReport.isFile());need(service.storageStatus.contains("interrupted")&&!service.prefs.getBoolean("was_busy",true));JSONObject recovered=new JSONObject(new String(Files.readAllBytes(service.storageReport.toPath()),StandardCharsets.UTF_8));need(recovered.values.get("status").equals("interrupted")&&recovered.values.get("entries").equals(17)&&recovered.values.get("cleanup_allowed").equals(false));need(recovered.values.containsKey("android_process_exit_history"));preserved(service,original);break;
         case "exit_scope":JSONObject exits=service.exits();need(service.exitManager.packageName.equals("test.coh")&&service.exitManager.pid==0&&service.exitManager.maximum==4);need(exits.values.get("own_processes_only").equals(true)&&exits.values.get("trace_streams_requested").equals(false));JSONArray records=(JSONArray)exits.values.get("records");need(((String)((JSONObject)records.values.get(0)).values.get("description")).length()==240);preserved(service,original);break;
         case "unsupported_exits":Build.VERSION.SDK_INT=29;JSONObject unsupported=service.exits();need(unsupported.values.get("status").equals("unsupported_api")&&service.exitManager.packageName==null);preserved(service,original);break;
-        case "missing_reopen":service.onStartCommand(new Intent().action(HostService.RUN),0,0);need(service.stage.equals("Saved profile missing")&&service.foreground==0&&service.worker.pending.isEmpty()&&!service.busy);preserved(service,original);break;
-        case "preserved_create":ClientRuntime.profile=ClientRuntime.ProfileState.PRESERVE;service.onStartCommand(new Intent().action(HostService.CREATE),0,0);need(service.stage.equals("Saved profile needs attention")&&service.foreground==0&&service.worker.pending.isEmpty()&&!service.busy);preserved(service,original);break;
-        case "missing_resume":service.onStartCommand(new Intent().action(HostService.RESUME_FIRST_CREATION),0,0);need(service.stage.equals("Saved profile missing")&&service.foreground==0&&service.worker.pending.isEmpty()&&!service.busy);preserved(service,original);break;
-        case "preserved_resume":ClientRuntime.profile=ClientRuntime.ProfileState.PRESERVE;service.onStartCommand(new Intent().action(HostService.RESUME_FIRST_CREATION),0,0);need(service.stage.equals("Saved profile needs attention")&&service.foreground==0&&service.worker.pending.isEmpty()&&!service.busy);preserved(service,original);break;
-        case "ready_create":ClientRuntime.profile=ClientRuntime.ProfileState.READY;service.onStartCommand(new Intent().action(HostService.CREATE),0,0);need(service.stage.equals("Saved profile needs attention")&&service.foreground==0&&service.worker.pending.isEmpty()&&!service.busy);preserved(service,original);break;
+        // Owner, 2026-12-26: a game start that is refused no longer returns without the foreground state (Android
+        // ends the app for that, 41 s later on Android 15). It enters the state once, leaves it and ends the started
+        // service (ClientService.settleStart; this host runs what the service posts to its main thread at once).
+        case "missing_reopen":service.onStartCommand(new Intent().action(HostService.RUN),0,0);need(service.stage.equals("Saved profile missing")&&service.foreground==1&&service.left==1&&service.stopped==1&&service.worker.pending.isEmpty()&&!service.busy);preserved(service,original);break;
+        case "preserved_create":ClientRuntime.profile=ClientRuntime.ProfileState.PRESERVE;service.onStartCommand(new Intent().action(HostService.CREATE),0,0);need(service.stage.equals("Saved profile needs attention")&&service.foreground==1&&service.left==1&&service.stopped==1&&service.worker.pending.isEmpty()&&!service.busy);preserved(service,original);break;
+        case "missing_resume":service.onStartCommand(new Intent().action(HostService.RESUME_FIRST_CREATION),0,0);need(service.stage.equals("Saved profile missing")&&service.foreground==1&&service.left==1&&service.stopped==1&&service.worker.pending.isEmpty()&&!service.busy);preserved(service,original);break;
+        case "preserved_resume":ClientRuntime.profile=ClientRuntime.ProfileState.PRESERVE;service.onStartCommand(new Intent().action(HostService.RESUME_FIRST_CREATION),0,0);need(service.stage.equals("Saved profile needs attention")&&service.foreground==1&&service.left==1&&service.stopped==1&&service.worker.pending.isEmpty()&&!service.busy);preserved(service,original);break;
+        case "ready_create":ClientRuntime.profile=ClientRuntime.ProfileState.READY;service.onStartCommand(new Intent().action(HostService.CREATE),0,0);need(service.stage.equals("Saved profile needs attention")&&service.foreground==1&&service.left==1&&service.stopped==1&&service.worker.pending.isEmpty()&&!service.busy);preserved(service,original);break;
         case "destroyed_terminal":service.storage(new Intent(),false);service.destroyed=true;service.worker.drain();need(service.prefs.terminalCommitted&&service.prefs.terminalOwned&&!ClientRuntime.operationInProgress());need(new File(service.prefs.getString("report","")).isFile()&&!service.prefs.getBoolean("was_busy",true));preserved(service,original);break;
         case "stale_cancel":service.storageStopRequested.set(true);service.storage(new Intent(),false);need(!service.storageStopRequested.get());service.worker.drain();need(StorageAudit.scans==1&&service.storagePlan!=null&&!ClientRuntime.operationInProgress());preserved(service,original);break;
         case "storage_notice":service.storageBusy=true;service.storageStatus="scanning files · 500 entries";service.updateNotice();need(service.noticeManager.updates==1&&service.noticeManager.last.text.equals(service.storageStatus)&&service.noticeManager.last.title.equals("COH storage")&&service.noticeManager.last.ongoing);preserved(service,original);break;
@@ -291,7 +294,7 @@ class StorageUiTests(unittest.TestCase):
             'private void checkpointStorage(', 'private File storageFailureReport(',
             'private void refreshProfileState(', 'private void startStorage(', 'private void startSweep(',
             'private Notification notification(', 'private void notifyStatus(',
-            'public void onDestroy(')]
+            'private void settleStart(', 'public void onDestroy(')]
         # Run the actual service dispatch prefix through its authoritative profile guard.
         # The guest-operation tail is not needed for refusal/cancellation scenarios.
         dispatch = production_method(service, 'public int onStartCommand(')

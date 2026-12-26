@@ -285,6 +285,53 @@ def zone_beacons(directory, run_json):
     return generated, records
 
 
+GPU_A8XX_KEY = 'client_gpu_runtime_a8xx'
+GPU_A8XX_WORKFLOW = '.github/workflows/armport-odin3-gpu.yml'
+
+
+def gpu_a8xx_recipe():
+    """tools/android/gpu-runtime/a8xx/package.py: the package's own builder and verifier."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('coh_gpu_a8xx_package', ROOT / 'tools/android/gpu-runtime/a8xx/package.py')
+    recipe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(recipe)
+    return recipe
+
+
+def gpu_a8xx(directory, run_json):
+    """The second driver package (tools/android/gpu-runtime/a8xx) from one successful run of its workflow.
+
+    Owner, 2026-12-26, for the AYN Odin 3: beside the donor's driver package for the Thor's
+    Adreno 740, which stays the donor's byte for byte, the APK carries a Turnip for the Adreno
+    8xx. The guest picks one of the two by the chip KGSL names (client_gpu_profile.choose_package),
+    so on the Thor nothing of this package is ever opened. The folder must hold the archive and
+    its manifest and nothing else, and pass the package's own verification against this
+    checkout's recipe: the same lock, the same recipe sources, the binaries' recorded checks
+    repeated. The archive joins the client inventory, where the guest looks for it. Nothing in it
+    has run on a GPU: the record says so.
+    """
+    recipe = gpu_a8xx_recipe()
+    directory, run = Path(directory), json.loads(Path(run_json).read_text())
+    package.require(run.get('path') == GPU_A8XX_WORKFLOW and run.get('status') == 'completed'
+                    and run.get('conclusion') == 'success' and re.fullmatch('[0-9a-f]{40}', run.get('head_sha') or '')
+                    and type(run.get('id')) is int,
+                    'The Adreno 8xx driver package is not from one successful armport-odin3-gpu run')
+    lock = recipe.load_lock()
+    try:
+        outer = recipe.verify(directory, lock, run['head_sha'])
+    except recipe.PackageError as failure:
+        package.require(False, 'The Adreno 8xx driver package does not verify: ' + str(failure))
+    package.require(outer['run_url'].rsplit('/', 1)[-1] == str(run['id']),
+                    'The Adreno 8xx driver package names another run than the one given')
+    inner, name = outer['hardware_manifest'], lock['archive']
+    record = {'format': 1, 'archive': name, 'bytes': outer['files'][name]['bytes'], 'sha256': outer['files'][name]['sha256'],
+              'package': inner['package'], 'mesa_version': inner['mesa_version'], 'driver_version': inner['driver_version'],
+              'kgsl_chip_ids': inner['kgsl_chip_ids'], 'probe_protocol': inner['probe_protocol'],
+              'run_id': run['id'], 'head_sha': run['head_sha'], 'experimental': True,
+              'physical_hardware_validated': False, 'device_validated': False}
+    return {name: (directory / name).read_bytes()}, record
+
+
 NAVIGATION_MAPS_KEY = 'navigation_map_pack'
 
 
@@ -349,7 +396,7 @@ def navigation_maps(directory, run_json):
 def stage(source, armport, output, repository_commit, external=None, *,
           server_archive=None, server_variant=None, server_run_id=None, upstream_root=ROOT,
           server_option=False, dbserver=None, dbserver_ci_runtime=False, zoning=False, zone_graphs=None,
-          navigation=None, content_root=None):
+          navigation=None, content_root=None, gpu_a8xx_package=None):
     """external: payloads the app installs from its external asset pack (0.13.x
     apps). They are listed in the runtime manifest but not packaged; each must
     match the pack manifest's pin and is neither required on disk nor copied."""
@@ -427,6 +474,13 @@ def stage(source, armport, output, repository_commit, external=None, *,
                         'The donor already carries a navigation map descriptor')
         generated.update(descriptor_payload)
         zone_payloads = zone_payloads + tuple(descriptor_payload)
+    gpu_a8xx_record = None
+    if gpu_a8xx_package is not None:
+        # In the client inventory, unlike the zone graphs: the guest takes its pin from there.
+        gpu_payload, gpu_a8xx_record = gpu_a8xx(*gpu_a8xx_package)
+        package.require(not set(gpu_payload) & (set(runtime['files']) | set(generated)),
+                        'The donor already carries an Adreno 8xx driver package')
+        generated.update(gpu_payload)
     # content_root: CI's update probe stages a second folder with an earlier version's content.
     content_payload = single_player_content(content_root or SINGLE_PLAYER_CONTENT)
     package.require(not set(content_payload) & (set(runtime['files']) | set(generated)),
@@ -489,6 +543,8 @@ def stage(source, armport, output, repository_commit, external=None, *,
         runtime[ZONE_BEACONS_KEY] = zone_records
     if navigation_record is not None:
         runtime[NAVIGATION_MAPS_KEY] = navigation_record
+    if gpu_a8xx_record is not None:
+        runtime[GPU_A8XX_KEY] = gpu_a8xx_record
     (output / 'runtime-manifest.json').write_bytes(encoded(runtime))
     return runtime['armport_client']
 

@@ -34,6 +34,10 @@ on:
         description: Optional successful armport-zone-beacons pack run - the APK pins its navigation map pack (imported like the asset pack)
         required: false
         default: ''
+      gpu_a8xx_run_id:
+        description: Optional successful armport-odin3-gpu run - the APK carries its driver package for the Adreno 8xx beside the Thor's (odin3 branch; never run on a GPU)
+        required: false
+        default: ''
       proot_ioctl:
         description: Build this head's PRoot for Android (patches 0004 to 0006) and add it as the second PRoot build (0.13.69)
         type: boolean
@@ -60,6 +64,7 @@ env:
   EXTERNAL_MAPS_RUN_ID: ${{ inputs.external_maps_run_id }}
   ZONE_BEACONS_RUN_ID: ${{ inputs.zone_beacons_run_id }}
   NAVIGATION_MAPS_RUN_ID: ${{ inputs.navigation_maps_run_id }}
+  GPU_A8XX_RUN_ID: ${{ inputs.gpu_a8xx_run_id }}
   PROOT_IOCTL: ${{ inputs.proot_ioctl }}
   DONOR_ASSET_ID: '635975286'
 
@@ -199,6 +204,23 @@ jobs:
           path: ${{ runner.temp }}/navigation-maps
           run-id: ${{ env.NAVIGATION_MAPS_RUN_ID }}
           github-token: ${{ github.token }}
+      - name: Record the Adreno 8xx driver package run
+        if: env.GPU_A8XX_RUN_ID != ''
+        env: {GH_TOKEN: '${{ github.token }}'}
+        run: gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GPU_A8XX_RUN_ID" > "$RUNNER_TEMP/gpu-a8xx-run.json"
+      - id: pinned-coh-gpu-a8xx-package
+        name: Take coh-gpu-a8xx-package from the pinned release files when this run is pinned
+        if: env.GPU_A8XX_RUN_ID != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/pinned_inputs.py fetch --optional coh-gpu-a8xx-package "$GPU_A8XX_RUN_ID" "${{ runner.temp }}/gpu-a8xx"
+      - uses: actions/download-artifact@v4
+        if: env.GPU_A8XX_RUN_ID != '' && steps.pinned-coh-gpu-a8xx-package.outputs.fetched != 'true'
+        with:
+          name: coh-gpu-a8xx-package
+          path: ${{ runner.temp }}/gpu-a8xx
+          run-id: ${{ env.GPU_A8XX_RUN_ID }}
+          github-token: ${{ github.token }}
       # The signing keystore (bootstrap run 36731428735 of 2026-09-30) was a workflow artifact in one copy,
       # to be deleted on 2026-12-29. Since 2026-12-22 it is a file of release pipeline-inputs-v1 like the
       # other fixed inputs, by the owner's decision. The second command requires the bootstrap run's three
@@ -267,6 +289,9 @@ jobs:
           if [ -n "$NAVIGATION_MAPS_RUN_ID" ]; then
             server_args+=(--navigation-maps "$RUNNER_TEMP/navigation-maps" --navigation-maps-run-json "$RUNNER_TEMP/navigation-maps-run.json")
           fi
+          if [ -n "$GPU_A8XX_RUN_ID" ]; then
+            server_args+=(--gpu-a8xx "$RUNNER_TEMP/gpu-a8xx" --gpu-a8xx-run-json "$RUNNER_TEMP/gpu-a8xx-run.json")
+          fi
           if [ "$PROOT_IOCTL" = true ]; then
             server_args+=(--proot-ioctl out/android/native/arm64-v8a)
           fi
@@ -294,6 +319,8 @@ jobs:
               keep['zone_beacons'] = r['zone_beacons']
           if 'navigation_map_pack' in r:
               keep['navigation_map_pack'] = r['navigation_map_pack']
+          if 'gpu_a8xx_package' in r:
+              keep['gpu_a8xx_package'] = r['gpu_a8xx_package']
           if 'proot_ioctl_filter' in r:
               keep['proot_ioctl_filter'] = {k: r['proot_ioctl_filter'][k] for k in ('switch', 'default', 'members', 'compiler')}
           if 'server_metrics_qualification' in r:

@@ -378,6 +378,11 @@ def build(args):
         # Every zone's navigation map (owner, 2026-11-09): the APK adds only the pack's descriptor.
         navigation = (navigation, args.navigation_maps_run_json)
         added_runtime = added_runtime | frozenset(stage_app_assets.navigation_maps(*navigation)[0])
+    gpu_a8xx = getattr(args, 'gpu_a8xx', None)
+    if gpu_a8xx is not None:
+        # odin3 (owner, 2026-12-26): the second driver package adds exactly its archive.
+        gpu_a8xx = (gpu_a8xx, args.gpu_a8xx_run_json)
+        added_runtime = added_runtime | frozenset(stage_app_assets.gpu_a8xx(*gpu_a8xx)[0])
     require(pin(args.donor_apk) == DONOR_APK, 'Donor 0.13.36 APK bytes differ from the public release')
     proot_directory = getattr(args, 'proot_ioctl', None)
     require(args.output.name == APK_NAME and not args.output.exists(), 'Fresh output required')
@@ -415,13 +420,15 @@ def build(args):
             server_variant='thor_certified_startup' if server_qualification else None,
             server_run_id=server_qualification['native_build_run_id'] if server_qualification else None,
             upstream_root=baseline, server_option=server_option, dbserver=dbserver, zone_graphs=zone_graphs,
-            navigation=navigation)
+            navigation=navigation, gpu_a8xx_package=gpu_a8xx)
         staged_manifest = json.loads((staged / 'runtime-manifest.json').read_text())
         dbserver_record = staged_manifest.get(stage_app_assets.EXTERNAL_MAPS_KEY)
         zone_record = staged_manifest.get(stage_app_assets.ZONE_BEACONS_KEY)
         require((zone_record is not None) == (zone_graphs is not None), 'Zone graph record mismatch')
         navigation_record = staged_manifest.get(stage_app_assets.NAVIGATION_MAPS_KEY)
         require((navigation_record is not None) == (navigation is not None), 'Navigation map record mismatch')
+        gpu_a8xx_record = staged_manifest.get(stage_app_assets.GPU_A8XX_KEY)
+        require((gpu_a8xx_record is not None) == (gpu_a8xx is not None), 'Adreno 8xx driver package record mismatch')
         require((dbserver_record is not None) == (dbserver is not None), 'External map DbServer record mismatch')
         if server_qualification:
             require(armport['client_run_id'] == armport['data_run_id'] == server_qualification['native_build_run_id'],
@@ -535,6 +542,8 @@ def build(args):
         report['zone_beacons'] = zone_record
     if navigation_record is not None:
         report['navigation_map_pack'] = navigation_record
+    if gpu_a8xx_record is not None:
+        report['gpu_a8xx_package'] = gpu_a8xx_record
     if proot_record is not None:
         report['proot_ioctl_filter'] = proot_record
     if server_qualification:
@@ -577,6 +586,11 @@ def main():
                         help='Navigation map pack descriptor and report (armport-zone-beacons pack artifact)')
     parser.add_argument('--navigation-maps-run-json', type=Path,
                         help='The armport-zone-beacons pack run that built --navigation-maps')
+    parser.add_argument('--gpu-a8xx', type=Path,
+                        help='The second driver package, for the Adreno 8xx (armport-odin3-gpu artifact coh-gpu-a8xx-package): '
+                             'its archive and its manifest, nothing else')
+    parser.add_argument('--gpu-a8xx-run-json', type=Path,
+                        help='The armport-odin3-gpu run that built --gpu-a8xx')
     args = parser.parse_args()
     for key in ('donor_apk', 'armport', 'android_jar', 'build_tools', 'keystore', 'output'):
         setattr(args, key, getattr(args, key).absolute())
@@ -588,6 +602,10 @@ def main():
         parser.error('--zone-beacons and --zone-beacons-run-json go together')
     if (args.navigation_maps is None) != (args.navigation_maps_run_json is None):
         parser.error('--navigation-maps and --navigation-maps-run-json go together')
+    if (args.gpu_a8xx is None) != (args.gpu_a8xx_run_json is None):
+        parser.error('--gpu-a8xx and --gpu-a8xx-run-json go together')
+    if args.gpu_a8xx is not None:
+        args.gpu_a8xx, args.gpu_a8xx_run_json = args.gpu_a8xx.absolute(), args.gpu_a8xx_run_json.absolute()
     if args.proot_ioctl is not None:
         args.proot_ioctl = args.proot_ioctl.absolute()
     if args.navigation_maps is not None:

@@ -282,13 +282,18 @@ public final class ClientService extends Service {
         try{publish();}catch(RuntimeException ignored){}
         if(!busy&&!storageBusy&&!reportExporting)stopSelf();
     }
-    /** odin3: the activity starts this service with startForegroundService, and Android ends the app some
-     *  seconds later unless the service then enters the foreground state. A start that is refused while
-     *  nothing else runs therefore enters that state and leaves it at once. */
-    private void declineStart(){
+    /** odin3 (owner, 2026-12-26). Every start but Stop and Finish reaches this service through
+     *  startForegroundService, and Android ends the app unless the service then enters the foreground state
+     *  (seen on Android 15, run 51960167180: "did not then call Service.startForeground()", an ANR and the end
+     *  of the process 41 s after a refused start). This runs on the main thread right after each such start has
+     *  been handled. When none of this service's own work is running then (the start was refused, failed at
+     *  once, or had nothing to do), it enters that state, leaves it, and ends the started service. A start
+     *  that began work has entered the state itself and is left alone. */
+    private void settleStart(){
+        if(destroyed||busy||storageBusy||reportExporting)return;
         try{startForeground(NOTICE,notification());}catch(RuntimeException ignored){}
         try{stopForeground(STOP_FOREGROUND_REMOVE);}catch(RuntimeException ignored){}
-        publish();stopSelf();
+        stopSelf();
     }
     static String timeoutDetail(boolean session,boolean storage){
         return (session?"Android ended the session":storage?"Android ended the storage work":"Android ended the operation")
@@ -909,6 +914,8 @@ public final class ClientService extends Service {
     @Override public int onStartCommand(Intent intent,int flags,int startId){
         final long serviceReceiptElapsedRealtime = SystemClock.elapsedRealtime();
         String action=intent==null?null:intent.getAction();
+        // odin3 (owner, 2026-12-26): see settleStart. Stop and Finish come as plain starts, with no promise.
+        if(!STOP.equals(action)&&!FINISH.equals(action))main.post(this::settleStart);
         Map<String, Object> serviceThermal = RUN.equals(action)||CREATE.equals(action)||RESUME_FIRST_CREATION.equals(action)
                 ? ClientRuntime.startupThermalSnapshot(this) : null;
         if(EXPORT_REPORT.equals(action)){startReportExport(intent);return START_NOT_STICKY;}
@@ -935,7 +942,7 @@ public final class ClientService extends Service {
         // is running at this point (the checks above returned otherwise).
         if(RUN.equals(action)||CREATE.equals(action)||RESUME_FIRST_CREATION.equals(action)){
             String unsupported=ClientDevice.unsupportedReason(ClientDevice.pageBytes());
-            if(unsupported!=null){stage="This device cannot run the game";detail=unsupported;declineStart();return START_NOT_STICKY;}
+            if(unsupported!=null){stage="This device cannot run the game";detail=unsupported;publish();return START_NOT_STICKY;}
         }
         final boolean setup=SETUP.equals(action), importing=IMPORT.equals(action), resuming=RESUME_FIRST_CREATION.equals(action), creating=CREATE.equals(action)||resuming;final String selectedSession;
         final Object setupOwner;
