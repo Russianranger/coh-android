@@ -636,7 +636,8 @@ Odin 3.
   driver version exactly Mesa 26.0.0, `gpu: Adreno740`). The driver package `assets/runtime/hardware-renderer.zip`
   (SHA-256 `55f50f84…6f38`, 2,865,215 bytes) is the 0.13.36 donor's: stock Mesa 26.0.0 from the recipe in
   `tools/android/gpu-runtime/` (last changed 2026-10-08); its binary names `FD830` and holds `0x44050000` once, never
-  `0x44050001`. The probes run before every launch and no result is kept (`ProbePrefixCache`: only the Wine prefix);
+  `0x44050001`. The native Vulkan probe runs before every launch; the Windows probe is skipped when the option "Remember a passed
+  GPU check" finds last launch's pass unchanged (`take_remembered_pass()`, 14.0.18);
   Software is held to 10 FPS in the world (`armport_interactive.py`). The picture goes from Mesa's software window
   path into the guest's Xtigervnc and from there through `InteractiveRfbClient.java`: nothing of it depends on the
   device. Nothing else is tied to the Thor: no model check in the Java, generic gamepad sources, every thermal zone

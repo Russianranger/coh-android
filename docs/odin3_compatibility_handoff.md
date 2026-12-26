@@ -61,9 +61,11 @@ itself and that drives the GPU through the kernel's KGSL interface (`/dev/kgsl-3
   probe and a Windows probe. It is taken unchanged from the 0.13.36 donor APK (published 2026-10-13); the
   workflow that built it is now `archive/workflows/android-client-gpu-profile.yml`.
 - The Options tab offers "Software (current)" and "GPU test" (`ClientActivity.java`). "GPU test" runs
-  the two probes before every launch (only the Wine prefix they use is kept between launches, never
-  a result) and falls back to Software, with the reason recorded, when either fails. In the world,
-  Software is held to 10 frames a second and the GPU renderer to 30 or 60 (`armport_interactive.py`).
+  the native Vulkan probe before every launch. The Windows probe runs too, unless the option
+  "Remember a passed GPU check" (14.0.18) finds a pass from the launch before with nothing it depends
+  on changed (`take_remembered_pass()`). When a check fails the game starts with Software and the
+  reason is recorded. In the world, Software is held to 10 frames a second and the GPU renderer to
+  30, 40 or 60 by option (`armport_interactive.py`, `COH_FRAME_CAP`).
 - **The gate.** Three places accept the Adreno 740 only:
   - `android/native/coh-vulkan-gpu-probe.c`, `a740_chip()`: chip ids `0x43050a01`, `0x43050b00` or
     `0x070400xx`. Any other chip fails at stage `kgsl`, **before its id is written down**, so a report
