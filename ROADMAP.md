@@ -35,7 +35,7 @@ self-contained game on one device. A server for other players is not a goal.
 
 ## Housekeeping
 
-Done on 2026-12-25:
+Done on 2026-12-25 and 26:
 
 - Everything is on `main`, which had not moved since 2026-09-25.
 - 122 old releases were deleted from a reviewed list; seven stay (see the README).
@@ -43,15 +43,18 @@ Done on 2026-12-25:
   they cannot start.
 - The test sheets are under `docs/thor-tests/`; the README and this file describe the
   present, and their October versions are in `docs/history/`.
+- A build chain at the cleaned repository passed without publishing (build, one runtime
+  stage, the APK as a dry run; 2026-12-26). It used the build caches, so the restore of
+  the game data from its release file was not exercised.
 
 Left:
 
 - The app's large test suite (`tools/android/interactive`): 101 failures and 71 errors, in 37
   test files that no build runs. They have not been sorted into repair or remove.
-- 32 branches wholly contained in `main`, and 31 with commits of their own.
+- 30 branches that are wholly contained in `main` are listed for deletion; a dry run
+  printed the list (2026-12-26) and nothing is deleted before the owner's word.
+- 31 branches with commits of their own.
 - `STATUS.md` in a shorter form.
-- One full CI chain on the cleaned repository, which is also the first build since the
-  releases were cleaned.
 
 ## Not in scope
 

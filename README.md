@@ -91,9 +91,10 @@ under `.github/workflows` makes a release:
 
 `armport-external-maps-dbserver.yml` builds the DbServer, `armport-pinned-inputs.yml`
 copies build inputs into a release, `armport-zone-beacons.yml` makes the navigation map
-pack, and `armport-release-cleanup.yml` removes old releases from a reviewed list. The
-other five `armport-*` workflows are single-purpose tools that last ran in October and
-November 2026.
+pack, and `armport-release-cleanup.yml` and `armport-branch-cleanup.yml` remove old
+releases and old branches from reviewed lists (each is a dry run unless told otherwise).
+The other five `armport-*` workflows are single-purpose tools that last ran in October
+and November 2026.
 
 ### Releases that must not be deleted
 

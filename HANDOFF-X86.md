@@ -623,7 +623,7 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
-## Housekeeping, 2026-12-25: everything on `main`; 122 old releases deleted from a reviewed list, seven kept; 180 old workflows archived
+## Housekeeping, 2026-12-25: everything on `main`; 122 old releases deleted from a reviewed list, seven kept; 180 old workflows archived; a proof chain; 30 branches listed
 
 **Owner, 2026-12-25 16:02 and 16:36 EST.** "Let's focus on housekeeping first, I would like this on main and want to
 clean up my releases since I have a lot of them", then yes to: bring in pull request #12's document, move `main` and
@@ -760,14 +760,65 @@ every change, and `draft: true` for a draft.
   `archive/workflows`, 14 files in the root (86 before). **No build has run since the releases were cleaned or since
   this move; the next chain is the proof.**
 
-**Open.** Each waits for the owner's word: one full chain on the cleaned repository without publishing (the proof;
-about 2 h 15 min for build, runtime stage and dry APK, 4 h with all four runtime stages); the 32 contained branches (this
-session may not delete a branch) and the 31 with commits of their own; `STATUS.md` in a shorter form; the app's large
+**Proof chain and branch dry run (owner, 20:36 EST: "Yes" to one build chain without publishing and to a branch-cleanup
+workflow run in dry mode only).**
+- *The proof chain.* `scratch/chainproof.sh` (build, one runtime stage, dry APK; the script has no publishing stage) on `x86/perf-round1` at
+  `4a20c4625`, which was `main`'s head when it started. Build 51878713473: all 10 jobs passed, 01:39 to 03:07 UTC (88 min).
+  Runtime stage 51888189042: passed in 31 min; its verdict (`passed: true`, no failure in the creation or the reopen session,
+  20 notices) reads like that of 14.0.21's stage 51743052952. Dry APK 51891567940: job `apk` passed, job `release` skipped;
+  `COH-Atlas-Gameplay-14.0.21.apk`, 94,560,934 bytes, version code 136, signer certificate `92955353…c282`, the same added and
+  replaced members as the published APK. Its SHA-256 `99a9420f…c315` is not the published `cab2ae85…9e9d`: other run and
+  commit ids are inside (the artifact itself cannot be downloaded here, so that reason is the expected one, not a read one).
+  2 h 02 min in all. Afterwards: 7 releases, latest 14.0.21 of 12-25 08:17 UTC, 128 tags, 65 branches.
+- *What it proves and what it does not.* Taken from the kept releases in this chain, each with its checksum: six pinned inputs from `pipeline-inputs-v1`
+  (`coh-client-asset-closure-assets` and the 3.9 GB `coh-assets-resource-inputs` in the build, `coh-client-interaction-apk`
+  in the runtime stage, the signing input, `coh-navigation-maps` and the DbServer of run 51721607244 in the APK stage); the
+  donor APK by id 635975286 from `coh-atlas-gameplay-v0.13.36`; Wine from `runtime-fex-v3` of `Russianranger/lsb-android`.
+  **Not exercised: the restore of the game data from the draft `reference-assets-2026-09-25`.** Every job found the cache
+  `armport-reference-assets-28b4aa8f…cc07`; that file was downloaded and hash-checked by hand on 12-25. Two more pinned
+  inputs were skipped on a cache hit (talloc), and the client's build cache was warm. A chain on a branch without caches
+  would exercise all of it and take longer; it has not been run. No stage read anything that the archive step moved.
+- *Branches, surveyed 2026-12-26 01:42 UTC* with GitHub's comparison of each branch against `main`, and with git here for the
+  contained ones: 65 branches. `main`; `x86/perf-round3` and `x86/perf-round1` on the same commit; 31 with commits of their
+  own (27 `codex/`, `steamos`, `x86/probe-1402`, `x86/spare-supervisor-wip`, `x86/spare-zone-wip`); 31 wholly contained in
+  `main`. The "32 contained" of the first survey counted `main` and `x86/perf-round1`; pull request #12's branch became
+  contained when it was merged. No branch is protected and no pull request is open.
+- *Checked before listing.* Every commit the build names by id is in `main`: 11 ids, among them `c86a57962`, which five
+  workflow steps check out. Seven kept workflows have a push trigger that matches only listed branches (`armport/**`,
+  `COH-ArmPort`, `armport/m4-runtime`, `armport/m5-thor`, `armport/mapserver-modern-runtime-qualification`); each starts by
+  hand too. `armport/scripts/startup_ci_chain.py` names `armport/mapserver-startup-60s` for run records of November.
+- *The list.* `armport/housekeeping/branch-cleanup.json`: 30 to delete, each with the commit it stood on; to keep: `main`, the
+  two working branches, and `archive/native-evidence-2026-10-20`, which is contained too but which `EVIDENCE-MANIFEST.json`
+  and `native-android/combined-client/DIAGNOSTIC-STATUS.json` name as the place of the removed native evidence (the owner
+  can add it). The survey as read is `armport/housekeeping/branch-survey-2026-12-26.json`.
+- *The tool.* `tools/branch_cleanup.py` (`plan`, `apply --confirm "delete N branches"`) and `armport-branch-cleanup.yml`
+  (dispatch only; `dry-run` is the default and its job has no token that may write; `delete` is a second job, from the
+  default branch only). A branch goes only if it is listed, still stands on the surveyed commit, GitHub says `main` lacks
+  none of its commits (compared by commit id as both stand at that moment), it is not protected and no open pull request
+  starts or ends on it; it is read once more just before it goes. An unlisted branch is never touched. Nothing goes while
+  a branch to keep is missing, the default branch has another name, or `main` lacks a commit of a listed branch that has
+  not moved. No commit is lost; `git push origin <commit>:refs/heads/<name>` puts a branch back, and the plan prints each
+  commit in full. `armport/tests/test_branch_cleanup.py`: 41 tests; 41 deliberate breaks of the tool and the workflow each
+  fail at least one. One break made a test's command line build a real API object (one read request for a placeholder
+  repository name, refused by this session's proxy); those tests now refuse to build one.
+- *The dry run.* Run 51882312364 on `main` at `5aebe58a0` (02:12 UTC): the 41 tests passed there; `would delete 30 branches,
+  each wholly contained in main (5aebe58a0); 35 other branches stay`, no problem; job `delete` skipped. Its 65 branch
+  lines name the same branches and commits as the plan made here. Read back: 65 branches. The list went to the owner as
+  `branch-cleanup-list.md`. To carry it out: mode `delete` with `delete 30 branches`, after his word.
+- *Commits.* `5aebe58a0` (tool, list, workflow), `be5e08852` (wording), on `main` and `x86/perf-round3` by plain pushes while
+  the chain ran; `x86/perf-round1` stayed on `4a20c4625` until the chain ended. Local each time: `armport/tests` 986 OK,
+  `tools/android` 210 OK, the app's suite at its known 101 failed and 71 errors, javac 244; the build job's 20 guards pass
+  in a partial checkout.
+
+**Open.** Each waits for the owner's word: deleting the 30 listed branches (mode `delete`, `delete 30 branches`), and
+whether `archive/native-evidence-2026-10-20` goes too; the 31 branches with commits of their own; a chain on a branch without
+caches, the only thing that would exercise the restore from the draft release; `STATUS.md` in a shorter form; the app's large
 suite (101 failures and 71 errors in 37 test files that no build runs; most belong to the 44 per-version APK builders,
 whose donors are deleted releases: 358 links in 121 files point at those); the working branch's name (two workflows name
 `x86/perf-round3`); `ARMPORT.md`, `PORT-PLAN.md`, `SHORT-HANDOFF.md` and `X86-THOR-TEST.md` to `docs/history/`. Seen and
-left alone: five of the 12 kept workflows last ran in October and November (`armport-reference`, `-modern-runtime`,
-`-range-discovery`, `-shaders`, `-symbolize`), and `armport/modern-runtime/test_modern_runtime.py` has 3 errors at this head.
+left alone: five of the 12 `armport-*` workflows of the release track last ran in October and November (`armport-reference`,
+`-modern-runtime`, `-range-discovery`, `-shaders`, `-symbolize`), and `armport/modern-runtime/test_modern_runtime.py` has 3
+errors at this head.
 
 ## 14.0.21 (136): the Keyboard box, traders for more items, the vendor as pictures, teammates' share, store accolades, the merit box, second screen powers, the hero to get ready
 
