@@ -1,39 +1,58 @@
-# Native Android roadmap
+# Roadmap
 
-Updated 2026-10-21 America/Chicago. Development remains frozen.
-Thor 0.1.19 completed its 303,248-bit initial packet and exact terminator.
-ACK and READY were each sent once, with no retry or observed disconnect.
-The complete 30-second window contained one full snapshot and 115 UPDATEs.
+Updated 2026-12-25, for COH Atlas Gameplay 14.0.21.
 
-The 74,416-byte post-ready replay retains all 116 messages without omissions.
-All payload, prefix and file hashes independently verify. Bodies were not decoded.
-The initial replay is retained too; raw reports are not committed to git.
+The project is a single-player City of Heroes on the AYN Thor: one optimized,
+self-contained game on one device. A server for other players is not a goal.
 
-Capture matches installed version 20, current activity session and native frame
-521, twelve frames after pose lock. The 640x360 PNG is 928,131 bytes.
-Its pixels match the older image: a yellow box, pavement and dark background.
-The current raw header/session/frame correct the prior stale-version mismatch;
-this image does not conclusively demonstrate ground contact.
+## Goals and where each stands
 
-Huge remains a box fallback: zero costume parts/draws, with the reported blocker
-loaded archive directories. Device helmet lookup success remains unproven.
-The separate host qualification still draws all 13 Huge meshes.
-The bounded world stream selected six instances; source-asset errors and GL errors
-are zero. A different server-sent pose remains unverified.
+| Goal | Done when | Where it stands |
+|---|---|---|
+| Complete solo game | A new hero reaches level 50 on the device using only what the device serves: contacts, door missions, story arcs, trainers, stores and enhancements | Zones, travel, fighting and saving work. Missions are still a test option; one was played to its end on the device (2026-12-03). No hero has been played up through contacts and story arcs yet. |
+| Fast | Start to playing under 5 min; zoning under 30 s; a zone or a mission starts in under 1 min; 30 FPS or more in every zone, with 60 FPS at 1280×720 as the target | Start to playing took 2 min 49 s to 5 min 9 s in the sessions of 12-22, 12-23 and 12-25. Picking a hero in a zone that was not prepared cost 42 to 55 s. A zone server started beside the starting game took 58 to 99 s. The game holds its 40 or 60 FPS cap in Atlas Park and Mercy Island; most other zones are unmeasured. |
+| Stable on the device | A 2-hour session ends without a low-memory close or heat throttling, well under 16 GB, with the processor below 60 °C | The longest recent session is 39 min (12-22). The last low-memory close was on 12-19, entering a base; the change made for it in 14.0.17 has not been seen at work. At 40 FPS the processor runs at about 58 °C with peaks of 66 to 68 °C (12-22, 12-23). |
+| Safe characters | Every save is checked; a backup can be saved to phone storage and restored on a fresh install; one install holds several heroes | Saves are checked and one install holds several heroes. There is no backup: uninstalling the app deletes every hero. |
+| Maintainable | A clean checkout rebuilds any release with one CI chain; the test suites pass; one roadmap and one status file are current | See Housekeeping below. |
+| Customizable | A new power (data) and a new mechanic (code) reach the device through one build, in a versioned data pack the app checks, with a CI test that uses the change | The Primalist archetype (data) and the server and client patches (code) go through the one chain. There is no versioned data pack and no CI test that adds a power. |
 
-All 91 same-UID processes are included despite 59 omitted detail rows.
-Combined export PSS is 2,941,022,208 bytes; sampled peak is 2,998,076,416 bytes.
-Wine PSS is 2,471,909,376 bytes and PostgreSQL PSS is 149,016,576 bytes.
-There were 438 server-policy samples, zero pressure samples and no new reported
-low-memory exit. One trim callback alone does not establish an OOM kill.
-Source scene/actor accounting remains separate from these process measurements.
-Caps remain 4 MiB decoded, 16 KiB ordinary, 8 MiB initial, 96 MiB scene and
-7168 B for the native report. No caps, runtime settings or database were changed.
+## What is left
 
-The installed APK matches the delivered 15,288,279-byte ARM64 package:
-9383ebd105c3bc75d3df7184c85baf2c55682d43b288fca83525b59a17d0a98a
-Build/audits passed in 39542047531; exact-APK Android 13 qualification passed
-in 39543941512. No rebuild or new CI run was performed for this report update.
+1. **Character backup and restore.** The smallest item, and it protects every hero.
+2. **Complete solo game.**
+   - Missions as a normal option instead of a test.
+   - Door lists for all 66 zones: today a contact can only send a hero to mission doors in
+     zones that have already run on the device.
+   - Navigation data for the 16 mission maps that have none, and for bases.
+   - A hero played up through contacts and story arcs, to find what breaks.
+3. **Speed.** A hero in a zone that is not prepared; the zone start beside the starting
+   game; frame rates measured in the other zones.
+4. **Stability.** A 2-hour session; the low-memory change for bases seen at work; the
+   processor below 60 °C.
+5. **Customization.** A versioned data pack the app checks, and a CI test that adds a power.
+6. **Small items.** Traders for event salvage, attuned and special enhancements and team
+   inspirations; the left stick typing W, A, S, D into chat.
 
-The rolling diagnostic status holds input hashes and physical results.
-No further development is authorized. Stand by for explicit user instructions.
+## Housekeeping
+
+Done on 2026-12-25:
+
+- Everything is on `main`, which had not moved since 2026-09-25.
+- 122 old releases were deleted from a reviewed list; seven stay (see the README).
+- The 180 workflow files of the two earlier development tracks are in `archive/`, where
+  they cannot start.
+- The test sheets are under `docs/thor-tests/`; the README and this file describe the
+  present, and their October versions are in `docs/history/`.
+
+Left:
+
+- The app's large test suite (`tools/android/interactive`): 101 failures and 71 errors, in 37
+  test files that no build runs. They have not been sorted into repair or remove.
+- 32 branches wholly contained in `main`, and 31 with commits of their own.
+- `STATUS.md` in a shorter form.
+- One full CI chain on the cleaned repository, which is also the first build since the
+  releases were cleaned.
+
+## Not in scope
+
+Other players, and the services that exist only for them (global chat, arena, base raids).
