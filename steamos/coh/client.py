@@ -7,7 +7,8 @@ import time
 
 from .common import CLIENT, note, require
 from .process import Child
-from .wine import PROGRAM
+from .servers import ENDED
+from .wine import PROGRAM, windows_path
 
 STDIO = CLIENT / 'armport_stdio.txt'
 NATIVE = (1280, 800)
@@ -54,8 +55,9 @@ class Game:
             ARMPORT_LOOSE_DATA=1, ARMPORT_NO_VERSION_CHECK=1, ARMPORT_STDIO_LOG=STDIO.name, ARMPORT_TRACE_QUIET=1,
             ARMPORT_FIXED_DATA=1, ARMPORT_FPS_LOG=1, ARMPORT_FOLDER_CACHE_SKIP='scripts.loc,server',
             ARMPORT_CREATION_SETS=1, ARMPORT_POWER_VENDOR=1, ARMPORT_QUICK_LOGIN=1,
-            # New with the PC client: how long single frames took (steamos/patches/0003).
-            COH_FRAME_TIMES_LOG=1)
+            # New with the PC client: how long single frames took (steamos/patches/0003), and where to look
+            # whether the server of the hero's place has ended (0004).
+            COH_FRAME_TIMES_LOG=1, COH_ENDED_SERVERS=windows_path(ENDED))
         if full_screen:
             # The size stays what it was at the start (client patch 0145). A window has a frame and may be resized.
             value.update(ARMPORT_SCREEN_FIXED=f'{width}x{height}',
@@ -74,7 +76,9 @@ class Game:
                         check=False, timeout=60)
         self.child = Child('game', [PROGRAM, './CityOfHeroes.exe', '-fullscreen', '1' if full_screen else '0',
                                     '-screen', str(width), str(height), '-showfps', '1', '-verbose', '1', '-maxfps', str(fps_cap),
-                                    '-db', '127.0.0.1', '-notimeout'],
+                                    # Heroes here have the highest access level, and then every flaw in the
+                                    # game's data opens a window. It goes to the log instead.
+                                    '-db', '127.0.0.1', '-nopopups'],
                            env=self.environment(width, height, full_screen, effects=effects, vsync=vsync), cwd=CLIENT,
                            log=self.logs / 'game-wine.txt')
 

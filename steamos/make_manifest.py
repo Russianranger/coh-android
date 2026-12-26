@@ -11,10 +11,11 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CLIENT = 'client/coh-client-x86_64.tar.xz'
+DOORS = 'server/doors.db.xz'
 
 
 def package_files():
-    names = ['run.py', 'pins.json', 'README.md', CLIENT]
+    names = ['run.py', 'pins.json', 'README.md', CLIENT, DOORS]
     names += ['icon.png'] if (HERE / 'icon.png').is_file() else []
     names += sorted(path.relative_to(HERE).as_posix() for path in (HERE / 'coh').glob('*.py'))
     return names

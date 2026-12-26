@@ -19,6 +19,7 @@ class Child:
             self.process = subprocess.Popen([str(part) for part in command], env=env, cwd=cwd, stdin=subprocess.DEVNULL,
                                             stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
         self.started = time.monotonic()
+        self.read = 0  # how far fresh_lines has come in the log
         note(f'started {label} (process {self.process.pid})')
 
     @property
@@ -38,6 +39,24 @@ class Child:
                 return source.read().decode('utf-8', 'replace')
         except FileNotFoundError:
             return ''
+
+    def fresh_lines(self):
+        """The whole lines the program wrote since this was last asked."""
+        try:
+            with open(self.log, 'rb') as source:
+                source.seek(self.read)
+                raw = source.read(8 * 1024 * 1024)
+        except FileNotFoundError:
+            return []
+        end = raw.rfind(b'\n') + 1
+        self.read += end
+        return raw[:end].decode('utf-8', 'replace').splitlines()
+
+    def rename(self, name):
+        """Give the log a better name; the program goes on writing to it."""
+        target = self.log.with_name(name)
+        self.log.rename(target)
+        self.log = target
 
     def stop(self, patience=5):
         if not self.alive():

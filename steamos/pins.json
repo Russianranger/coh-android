@@ -12,8 +12,8 @@
   "client": {
    "label": "PC client",
    "path": "client/coh-client-x86_64.tar.xz",
-   "bytes": 7244820,
-   "sha256": "fb9d094ef32b4d262595080b64c29691e4fb1e84124fc84e58ae672960f6d796"
+   "bytes": 7249008,
+   "sha256": "95a309845e96f897ccda4e6184e3a07e79cbad87ca0d8c19480db67203424764"
   },
   "wine": {
    "label": "Wine 11.0",
@@ -56,6 +56,27 @@
    "url": "https://github.com/Russianranger/coh-android/releases/download/coh-assets-v1.0.0/COH-Assets-1.0.0-Audio.zip",
    "bytes": 848122891,
    "sha256": "2c4bff8917d30a3835bd92e4f139a948f3c76f1e60900db01bc524b434e39d0b"
+  },
+  "paths-1": {
+   "label": "Path maps 1 of 3 (zones)",
+   "file": "COH-Navigation-Maps-1.2.0-Part-1.zip",
+   "url": "https://github.com/Russianranger/coh-android/releases/download/coh-navigation-maps-v1.2.0/COH-Navigation-Maps-1.2.0-Part-1.zip",
+   "bytes": 1440504511,
+   "sha256": "5e95c4a464e0f41695d46922fca903dfe8db40f40d02a071645d0cac61805516"
+  },
+  "paths-2": {
+   "label": "Path maps 2 of 3 (missions)",
+   "file": "COH-Navigation-Maps-1.2.0-Part-2.zip",
+   "url": "https://github.com/Russianranger/coh-android/releases/download/coh-navigation-maps-v1.2.0/COH-Navigation-Maps-1.2.0-Part-2.zip",
+   "bytes": 794037558,
+   "sha256": "b71bb139f6df12cb8f540c60ce0dede4c82dc8327b42d892348a7f73e41f50f3"
+  },
+  "paths-3": {
+   "label": "Path maps 3 of 3 (large missions)",
+   "file": "COH-Navigation-Maps-1.2.0-Part-3.zip",
+   "url": "https://github.com/Russianranger/coh-android/releases/download/coh-navigation-maps-v1.2.0/COH-Navigation-Maps-1.2.0-Part-3.zip",
+   "bytes": 1025772390,
+   "sha256": "d172672ff6d4ee6462bfd7cbfa9ffdbbdeb6bf8b73b47e88a956538f64f7f32b"
   }
  }
 }

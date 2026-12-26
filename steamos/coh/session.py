@@ -4,11 +4,12 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import client, measure, report
+from . import VERSION, client, measure, report
 from .common import HOME, LOGS, OnlyOne, Problem, State, log_to, note, progress, require, say, seconds
 from .pg import Database
 from .servers import Servers
 from .wine import client_prefix, server_prefix
+from .zones import Zones
 
 
 class Interrupted(BaseException):
@@ -62,38 +63,45 @@ class Clock:
 
 def installed():
     steps = State().steps
-    return all(name in steps for name in ('wine', 'postgres', 'programs', 'data', 'client', 'first start'))
+    return all(name in steps for name in ('wine', 'postgres', 'programs', 'data', 'paths', 'client', 'first start'))
 
 
 class Backstage:
-    """The database and the two servers."""
+    """The database, DbServer and the zone servers."""
 
     def __init__(self, logs):
         self.logs = logs
         self.database = Database(logs)
         self.windows = server_prefix()
         self.servers = Servers(self.windows, self.database, logs)
+        self.zones = Zones(self.servers, self.database)
 
     def start(self, driver, clock):
+        """Everything but a zone: the game asks for that when a hero enters. One is loaded ahead meanwhile."""
         self.windows.end()  # leftovers of a session that was killed
         self.database.start()
         clock.lap('database')
         self.servers.write_config(driver)
+        self.zones.prepare()
         self.servers.start_db()
         clock.lap('database server')
-        self.servers.start_zone()
-        clock.lap('Atlas Park')
+        self.zones.load_ahead()
+
+    def tick(self):
+        """To be called a few times a second as long as somebody plays."""
+        self.servers.healthy()
+        self.zones.tick()
 
     def stop(self, save=True):
         """Returns whether every hero is known to be saved and the database closed properly."""
         saved = True
-        if save and self.servers.zone is not None and self.database.server is not None:
+        if save and self.servers.db is not None and self.database.server is not None:
             try:
-                saved = self.servers.wait_until_saved()
+                saved = self.servers.wait_until_saved(self.zones)
             except Exception as error:
                 note(f'waiting for the save: {type(error).__name__}: {error}')
                 saved = False
-        for step in (self.servers.stop, self.database.stop):
+        for step in (self.servers.stop, self.zones.forget, self.database.stop):
             try:
                 saved = step() is not False and saved
             except Exception as error:
@@ -110,7 +118,7 @@ def play(*, effects=False, fps_cap=0, vsync=False, windowed=False, screen=None, 
     logs = LOGS / stamp
     logs.mkdir(parents=True, exist_ok=True)
     log_to(logs / 'session.txt')
-    say('City of Heroes, first SteamOS test. Everything runs on this Deck; no network is needed.')
+    say(f'City of Heroes for SteamOS, {VERSION}. Everything runs on this Deck; no network is needed.')
     say()
     width, height, full = client.choose_screen(screen, windowed, client.desktop_size())
     options = {'effects': effects, 'fps_cap': fps_cap, 'vsync': vsync, 'screen': f'{width}x{height}',
@@ -150,7 +158,10 @@ def play(*, effects=False, fps_cap=0, vsync=False, windowed=False, screen=None, 
         saved = back.stop()
         progress('  saved and stopped' if saved else '  stopped', last=True)
         result = {'version': 1, 'time': stamp, 'frames': report.frame_summary(report.windows(text)),
-                  'use': report.loads(rows), 'start': clock.parts, 'options': options, 'saved': saved,
+                  'places': report.places(report.windows(text)), 'zones': back.zones.summary(),
+                  'asleep': report.naps(text),
+                  'trouble': back.zones.trouble, 'use': report.loads(rows), 'start': clock.parts, 'options': options,
+                  'saved': saved,
                   'heroes': heroes, 'problem': problem, 'machine': report.machine(),
                   'renderer': report.renderer(text), 'entered_zone': entered}
         target = report.bundle(logs, result, desktop_folder())
@@ -165,8 +176,8 @@ def watch(game, back, clock, limit):
     """Until the game ends. Returns whether a hero reached the zone."""
     began, login, entered = time.monotonic(), False, False
     while game.running():
-        back.servers.healthy()
-        text = game.text(200000)
+        back.tick()
+        text = '' if login and entered else game.text(200000)
         if not login and 'ArmPort login: stage 6' in text:
             login = True
             clock.lap('game to the hero list')
@@ -174,11 +185,11 @@ def watch(game, back, clock, limit):
             say('  This window then shows the result.')
         if not entered and 'COH_FRAME_TIMES_V1 world=1' in text:
             entered = True
-            note('a hero is in Atlas Park')
+            note('the game draws a zone')
         if limit is not None and time.monotonic() - began > limit:
             note('time limit reached')
             break
-        time.sleep(1)
+        time.sleep(0.25)
     require(login or limit is not None or time.monotonic() - began > 60,
             f'The game ended by itself after {int(time.monotonic() - began)} seconds.')
     return entered

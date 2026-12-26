@@ -106,6 +106,17 @@ class Tree:
         return str(self.folder(parts[:-1]) / parts[-1])
 
 
+def spelled(root, name):
+    """`name` under `root`, in the spelling that is on the disk already where there is one."""
+    path = Path(root)
+    for part in PurePosixPath(name).parts:
+        exact = path / part
+        if not exact.exists() and path.is_dir():
+            part = next((entry for entry in sorted(os.listdir(path)) if entry.casefold() == part.casefold()), part)
+        path = path / part
+    return path
+
+
 def write_member(descriptor, job):
     header, packed, unpacked, crc, method, targets, mode = job
     raw = os.pread(descriptor, packed, data_offset(descriptor, header))
@@ -159,6 +170,7 @@ def layer(window, trees, label, *, only=lambda name: True, rename=lambda name: n
                 jobs.append((info.header_offset, info.compress_size, info.file_size, info.CRC,
                              info.compress_type, targets, mode))
                 total += info.file_size
+    window.close()
     require(jobs, f'The pack for "{label}" does not hold what this installer expects.')
     jobs.sort()  # in the order of the pack, so that the disk reads ahead
     chunks, chunk, weight = [], [], 0

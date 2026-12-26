@@ -8,7 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 
 def main():
-    parser = argparse.ArgumentParser(prog='coh', description='City of Heroes on SteamOS, first test package.')
+    parser = argparse.ArgumentParser(prog='coh', description='City of Heroes on SteamOS, test package.')
     commands = parser.add_subparsers(dest='command', metavar='command')
     commands.add_parser('install', help='download and set up, or go on where a setup stopped')
     start = commands.add_parser('start', help='play; the result is shown and saved afterwards')

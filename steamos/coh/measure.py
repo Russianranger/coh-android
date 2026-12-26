@@ -4,7 +4,7 @@ import os
 import threading
 import time
 
-PROGRAMS = {'game': 'CityOfHeroes.exe', 'zone server': 'MapServer.exe', 'DbServer': 'DbServer.exe',
+PROGRAMS = {'game': 'CityOfHeroes.exe', 'zone servers': 'MapServer.exe', 'DbServer': 'DbServer.exe',
             'database': 'postgres', 'wineserver': 'wineserver'}
 TICKS = os.sysconf('SC_CLK_TCK')
 
@@ -99,7 +99,7 @@ class Sampler(threading.Thread):
         then = time.monotonic()
         with open(self.path, 'w', encoding='utf-8', buffering=1) as out:
             out.write('time,' + ','.join(f'{name} cpu %' for name in PROGRAMS) + ',all cpu %,gpu %,gpu MHz,chip C,'
-                      'battery W,free memory MB,game memory MB,zone server memory MB\n')
+                      'battery W,free memory MB,game memory MB,zone servers memory MB\n')
             while not self.ended.wait(self.every):
                 now = time.monotonic()
                 fresh, memory = processor_ticks()
@@ -116,7 +116,7 @@ class Sampler(threading.Thread):
                 free = available_memory()
                 row['free'] = free / 1e6 if free else None
                 row['game_memory'] = memory['game'] / 1e6
-                row['zone_memory'] = memory['zone server'] / 1e6
+                row['zone_memory'] = memory['zone servers'] / 1e6
                 self.rows.append(row)
                 out.write(','.join('' if value is None else value if isinstance(value, str) else f'{value:.1f}'
                                    for value in row.values()) + '\n')

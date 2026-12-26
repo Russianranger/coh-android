@@ -2,28 +2,32 @@
  "format": 1,
  "files": {
   "run.py": {
-   "bytes": 3316,
-   "sha256": "75fb8c58ce7ebbb9949296db686230a6ca3dd00a1abbca18c9ce7ee1131cb04a"
+   "bytes": 3310,
+   "sha256": "5d9b9754f9c0a98f0deda4faad81600b150591c728c0bfb8b2d36f5d43ee7ba8"
   },
   "pins.json": {
-   "bytes": 2520,
-   "sha256": "d5f8287be572b7dc172cca236579f57211641cf1dd0a3a3616c76bdd80e0a375"
+   "bytes": 3596,
+   "sha256": "6b76613af80e19de95d7fd331030a1efb19a6189e63421bf9bd84ddc75fc4e52"
   },
   "README.md": {
-   "bytes": 3362,
-   "sha256": "5667528619d7e72f23c62aeeff1f43e3d9ad190cce8401d8ab6e9310c853fc7d"
+   "bytes": 4266,
+   "sha256": "9e85f6ccf57fb80b7a32da2c35bdfbc0dbde173bbd84e77cb5cecaf27971cc7e"
   },
   "client/coh-client-x86_64.tar.xz": {
-   "bytes": 7244820,
-   "sha256": "fb9d094ef32b4d262595080b64c29691e4fb1e84124fc84e58ae672960f6d796"
+   "bytes": 7249008,
+   "sha256": "95a309845e96f897ccda4e6184e3a07e79cbad87ca0d8c19480db67203424764"
+  },
+  "server/doors.db.xz": {
+   "bytes": 92144,
+   "sha256": "9c60a70d1e838376a252047d781aeac1e41ccf12a908420475ec77bcdbfd98e5"
   },
   "coh/__init__.py": {
-   "bytes": 124,
-   "sha256": "cbcb0d089007d128ffa4d5e870f06954e2ccb1a832bd817e83a55a2efa8d8449"
+   "bytes": 139,
+   "sha256": "5f7b19e718c77cc447bce8f4744458dbaed25a3370a6ac3359d32f9cc54a6f83"
   },
   "coh/client.py": {
-   "bytes": 5413,
-   "sha256": "be1d5c3b607c9282e43459add5c597db141b2751283223e66bdc3fe95bd04653"
+   "bytes": 5783,
+   "sha256": "526a5172d160adf381b4b332205c855d0b67f74dce6b8c25d90ecaf2ba12ed00"
   },
   "coh/common.py": {
    "bytes": 5599,
@@ -34,48 +38,56 @@
    "sha256": "9b828de4d3d12809893ce34de24f483f9b3265d6605220af3f43c1d438c41687"
   },
   "coh/hero.py": {
-   "bytes": 3430,
-   "sha256": "85ac19faeb91286b3ff9ce926d25a6f7722f0106c775b299150241ab3963579c"
+   "bytes": 3656,
+   "sha256": "dd4d7c0906275536fd77f8948ec13a71b8ae10843d3ca35f83bf6b1898788823"
   },
   "coh/measure.py": {
-   "bytes": 5075,
-   "sha256": "c46147b7d8b3721d4b5e0f217794152a8c05f97d87e335f056ddde40ca41eaf4"
+   "bytes": 5078,
+   "sha256": "ca134ea9e75d30eb05ad2a1ec5369e5a676f01fb9aedca10779dfdb30f032047"
+  },
+  "coh/paths.py": {
+   "bytes": 3643,
+   "sha256": "0e9d768b70e86ce6609990cbd2122e0f0b1f0529ea0c99356539bc6bac67e7b7"
   },
   "coh/pg.py": {
    "bytes": 9316,
    "sha256": "fc59689a66cf4e2ebb482be3947f44dbe501b962ab0a34638b61743b972d88ed"
   },
   "coh/process.py": {
-   "bytes": 2763,
-   "sha256": "d71debfe4c5016d2af75ca5c3776152ef8cbbd2fb10595fad2196d50265d9171"
+   "bytes": 3470,
+   "sha256": "aa187f55c653b138dcbdae3dd82ffe655e1cf58ccdce856a0f1a0711144fe7c9"
   },
   "coh/report.py": {
-   "bytes": 8622,
-   "sha256": "6fa9a4055e90544b6ef2921afa9795738b4d80e4662a075249f7da3da5509bd2"
+   "bytes": 11085,
+   "sha256": "8ab8501d546a64b02a38690440ccd23faabd22ca336c31bf77ff404afd166508"
   },
   "coh/servers.py": {
-   "bytes": 9479,
-   "sha256": "5e8c044eff73778b7ed026d491611e8b40c94b7d2dd9e78d9e71da7ced889f0b"
+   "bytes": 11904,
+   "sha256": "689497d1be07201a482b42e0aa68c0ba8c4e977b0c332b119599488ab374b920"
   },
   "coh/session.py": {
-   "bytes": 7264,
-   "sha256": "30673a5cca0eeea4b58e2eeb19dd904c2e57ad61339a1e54511f4e9604692fac"
+   "bytes": 7875,
+   "sha256": "3a089bab0619b96f7084d7aad68307316ae84e2e29ff0240b31d93c8be86ea2b"
   },
   "coh/setup.py": {
-   "bytes": 15360,
-   "sha256": "c320272e44f68a543e7fdef66112e6609b02cc9d71cd87a36cbae8f156d0d4c7"
+   "bytes": 18015,
+   "sha256": "b0315cf787fc459464e7df30a154b1c133de6f98d1cd49b5e5326072802af0bb"
   },
   "coh/status.py": {
    "bytes": 871,
    "sha256": "ae25cd5f6c28df05aa995bac92e685da0277ec59482207ddb0aed0755a191b39"
   },
   "coh/unpack.py": {
-   "bytes": 7448,
-   "sha256": "d4fd56c136809ceb25940abd964c9c6602940c91e0101ab510b10eb925f57584"
+   "bytes": 7890,
+   "sha256": "82c0889658c762a7d1f5a64cc5ed5771635838750d9b7a0eece7d1a6a0880736"
   },
   "coh/wine.py": {
    "bytes": 4775,
    "sha256": "794e206ea4a85976f85cfc5ca4dbdc3d70f0cb56d2f0a98282cd733b50febb8a"
+  },
+  "coh/zones.py": {
+   "bytes": 21371,
+   "sha256": "0c35f1d5b0afe5a23499eaf79eb83e0af48d49573bfc691325f676583591b917"
   }
  }
 }

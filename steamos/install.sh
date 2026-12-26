@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# City of Heroes for SteamOS, first test package. In Desktop Mode, in Konsole:
+# City of Heroes for SteamOS, test package. In Desktop Mode, in Konsole:
 #
 #   curl -fsSL https://raw.githubusercontent.com/Russianranger/coh-android/steamos/steamos/install.sh | bash
 #

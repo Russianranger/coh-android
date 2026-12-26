@@ -11,15 +11,24 @@ import tarfile
 import time
 import zipfile
 
-from . import VERSION, fetch, hero, unpack
+from . import VERSION, fetch, hero, paths, unpack
 from .common import (APP, CLIENT, HOME, LOGS, PGSQL, RUN, SERVER, WINE, OnlyOne, State, log_to, note, pins, progress,
-                     remove_tree, require, say, seconds, size)
+                     remove_tree, require, say, seconds, sha256, size)
 from .session import Backstage, Clock, Interrupted, Signals, desktop_folder
 from .wine import client_prefix, install_database_driver, server_prefix, version as wine_version
 
-LAYOUT = 1  # raise when the folders are laid out differently from the same downloads
+# DbServer gives a zone's connection 1 MB of buffer and any other map's 64 KB. A supergroup base is sent the list
+# of doors like a zone, more than that holds, and the game's network code cannot take a packet that the system
+# accepts only in part, as Linux does: it sends all of it again, the stream is broken, the base closes at once.
+# So bases and missions get what zones get: the number in "mov eax, 10000h" between "test bl, bl" and
+# "cmove esi, eax" (registerDbClient in DBServer/src/dbinit.c).
+SMALL_BUFFER, LARGE_BUFFER = (bytes.fromhex(f'84db b80000{size}00 8b9d90feffff 0f44f0') for size in ('01', '10'))
+
+LAYOUT = 2  # raise when the folders are laid out differently from the same downloads
 PARTS = HOME / 'runtime' / 'parts'
 GAME_PACKS = ('base', 'reference', 'zones', 'audio')
+PATH_PACKS = ('paths-1', 'paths-2', 'paths-3')
+ATLAS_PARK = 'maps/City_Zones/City_01_01/City_01_01.txt'
 
 # 64-bit system libraries Wine loads for the window, the picture and the sound.
 NEEDED = {'libX11.so.6': 'windows', 'libXext.so.6': 'windows', 'libfreetype.so.6': 'text', 'libGL.so.1': 'the picture',
@@ -27,6 +36,11 @@ NEEDED = {'libX11.so.6': 'windows', 'libXext.so.6': 'windows', 'libfreetype.so.6
 WELCOME = {'libfontconfig.so.1': 'text', 'libXrandr.so.2': 'the screen size', 'libXcursor.so.1': 'the pointer',
            'libXi.so.6': 'the mouse', 'libXrender.so.1': 'the pointer', 'libpulse.so.0': 'sound',
            'libvulkan.so.1': 'the picture'}
+
+
+def widened(program):
+    require(program.count(SMALL_BUFFER) == 1, 'This DbServer is not the one this package was made for.')
+    return program.replace(SMALL_BUFFER, LARGE_BUFFER)
 
 
 def key(*parts):
@@ -39,6 +53,18 @@ def library(name):
         return True
     except OSError:
         return False
+
+
+def taken(folder):
+    """Bytes a folder holds on the disk; a file with two names counts once."""
+    known, total = set(), 0
+    for place, _, names in os.walk(folder):
+        for name in names:
+            info = os.lstat(os.path.join(place, name))
+            if info.st_ino not in known:
+                known.add(info.st_ino)
+                total += info.st_blocks * 512
+    return total
 
 
 def preflight(missing_bytes, unpacked):
@@ -115,7 +141,7 @@ def install_programs(chosen):
     PARTS.mkdir(parents=True)
     with zipfile.ZipFile(fetch.path_of(chosen['app'])) as app:
         for name in ('psqlodbc_x86.msi', 'runtime-probe.exe', '001-coh-compat.sql', 'THIRD_PARTY_NOTICES.md',
-                     'game-package-trusted.tar.gz', 'dbserver-schema.tar.gz'):
+                     'game-package-trusted.tar.gz', 'dbserver-schema.tar.gz', 'startup-dbserver.exe'):
             with app.open('assets/runtime/' + name) as source, open(PARTS / name, 'wb') as out:
                 shutil.copyfileobj(source, out)
     progress('  the servers', last=True)
@@ -143,6 +169,8 @@ def install_data(chosen):
     everything = lambda name: True
     # The client never opens the server's own folders (ARMPORT_FOLDER_CACHE_SKIP names the same two).
     for_client = lambda name: not name.casefold().startswith(('data/server/', 'data/scripts.loc/'))
+    # The servers want the shapes of the other zones and the missions, not their pictures and sounds.
+    for_server = lambda name: not name.casefold().startswith(('data/texture_library/', 'data/sound/'))
     data_only = lambda name: name.startswith('data/')
 
     # The programs, and what they may change themselves.
@@ -150,6 +178,8 @@ def install_data(chosen):
         for member in archive:
             if member.isfile():
                 (SERVER / unpack.safe_name(member.name)[-1]).write_bytes(archive.extractfile(member).read())
+    # The DbServer that asks for its maps by file (patches/external-maps); the package above has the older one.
+    (SERVER / 'DbServer.exe').write_bytes(widened((PARTS / 'startup-dbserver.exe').read_bytes()))
     with tarfile.open(PARTS / 'dbserver-schema.tar.gz') as archive:
         for member in archive:
             if not member.isfile():
@@ -175,20 +205,26 @@ def install_data(chosen):
     unpack.layer(unpack.inner_zip(base, 'payloads/runtime/atlas-world-supplement.zip'), both, 'Atlas Park', only=data_only)
     unpack.layer(unpack.inner_zip(base, 'payloads/runtime/server-caches.zip'), [(server, everything)],
                  'prepared server files', only=data_only, mode=0o600)
-    unpack.layer(unpack.inner_zip(base, 'payloads/runtime/atlas-beacons.zip'), [(server, everything)],
-                 'paths for citizens and villains', only=data_only, mode=0o600)
     only_client = [(client, everything)]
-    unpack.layer(unpack.inner_zip(base, 'payloads/runtime/client-visual-assets.zip'), only_client,
+    # Some shapes in here are walls and furniture: the servers need them to know where one can walk.
+    unpack.layer(unpack.inner_zip(base, 'payloads/runtime/client-visual-assets.zip'),
+                 [(client, everything), (server, lambda name: name.casefold().endswith('.geo'))],
                  'costumes and effects', only=data_only)
     unpack.layer(unpack.inner_zip(base, 'payloads/runtime/character-avatar-defaults.zip'), only_client,
                  'hero models', only=data_only)
     unpack.layer(unpack.inner_zip(fetch.path_of(chosen['zones']), 'payloads/runtime/zones-world-supplement.zip'),
-                 only_client, 'textures', only=data_only)
+                 [(client, everything), (server, for_server)], 'all other zones and the missions', only=data_only)
     unpack.layer(unpack.inner_zip(fetch.path_of(chosen['audio']), 'payloads/runtime/zones-audio-supplement.zip'),
                  only_client, 'sounds and music', only=data_only)
     window = unpack.inner_zip(base, 'payloads/runtime/server-animations.pigg')
     with open(SERVER / 'piggs' / 'server-animations.pigg', 'wb') as out:
         shutil.copyfileobj(io.BufferedReader(Raw(window), 1024 * 1024), out)
+
+
+def install_paths(chosen):
+    """Atlas Park's and Kings Row's path maps are in the game data, all others in packs of their own."""
+    count = paths.build([fetch.path_of(chosen[name]) for name in ('base', 'zones', *PATH_PACKS)])
+    progress(f'  paths for villains, citizens and pets: {count:,} maps', last=True)
 
 
 class Raw(io.RawIOBase):
@@ -224,12 +260,16 @@ def first_start(state):
             back.database.prepare((PARTS / '001-coh-compat.sql').read_text())
             clock.lap('database')
             back.servers.write_config(driver)
+            back.zones.prepare()
             back.servers.start_db()
             clock.lap('database server, first time')
-            back.servers.start_zone()
-            clock.lap('Atlas Park, first time')
-            name = hero.make(back.servers, back.database, logs)
-            clock.lap(f'a ready-made hero, {name}')
+            back.zones.load_ahead()
+            if back.database.heroes():
+                require(back.zones.rehearse(1, ATLAS_PARK), 'Atlas Park did not open. The log is in ' + str(logs))
+                clock.lap('Atlas Park, first time')
+            else:
+                name = hero.make(back, logs)
+                clock.lap(f'Atlas Park, first time, and a ready-made hero, {name}')
         except Interrupted:
             raise KeyboardInterrupt from None
         finally:
@@ -281,7 +321,10 @@ def install():
     say()
     state = State()
     data_key = key(*(chosen[name]['sha256'] for name in ('app', *GAME_PACKS)))
-    preflight(fetch.total_missing(chosen.values()), 0 if state.done('data', data_key) else plan['unpacked_bytes'])
+    paths_key = key(*(chosen[name]['sha256'] for name in ('base', 'zones', *PATH_PACKS)))
+    # A newer version unpacks the game again; what the old one takes is given back first.
+    unpacked = 0 if state.done('data', data_key) else max(0, plan['unpacked_bytes'] - taken(HOME / 'game'))
+    preflight(fetch.total_missing(chosen.values()), unpacked)
     fetch.announce(chosen.values())
     for pin in chosen.values():
         fetch.get(pin, pin['label'])
@@ -292,6 +335,7 @@ def install():
     step(state, 'programs', key(chosen['app']['sha256']), lambda: install_programs(chosen))
     if step(state, 'data', data_key, lambda: install_data(chosen)):
         state.forget('client', 'first start')
+    step(state, 'paths', paths_key, lambda: install_paths(chosen))
     step(state, 'client', key(chosen['client']['sha256']), lambda: install_client(chosen))
     say()
     say('Starting everything once. This makes the database and takes a few minutes:')

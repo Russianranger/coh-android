@@ -8,35 +8,64 @@ from pathlib import Path
 
 from . import VERSION
 from .common import SAVES, read_json, seconds
+from .zones import title_of
 
 RATE = re.compile(r'(?m)^ARMPORT_FRAME_RATE_V1 fps=([\d.]+) frames=(\d+) seconds=([\d.]+) maxfps=(-?\d+)')
 TIMES = re.compile(r'(?m)^COH_FRAME_TIMES_V1 world=([01]) frames=(\d+) longest_ms=([\d.]+) '
                    r'pos=(-?\d+),(-?\d+),(-?\d+) ms=([\d:,]*)$')
+LOADING = re.compile(r'(?m)^ArmPort zone: \d+ map\.start (\S*)')  # no name: a base
+SLEPT = re.compile(r'(?m)^COH_SLEEP_V1 seconds=(\d+)')  # client patch 0004
 SETTLING = 2  # windows of 5 s after entering the zone, while its pictures still load
 
 
 def windows(text):
-    """The game's 5-second windows in order: each rate line with the frame times that follow it."""
-    found, rate = [], None
+    """The game's 5-second windows in order: each rate line with the frame times that follow it, and the map."""
+    found, rate, place, slept = [], None, None, False
     for line in text.replace('\r', '').split('\n'):
-        if match := RATE.match(line):
+        if match := LOADING.match(line):
+            place = match[1]
+        elif SLEPT.match(line):
+            slept = True  # the window it is in has hours of sleep in it: no more in the world than a loading screen
+        elif match := RATE.match(line):
             rate = {'fps': float(match[1]), 'frames': int(match[2]), 'seconds': float(match[3])}
         elif (match := TIMES.match(line)) and rate is not None:
             counts = {int(ms): int(count) for ms, count in
                       (pair.split(':') for pair in match[7].split(',') if pair)}
-            found.append(dict(rate, world=match[1] == '1', longest_ms=float(match[3]),
+            found.append(dict(rate, world=match[1] == '1' and not slept, longest_ms=float(match[3]), map=place,
                               place=tuple(int(match[i]) for i in (4, 5, 6)), counts=counts))
-            rate = None
+            rate, slept = None, False
     return found
 
 
-def frame_summary(found):
-    """Numbers over the time a hero was in the zone, without its first ten seconds. None without such time."""
+def naps(text):
+    """How long the Deck was asleep, each time it was. Seconds without a frame are a loading screen."""
+    return [int(slept) for slept in SLEPT.findall(text) if int(slept) >= 60]
+
+
+def settled(found):
+    """The windows in which a hero was in a map, without the first ten seconds of each visit."""
     counted, run = [], 0
     for window in found:
         run = run + 1 if window['world'] else 0
         if run > SETTLING:
             counted.append(window)
+    return counted
+
+
+def frame_summary(found):
+    """Numbers over the settled time in all maps. None without such time."""
+    return numbers(settled(found))
+
+
+def places(found):
+    """The same numbers for each map on its own, in the order of the first visit."""
+    maps = {}
+    for window in settled(found):
+        maps.setdefault(window['map'], []).append(window)
+    return [dict(numbers(windows_there), map=name) for name, windows_there in maps.items()]
+
+
+def numbers(counted):
     if not counted:
         return None
     frames = sum(w['frames'] for w in counted)
@@ -58,6 +87,7 @@ def frame_summary(found):
     slowest = min(counted, key=lambda w: w['fps'])
     return {'seconds': round(span, 1), 'frames': frames, 'average_fps': round(frames / span, 1),
             'slowest_5s_fps': round(slowest['fps'], 1), 'slowest_5s_place': slowest['place'],
+            'slowest_5s_map': slowest['map'],
             'one_percent_low_fps': round(1000 / slow_ms, 1) if slow_ms else None,
             'frames_in_time_percent': round(100 * sum(c for ms, c in counts.items() if ms <= 16) / max(1, whole), 2),
             'windows_at_60_percent': round(100 * sum(w['fps'] >= 59.5 for w in counted) / len(counted), 1),
@@ -66,7 +96,7 @@ def frame_summary(found):
 
 def verdict(summary, cap):
     if summary is None:
-        return 'No frame rate: no hero was in Atlas Park for longer than ten seconds.'
+        return 'No frame rate: no hero was in a zone for longer than ten seconds.'
     share, steady = summary['windows_at_60_percent'], summary['frames_in_time_percent']
     if share == 100 and steady >= 99:
         return '60 fps: yes, the whole time.' + ('' if cap else ' There is room above it.')
@@ -80,6 +110,17 @@ def verdict(summary, cap):
 def middle(rows, key):
     values = sorted(row[key] for row in rows if row.get(key) is not None)
     return values[len(values) // 2] if values else None
+
+
+def place_name(map_name):
+    """What the game calls a map; a mission with its file, to find it again."""
+    if map_name is None:
+        return 'unknown place'
+    if not map_name:
+        return 'supergroup base'
+    if 'missions/' in map_name.replace('\\', '/').lower():
+        return 'mission ' + re.sub(r'(?i).*[\\/]|\.txt$', '', map_name)
+    return title_of(map_name)
 
 
 def machine():
@@ -109,23 +150,35 @@ def compose(result):
     lines.append(verdict(result['frames'], result['options']['fps_cap']))
     f = result['frames']
     if f:
-        lines += ['', f'  measured for        {seconds(f["seconds"])} in Atlas Park',
+        lines += ['', f'  measured for        {seconds(f["seconds"])}',
                   f'  average             {f["average_fps"]:g} fps',
-                  f'  slowest 5 seconds   {f["slowest_5s_fps"]:g} fps (at {", ".join(map(str, f["slowest_5s_place"]))})',
+                  f'  slowest 5 seconds   {f["slowest_5s_fps"]:g} fps ({place_name(f["slowest_5s_map"])}, at '
+                  f'{", ".join(map(str, f["slowest_5s_place"]))})',
                   f'  1% low              {f["one_percent_low_fps"]:g} fps',
                   f'  frames in time      {f["frames_in_time_percent"]:g}% took under 17 ms',
                   f'  longest frame       {f["longest_frame_ms"]:g} ms']
+    if len(result.get('places') or ()) > 1:
+        lines += ['', '  by place']
+        lines += [f'    {place_name(p["map"]):<26} {p["average_fps"]:6g} fps, at 60 for {p["windows_at_60_percent"]:g}% '
+                  f'of {seconds(p["seconds"])}' for p in result['places'][:20]]
+    opened = result.get('zones') or []
+    if opened:
+        shown = [f'{zone["title"]} {zone["seconds"]:g} s' for zone in opened[:20]]
+        lines += ['', '  places opened: ' + ', '.join(shown)
+                  + (f' and {len(opened) - 20} more' if len(opened) > 20 else '')]
     use = result['use']
     if use:
         lines += ['', '  typical load while playing (100% = one of the eight processor threads)']
         lines.append('  ' + ', '.join(f'{name} {use[name]:.0f}%' for name in
-                                      ('game', 'zone server', 'DbServer', 'database', 'wineserver')
+                                      ('game', 'zone servers', 'DbServer', 'database', 'wineserver')
                                       if use.get(name) is not None))
         extra = [f'graphics chip {use["gpu"]:.0f}%' if use.get('gpu') is not None else None,
                  f'{use["heat"]:.0f} °C' if use.get('heat') is not None else None,
                  f'{use["watts"]:.0f} W from the battery' if use.get('watts') else None,
                  f'at least {use["least_free"] / 1000:.1f} GB memory free' if use.get('least_free') else None]
         lines.append('  ' + ', '.join(filter(None, extra)))
+    if asleep := result.get('asleep'):
+        lines += ['', f'  asleep: {len(asleep)} time{"s" if len(asleep) > 1 else ""}, {seconds(sum(asleep))} in all']
     lines += ['', '  start: ' + ', '.join(f'{name} {value:.0f} s' for name, value in result['start'].items())]
     options = result['options']
     lines.append(f'  settings: {options["screen"]}{" full screen" if options["full_screen"] else " window"}, '
@@ -135,6 +188,8 @@ def compose(result):
                  + (f' ({", ".join(result["heroes"])})' if result['heroes'] else ''))
     if result['problem']:
         lines += ['', '  problem: ' + result['problem']]
+    if result.get('trouble'):
+        lines += ['', *('  went wrong: ' + sentence for sentence in result['trouble'][:12])]
     m = result['machine']
     lines += ['', f'  {m["model"]}, {m["system"]}, Linux {m["kernel"]}, {m["desktop"]}',
               f'  graphics: {result["renderer"] or "not named in the log"}']
@@ -147,7 +202,7 @@ def loads(rows):
     if not busy:
         return None
     busy = busy[len(busy) // 4:]  # the first part is loading
-    use = {key: middle(busy, key) for key in ('game', 'zone server', 'DbServer', 'database', 'wineserver', 'all',
+    use = {key: middle(busy, key) for key in ('game', 'zone servers', 'DbServer', 'database', 'wineserver', 'all',
                                               'gpu', 'gpu_mhz', 'heat', 'watts')}
     free = [row['free'] for row in rows if row.get('free')]
     use['least_free'] = min(free) if free else None

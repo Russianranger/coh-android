@@ -1,3 +1,4 @@
 0001-client-for-64-bit-x86.patch
 0002-client-sources-from-github.patch
 0003-frame-times-in-the-log.patch
+0004-sleep-ended-servers-login-again.patch

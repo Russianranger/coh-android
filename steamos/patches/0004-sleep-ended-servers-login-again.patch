@@ -1,0 +1,151 @@
+diff --git a/Game/src/UI/uiLogin.c b/Game/src/UI/uiLogin.c
+index 41b49ab..bf6f4fb 100644
+--- a/Game/src/UI/uiLogin.c
++++ b/Game/src/UI/uiLogin.c
+@@ -466,6 +466,10 @@ static int armportQuickLoginAsked(void)
+ static int armportQuickLoginDue(void)
+ {
+     static int tried = 0;
++    // PC build (steamos/patches 0004): and once more each time a hero has played. "Quit to Login" and a
++    // lost connection then lead to the list of heroes; no keyboard is needed for a password.
++    if (cohHeroHasPlayed())
++        tried = 0;
+     if (tried || !armportQuickLoginAsked())
+         return 0;
+     tried = 1;
+@@ -4391,7 +4395,8 @@ static void loginFrame()
+     {
+         char *estr;
+ 
+-        dialogClearQueue( 0 );
++        if (!armportQuick)      // PC build: a lost connection is still told, above the list of heroes
++            dialogClearQueue( 0 );
+ 
+         smf_OnLostFocus(s_editAccount, NULL);
+         smf_OnLostFocus(s_editPassword, NULL);
+@@ -4726,6 +4731,7 @@ void loginMenu()
+     }
+      else if (s_loggedIn_serverSelected == LOGIN_STAGE_CHARACTER_SELECT)
+     {
++        cohHeroHasPlayed();     // PC build: from here "Back" leads to the login screen, and to its Exit
+         if(!initCharacterSelect)
+         {
+             initCharacterSelect =1;
+diff --git a/Game/src/clientcomm/clientcomm.c b/Game/src/clientcomm/clientcomm.c
+index 2d1138a..32fadb4 100644
+--- a/Game/src/clientcomm/clientcomm.c
++++ b/Game/src/clientcomm/clientcomm.c
+@@ -1789,6 +1789,68 @@ int commLinkLooksDead(NetLink *link)
+     return dead;
+ }
+ 
++// ---- PC build (steamos/patches 0004): a hand-held that sleeps and runs its own servers ----
++
++static int coh_hero_played;
++extern NetLink db_comm_link;
++
++static void cohForgiveSilence(NetLink *link, U32 awake, U32 now)
++{
++    int silent = (int)(awake - link->lastRecvTime);     // when the game was last awake
++    if (link->lastRecvTime)
++        link->lastRecvTime = now - (silent > 0 ? silent : 0);
++}
++
++// A Steam Deck sleeps in the middle of a game, and the clock goes on meanwhile (Wine counts with
++// CLOCK_BOOTTIME). The first look after waking then finds servers that have been silent for hours,
++// and the game went to its login screen. When the last look is seconds old, the game itself was
++// asleep or busy: only the silence before that counts.
++void cohForgiveSleep(void)
++{
++    static U32 awake;
++    U32 now = timerCpuSeconds();
++
++    if (awake && now - awake > 5)
++    {
++        cohForgiveSilence(&comm_link, awake, now);
++        cohForgiveSilence(&db_comm_link, awake, now);
++        printf("COH_SLEEP_V1 seconds=%d\n", (int)(now - awake));
++    }
++    awake = now;
++
++    if (commConnected() && game_state.game_mode == SHOW_GAME && playerPtr())
++        coh_hero_played = 1;
++}
++
++int cohHeroHasPlayed(void)
++{
++    int played = coh_hero_played;
++    coh_hero_played = 0;
++    return played;
++}
++
++// The launcher starts the servers, so it knows at once when one has ended: it then puts a file named
++// after the server's port into this folder. Without it a player looks at a still picture for a minute.
++static int cohServerHasEnded(void)
++{
++    static const char *folder;
++    static U32 looked;
++    char path[MAX_PATH];
++    U32 now = timerCpuSeconds();
++
++    if (!folder)
++    {
++        folder = getenv("COH_ENDED_SERVERS");
++        if (!folder)
++            folder = "";
++    }
++    if (!folder[0] || now == looked)
++        return 0;
++    looked = now;
++    snprintf(path, sizeof(path), "%s\\%d", folder, (int)ntohs(comm_link.addr.sin_port));
++    return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
++}
++
+ int commCheck(int lookfor)
+ {
+     extern int glob_have_camera_pos;
+@@ -1796,6 +1858,8 @@ int commCheck(int lookfor)
+     int got_it=0;
+     int dead_link;
+ 
++    cohForgiveSleep();
++
+     PERFINFO_AUTO_START("top", 1);
+         if(CS_NOT_RESPONSIVE == commCheckConnection())
+         {
+@@ -1832,7 +1896,8 @@ int commCheck(int lookfor)
+     PERFINFO_AUTO_STOP();
+ 
+     PERFINFO_AUTO_START("commLinkLooksDead", 1);
+-        dead_link = commLinkLooksDead(&comm_link);
++        dead_link = commLinkLooksDead(&comm_link)
++            || (!control_state.mapserver_responding && cohServerHasEnded());
+     PERFINFO_AUTO_STOP();
+     
+     if (dead_link)
+diff --git a/Game/src/clientcomm/clientcomm.h b/Game/src/clientcomm/clientcomm.h
+index 7126388..a148024 100644
+--- a/Game/src/clientcomm/clientcomm.h
++++ b/Game/src/clientcomm/clientcomm.h
+@@ -85,6 +85,8 @@ int commConnect(char *addr,int port,int cookie);
+ int tryConnect(void);
+ int commTimeSinceLastReceive(void);
+ ConnectionStatus commCheckConnection(void);
++void cohForgiveSleep(void);     // PC build, steamos/patches 0004: once a frame
++int cohHeroHasPlayed(void);     // the same: was a hero in the world since the last time this was asked?
+ void commSendQuitGame(int abort_quit);
+ void handleClientArenaPlayerUpdate(Packet * pak);
+ void clearCutScene( void );
+diff --git a/Game/src/game.c b/Game/src/game.c
+index bb52484..ff80b28 100644
+--- a/Game/src/game.c
++++ b/Game/src/game.c
+@@ -355,6 +355,8 @@ void updateGameTimers()
+ void engine_update_net() {
+     int ent_count;
+ 
++    cohForgiveSleep();
++
+     //Connection stuff (Must be outside the renderer)
+     dbPingIfConnected();
+     commTickTroubledMode();
