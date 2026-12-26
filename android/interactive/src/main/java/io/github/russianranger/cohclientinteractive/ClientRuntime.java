@@ -267,6 +267,7 @@ public final class ClientRuntime {
     private boolean gameplay60Requested=false, gameplay60Queued=false;
     /** 14.0.18: 40 FPS in the world, the display server's frame comparison (the earlier display path), the remembered GPU check, servers that rest while idle. */
     private boolean frameCap40Requested=false, displayCompareRequested=false, gpuCheckMemoryRequested=false, serverIdleRestRequested=false;
+    private boolean gpuA8xxSysmemRequested=false;
     private boolean localMarketRequested=false;
     /** 14.0.20: solo task forces and teammates (test options), zone servers that survive their own checks. */
     private boolean soloTaskForcesRequested=false, teammatesRequested=false, softServerChecksRequested=false;
@@ -340,6 +341,7 @@ public final class ClientRuntime {
             {"stock-zone-travel",stockTravelEnabled(context),true},{"early-saved-zone",earlyZoneEnabled(context),true},
             {"fast-server",trustedBinsEnabled(context),true},{"gameplay-60fps",gameplay60FpsEnabled(context),true},
             {"gpu-check-memory",gpuCheckMemoryEnabled(context),true},{"server-idle-rest",serverIdleRestEnabled(context),true},
+            {"gpu-a8xx-sysmem",gpuA8xxSysmemEnabled(context),false},
             {"frame-cap-40",frameCap40Enabled(context),false},{"display-compare",displayCompareEnabled(context),false},
             {"proot-call-filter",prootIoctlFilterEnabled(context),true},{"proot-socket-filter",prootSocketFilterEnabled(context),true},
             {"proot-casefold",prootCasefoldEnabled(context),true},{"server-quick-start",serverQuickStartEnabled(context),true},
@@ -944,6 +946,18 @@ public final class ClientRuntime {
         if(operationInProgress())return;
         context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
                 .edit().putBoolean("gpu-check-memory", enabled).apply();
+    }
+    /** odin3: with the second driver package (Adreno 8xx) only, Turnip renders without tile memory
+     *  (TU_DEBUG=sysmem), the known way round picture faults on an Adreno 830. Off by default; it has
+     *  no effect on the Thor, whose chip uses the first package. Untested on any device. */
+    public static boolean gpuA8xxSysmemEnabled(Context context) {
+        return context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
+                .getBoolean("gpu-a8xx-sysmem", false);
+    }
+    public static synchronized void setGpuA8xxSysmemEnabled(Context context, boolean enabled) {
+        if(operationInProgress())return;
+        context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
+                .edit().putBoolean("gpu-a8xx-sysmem", enabled).apply();
     }
     /** 14.0.18: the DbServer waits for the network while nothing is pending (it used 20 % of a
      *  processor core all session with nothing to do). On by default. */
@@ -1624,7 +1638,7 @@ public final class ClientRuntime {
         spareZoneRequested=spareZoneEnabled(context);
         trustedBinsRequested=trustedBinsEnabled(context);
         gameplay60Requested=gameplay60FpsEnabled(context);gameplay60Queued=false;
-        frameCap40Requested=frameCap40Enabled(context);displayCompareRequested=displayCompareEnabled(context);gpuCheckMemoryRequested=gpuCheckMemoryEnabled(context);serverIdleRestRequested=serverIdleRestEnabled(context);
+        frameCap40Requested=frameCap40Enabled(context);displayCompareRequested=displayCompareEnabled(context);gpuCheckMemoryRequested=gpuCheckMemoryEnabled(context);serverIdleRestRequested=serverIdleRestEnabled(context);gpuA8xxSysmemRequested=gpuA8xxSysmemEnabled(context);
         idleResidentMapsRequested=idleResidentMapsEnabled(context);
         sharedServerDataRequested=sharedServerDataEnabled(context);
         clientSkipServerFoldersRequested=clientSkipServerFoldersEnabled(context);
@@ -1723,6 +1737,8 @@ public final class ClientRuntime {
                     "COH_FRAME_CAP="+(frameCap40Requested&&gameplay60Requested?"40":"0"),
                     "COH_DISPLAY_COMPARE="+(displayCompareRequested?"1":"0"),
                     "COH_GPU_CHECK_MEMORY="+(gpuCheckMemoryRequested?"1":"0"),
+                    // odin3: only the second driver package (Adreno 8xx) reads this.
+                    "COH_GPU_A8XX_SYSMEM="+(gpuA8xxSysmemRequested?"1":"0"),
                     "COH_SERVER_IDLE_REST="+(serverIdleRestRequested?"1":"0"),
                     // 14.0.19: the database server answers the auction house itself.
                     "COH_LOCAL_MARKET="+(localMarketRequested?"1":"0"),
@@ -2184,6 +2200,9 @@ public final class ClientRuntime {
         }, "app-visibility");
         writer.setDaemon(true); writer.start();
     }
+    /** odin3: Android 15 grants audio focus only to the app on top. A request that was refused while the
+     *  app was behind another one is made again when the player sees the app (ClientAudio.appVisible). */
+    public void appSeen(){ClientAudio bridge=audio;if(bridge!=null)bridge.appVisible();}
     public synchronized void setUiVisible(boolean visible) {
         uiVisible=visible;
         if(!visible && automaticTravel){automaticTravel=false;if(!zoningTimings.isEmpty())zoningTimings.get(zoningTimings.size()-1).put("automatic_travel_cancelled_background",true);recordLifecycle("zoning_automatic_travel_cancelled_background");}
@@ -3593,7 +3612,14 @@ public final class ClientRuntime {
                     &&((String)reason).length()>0&&((String)reason).length()<=500;
         }
         JSONObject nativeProbe=profile.optJSONObject("vulkan_probe"),wineProbe=profile.optJSONObject("wine_gl_probe");
-        JSONObject pin=manifest.getJSONObject("files").getJSONObject("hardware-renderer.zip");
+        // odin3: the guest names the driver package it used. No name is the first package (a report from
+        // before the second one existed); only the two known names are looked up, and a name whose
+        // package this APK does not carry fails.
+        String named=profile.optString("archive_name");
+        String usedArchive=named.isEmpty()||"hardware-renderer.zip".equals(named)?"hardware-renderer.zip"
+                :"hardware-renderer-a8xx.zip".equals(named)?named:null;
+        JSONObject pin=usedArchive==null?null:manifest.getJSONObject("files").optJSONObject(usedArchive);
+        if(pin==null)return false;
         // 14.0.18: "selected_after_remembered_probes" is the same selection with the Wine GL result of the
         // launch before (its record says remembered; the native Vulkan check ran in this launch).
         boolean remembered="selected_after_remembered_probes".equals(state);
@@ -3825,6 +3851,7 @@ public final class ClientRuntime {
                     .put("session_id", session == null ? JSONObject.NULL : session).put("app_id", context.getPackageName())
                     .put("app_version", appVersion()).put("android_sdk", Build.VERSION.SDK_INT)
                     .put("android_uid", android.os.Process.myUid()).put("device", Build.MANUFACTURER + " " + Build.MODEL)
+                    .put("device_readings", ClientDevice.readings(context))
                     .put("android_process_exit_history",historicalProcessExits(context))
                     .put("runtime_setup_service",ClientService.setupMemoryEvidence(context))
                     .put("abis", new JSONArray(Arrays.asList(Build.SUPPORTED_ABIS)))
@@ -3874,7 +3901,7 @@ public final class ClientRuntime {
                     .put("character_connected_event", characterConnectedEvent == null ? JSONObject.NULL : characterConnectedEvent)
                     .put("character_relocated_event", characterRelocatedEvent == null ? JSONObject.NULL : characterRelocatedEvent)
                     .put("stuck_requested", stuckRequested)
-                    .put("gameplay_60fps_requested", gameplay60Requested).put("frame_cap_40_requested", frameCap40Requested).put("display_compare_requested", displayCompareRequested).put("gpu_check_memory_requested", gpuCheckMemoryRequested).put("server_idle_rest_requested", serverIdleRestRequested).put("shared_server_data_requested", sharedServerDataRequested).put("client_skip_server_folders_requested", clientSkipServerFoldersRequested).put("client_folder_index_requested", clientFolderIndexRequested)
+                    .put("gameplay_60fps_requested", gameplay60Requested).put("frame_cap_40_requested", frameCap40Requested).put("display_compare_requested", displayCompareRequested).put("gpu_check_memory_requested", gpuCheckMemoryRequested).put("gpu_a8xx_sysmem_requested", gpuA8xxSysmemRequested).put("server_idle_rest_requested", serverIdleRestRequested).put("shared_server_data_requested", sharedServerDataRequested).put("client_skip_server_folders_requested", clientSkipServerFoldersRequested).put("client_folder_index_requested", clientFolderIndexRequested)
                     .put("client_audio_requested", clientAudioRequested).put("client_audio_bridge", clientAudioReport == null ? JSONObject.NULL : clientAudioReport)
                     .put("navigation_map_pack", navigationMapReport == null ? JSONObject.NULL : navigationMapReport)
                     .put("shared_heap_requested", sharedHeapRequested).put("stock_travel_requested", stockTravelRequested).put("early_zone_requested", earlyZoneRequested).put("client_gl_direct_requested", glDirectRequested).put("proot_ioctl_filter_requested", prootIoctlFilterRequested).put("proot_ioctl_filter_used", prootIoctlFilterUsed).put("proot_socket_filter_requested", prootSocketFilterRequested).put("proot_socket_filter_used", prootSocketFilterUsed).put("proot_casefold_requested", prootCasefoldRequested).put("proot_casefold_used", prootCasefoldUsed).put("server_quick_start_requested", serverQuickStartRequested).put("wineserver_path_cache_requested", wineserverPathCacheRequested).put("physx_cache_requested", physxCacheRequested).put("server_x87_requested", serverX87Requested).put("defer_zone_loads_requested", deferZoneLoadsRequested).put("keep_previous_zone_requested", keepPreviousZoneRequested).put("mission_maps_requested", missionMapsRequested).put("unlock_all_requested", unlockAllRequested).put("primalist_requested", primalistRequested).put("supergroup_bases_requested", supergroupBasesRequested).put("local_market_requested", localMarketRequested).put("solo_task_forces_requested", soloTaskForcesRequested).put("teammates_requested", teammatesRequested).put("soft_server_checks_requested", softServerChecksRequested).put("accolade_powers_requested", accoladePowersRequested).put("expected_hero_requested", expectedHeroRequested).put("quick_login_requested", quickLoginRequested).put("launcher_login_set", !loginNameRequested.isEmpty()).put("client_group_bins_requested", clientGroupBinsRequested).put("options_off_recommended", optionsOffRecommended).put("proot_stop_counts", prootStopCountsText()).put("spare_zone_requested", spareZoneRequested)

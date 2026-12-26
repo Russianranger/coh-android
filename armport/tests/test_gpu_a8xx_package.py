@@ -176,6 +176,12 @@ class TheLockFile(unittest.TestCase):
         self.assertEqual(build.driver_version(self.lock), package.driver_version(self.lock))
         self.assertEqual(build.probe_defines(self.lock), [
             '-DCOH_ACCEPTED_CHIP_IDS=0x44050000u,0x44050001u', '-DCOH_DRIVER_VERSION=%du' % package.driver_version(self.lock)])
+        # The no-GPU checks use the same options plus the msm back end and Mesa's DRM shim; the lock holds none of that.
+        self.assertEqual([option for option in build.shim_options(self.lock) if option not in self.lock['mesa_options']],
+                         ['-Dfreedreno-kmds=msm,kgsl', '-Dtools=drm-shim', '-Dxlib-lease=disabled'])
+        self.assertNotIn('shim_mesa_options', self.lock)
+        with self.assertRaises(ValueError):
+            build.shim_options(dict(self.lock, mesa_options=['-Dfreedreno-kmds=msm']))
         with tempfile.TemporaryDirectory() as folder:
             mesa = Path(folder)
             (mesa / 'src/freedreno/common').mkdir(parents=True)

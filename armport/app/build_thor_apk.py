@@ -136,6 +136,8 @@ ADDED_JAVA_SOURCES = frozenset({
     # 14.0.21: the rules of the second screen's Powers page (which powers, how many, the grid).
     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/CpCompanionPowers.java',
     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientCrash.java',
+    # odin3: ClientDevice.java (what a report says about the device: kernel, page size, cores, GPU model).
+    'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientDevice.java',
     # 14.0.18: ClientFrameRate.java (the game's frame rate, told to Android). The first APK run of
     # 14.0.18 (50991005109) stopped here: the file was new and not in this list.
     'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientFrameRate.java',

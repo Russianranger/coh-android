@@ -27,12 +27,6 @@
     "-Degl=disabled", "-Dgbm=disabled", "-Dopengl=false", "-Dgles1=disabled",
     "-Dgles2=disabled", "-Dllvm=disabled", "-Dvideo-codecs=", "-Dbuild-tests=false"
   ],
-  "shim_mesa_options": [
-    "--buildtype=release", "-Dplatforms=x11", "-Dvulkan-drivers=freedreno",
-    "-Dfreedreno-kmds=msm,kgsl", "-Dtools=drm-shim", "-Dgallium-drivers=", "-Dglx=disabled",
-    "-Degl=disabled", "-Dgbm=disabled", "-Dopengl=false", "-Dgles1=disabled",
-    "-Dgles2=disabled", "-Dllvm=disabled", "-Dvideo-codecs=", "-Dbuild-tests=false"
-  ],
   "probe_source": "coh-vulkan-gpu-probe-v2.c",
   "probe_compile_args": ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror"],
   "pe32_probe": {

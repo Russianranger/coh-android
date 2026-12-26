@@ -36,7 +36,9 @@ GETTERS = {
     'localMarket': 'localMarketEnabled',
     # 14.0.20: the zone server's patch 0005: two test options, and zone servers that survive their own checks.
     'soloTaskForces': 'soloTaskForcesEnabled', 'teammates': 'teammatesEnabled', 'accoladePowers': 'accoladePowersEnabled',
-    'softServerChecks': 'softServerChecksEnabled'}
+    'softServerChecks': 'softServerChecksEnabled',
+    # odin3: the second driver package (Adreno 8xx) renders without tile memory when asked; off.
+    'gpuA8xxSysmem': 'gpuA8xxSysmemEnabled'}
 
 
 class RecommendedOptions(unittest.TestCase):
@@ -69,24 +71,24 @@ class RecommendedOptions(unittest.TestCase):
         boxes = re.findall(r'(\w+)\.setOnCheckedChangeListener\(\(button,checked\)->\{ClientRuntime\.set\w+Enabled\(this,checked\);'
                            r'recommendedChanged\(\);\}\);', self.activity)
         ticked, unticked = self.screen_lists()
-        self.assertEqual(len(boxes), 38)
+        self.assertEqual(len(boxes), 39)
         self.assertEqual(sorted(boxes), sorted(ticked + unticked))
         self.assertEqual(sorted(boxes), sorted(GETTERS))
-        self.assertEqual(len(set(ticked + unticked)), 38)
+        self.assertEqual(len(set(ticked + unticked)), 39)
         # No option box changes without the line being read again.
         self.assertNotRegex(self.activity, r'->ClientRuntime\.set\w+Enabled\(this,checked\)\);')
 
     def test_the_lists_are_the_stored_defaults(self):
         stored, table = self.stored_defaults(), self.report_table()
         ticked, unticked = self.screen_lists()
-        self.assertEqual(len(table), 38)
+        self.assertEqual(len(table), 39)
         for box, getter in GETTERS.items():
             with self.subTest(box):
                 self.assertIn(getter, stored)
                 self.assertEqual(table[getter], stored[getter])
                 self.assertEqual(box in ticked, stored[getter][1])
                 self.assertEqual(box in unticked, not stored[getter][1])
-        self.assertEqual((len(ticked), len(unticked)), (23, 15))
+        self.assertEqual((len(ticked), len(unticked)), (23, 16))
         # 14.0.19: the auction house, and the guest is told. 14.0.20: on in a new install (the owner
         # went to the auction house on the Thor with the option still off and found it empty).
         self.assertEqual(stored['localMarketEnabled'], ('local-market', True))
@@ -195,7 +197,8 @@ class OptionCategories(unittest.TestCase):
                          'deferZoneLoads', 'localMarket', 'softServerChecks']),
         ('Optional', ['keepPreviousZone', 'frameCap40']),
         ('Test', ['missionMaps', 'unlockAll', 'primalist', 'supergroupBases', 'soloTaskForces', 'teammates', 'displayCompare']),
-        ('Experimental', ['accoladePowers', 'prestartNextZone', 'idleResidentMaps', 'sharedHeap', 'glDirect', 'clientGroupBins']))
+        ('Experimental', ['accoladePowers', 'prestartNextZone', 'idleResidentMaps', 'sharedHeap', 'glDirect', 'gpuA8xxSysmem',
+                          'clientGroupBins']))
 
     @classmethod
     def setUpClass(cls):

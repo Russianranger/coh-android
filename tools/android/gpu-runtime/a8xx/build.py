@@ -240,12 +240,21 @@ def build_package(lock, work, output):
     (output / 'container-build.json').write_text(json.dumps(receipt, indent=2, sort_keys=True) + '\n')
 
 
+def shim_options(lock):
+    """The package's own options with the msm back end beside KGSL and Mesa's DRM shim; no
+    display leasing, which would ask for libraries the package does not use."""
+    options = [option.replace('-Dfreedreno-kmds=kgsl', '-Dfreedreno-kmds=msm,kgsl') for option in lock['mesa_options']]
+    if options == lock['mesa_options']:
+        raise ValueError('The package options name no KGSL back end to extend')
+    return options + ['-Dtools=drm-shim', '-Dxlib-lease=disabled']
+
+
 def build_shim(lock, work, output):
     """A Turnip that also has the msm back end, Mesa's no-op DRM shim, and a fixture probe."""
     mesa = work / ('mesa-' + lock['mesa']['version'])
     if not mesa.is_dir():
         prepare(lock, work)
-    run(['meson', 'setup', work / 'mesa-shim-build', mesa, *lock['shim_mesa_options']])
+    run(['meson', 'setup', work / 'mesa-shim-build', mesa, *shim_options(lock)])
     run(['ninja', '-C', work / 'mesa-shim-build', '-j2'])
     output.mkdir()
     built = work / 'mesa-shim-build'
@@ -256,7 +265,7 @@ def build_shim(lock, work, output):
     (output / 'libfreedreno_noop_drm_shim.so').write_bytes(shims[0].read_bytes())
     compile_probe(lock, output / 'coh-vulkan-gpu-probe-fixture', fixture=True)
     (output / 'shim-build.json').write_text(json.dumps(dict(format=1, mesa=lock['mesa']['version'],
-        shim_mesa_options=lock['shim_mesa_options'], build_tools=tool_versions(),
+        shim_mesa_options=shim_options(lock), build_tools=tool_versions(),
         for_checks_only=True, part_of_the_package=False), indent=2, sort_keys=True) + '\n')
 
 

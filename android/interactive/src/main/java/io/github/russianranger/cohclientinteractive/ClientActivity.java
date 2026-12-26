@@ -46,7 +46,7 @@ public final class ClientActivity extends Activity {
     private Button enterKey,showFps,fps10,fps30,fps60;
     private TextView recommendedStatus,optionsNotice;
     private CheckBox quickLogin,supergroupBases;private TextView basesServerNote;private TextView loginStatus;private EditText loginNameField,loginPasswordField;
-    private CheckBox frameCap40,displayCompare,gpuCheckMemory,serverIdleRest,localMarket;private TextView marketUnlockNote;
+    private CheckBox frameCap40,displayCompare,gpuCheckMemory,serverIdleRest,localMarket,gpuA8xxSysmem;private TextView marketUnlockNote;
     private CheckBox soloTaskForces,teammates,softServerChecks,accoladePowers;private Button expectedHeroButton;
     private CheckBox performanceGraphics,prootFastMode,prestartNextZone,trustedBins,gameplay60,idleResidentMaps,sharedServerData,clientSkipServerFolders,clientFolderIndex,clientAudio,sharedHeap,stockTravel,earlyZone,spareZone,glDirect,prootIoctlFilter,prootSocketFilter,prootCasefold,serverQuickStart,wineserverPathCache,physxCache,serverX87,deferZoneLoads,clientGroupBins,keepPreviousZone,missionMaps,unlockAll,primalist;
     private Spinner gpuProfile,clientArchitecture,clientScreen;
@@ -515,6 +515,12 @@ public final class ClientActivity extends Activity {
         glDirect.setChecked(ClientRuntime.glDirectEnabled(this));
         glDirect.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setGlDirectEnabled(this,checked);recommendedChanged();});
         controls.addView(glDirect);
+        // odin3: the second driver package (Adreno 8xx). Experimental, and with no effect on the Thor.
+        gpuA8xxSysmem=new CheckBox(this);gpuA8xxSysmem.setText("Adreno 8xx only (experimental): render without tile memory. Try this if the picture is broken with GPU test.");
+        gpuA8xxSysmem.setTextColor(Color.rgb(221,234,245));gpuA8xxSysmem.setTextSize(13);
+        gpuA8xxSysmem.setChecked(ClientRuntime.gpuA8xxSysmemEnabled(this));
+        gpuA8xxSysmem.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setGpuA8xxSysmemEnabled(this,checked);recommendedChanged();});
+        controls.addView(gpuA8xxSysmem);
         clientGroupBins=new CheckBox(this);clientGroupBins.setText("Keep prepared zone object files (experimental, ARM64 client; faster zone loading)");
         clientGroupBins.setTextColor(Color.rgb(221,234,245));clientGroupBins.setTextSize(13);
         clientGroupBins.setChecked(ClientRuntime.clientGroupBinsEnabled(this));
@@ -671,7 +677,7 @@ public final class ClientActivity extends Activity {
     }
     /** The options as a new install has them: ticked, then unticked (ClientRuntime's defaults). */
     private CheckBox[] recommendedTicked(){return new CheckBox[]{performanceGraphics,prootFastMode,sharedServerData,clientSkipServerFolders,clientFolderIndex,clientAudio,stockTravel,earlyZone,trustedBins,gameplay60,prootIoctlFilter,prootSocketFilter,prootCasefold,serverQuickStart,wineserverPathCache,physxCache,spareZone,serverX87,deferZoneLoads,gpuCheckMemory,serverIdleRest,localMarket,softServerChecks};}
-    private CheckBox[] recommendedUnticked(){return new CheckBox[]{prestartNextZone,idleResidentMaps,sharedHeap,glDirect,clientGroupBins,keepPreviousZone,frameCap40,missionMaps,unlockAll,primalist,supergroupBases,soloTaskForces,teammates,accoladePowers,displayCompare};}
+    private CheckBox[] recommendedUnticked(){return new CheckBox[]{prestartNextZone,idleResidentMaps,sharedHeap,glDirect,clientGroupBins,keepPreviousZone,frameCap40,missionMaps,unlockAll,primalist,supergroupBases,soloTaskForces,teammates,accoladePowers,displayCompare,gpuA8xxSysmem};}
     private static String optionName(CheckBox box){String name=String.valueOf(box.getText());int cut=name.indexOf(" (");return cut>0?name.substring(0,cut):name;}
     /** The Optional category (owner, 2026-11-24): the owner's choice either way, so never "off recommended" on the screen. */
     private CheckBox[] optionalOptions(){return new CheckBox[]{keepPreviousZone,frameCap40};}
@@ -983,7 +989,7 @@ public final class ClientActivity extends Activity {
         state=next;refreshTestControls();showStatus(next);setTextIfChanged(logs,next.log);updateCounter();
         recoverReports.setEnabled(!next.busy&&!next.storageBusy&&!next.reportExporting&&!ClientRuntime.operationInProgress());
         boolean diagnostics=diagnosticControlsReady(next,service!=null,exporting,ClientRuntime.operationInProgress());
-        boolean idle=diagnostics&&!next.blocked;setup.setEnabled(idle);importAssets.setEnabled(idle);refreshProfileControls(next);refreshHeroSlotControl(next);performanceGraphics.setEnabled(idle);if(clientScreen!=null)clientScreen.setEnabled(idle);syncClientScreen(idle);prootFastMode.setEnabled(idle);prestartNextZone.setEnabled(idle);trustedBins.setEnabled(idle);gameplay60.setEnabled(idle);frameCap40.setEnabled(idle);gpuCheckMemory.setEnabled(idle);serverIdleRest.setEnabled(idle);displayCompare.setEnabled(idle);idleResidentMaps.setEnabled(idle);sharedServerData.setEnabled(idle);clientSkipServerFolders.setEnabled(idle);clientFolderIndex.setEnabled(idle);clientAudio.setEnabled(idle);sharedHeap.setEnabled(idle);stockTravel.setEnabled(idle);earlyZone.setEnabled(idle);spareZone.setEnabled(idle);glDirect.setEnabled(idle);gpuProfile.setEnabled(idle);clientArchitecture.setEnabled(idle);storage.setEnabled(diagnostics);refreshAbortControl(next);export.setEnabled(diagnostics);
+        boolean idle=diagnostics&&!next.blocked;setup.setEnabled(idle);importAssets.setEnabled(idle);refreshProfileControls(next);refreshHeroSlotControl(next);performanceGraphics.setEnabled(idle);if(clientScreen!=null)clientScreen.setEnabled(idle);syncClientScreen(idle);prootFastMode.setEnabled(idle);prestartNextZone.setEnabled(idle);trustedBins.setEnabled(idle);gameplay60.setEnabled(idle);frameCap40.setEnabled(idle);gpuCheckMemory.setEnabled(idle);serverIdleRest.setEnabled(idle);displayCompare.setEnabled(idle);idleResidentMaps.setEnabled(idle);sharedServerData.setEnabled(idle);clientSkipServerFolders.setEnabled(idle);clientFolderIndex.setEnabled(idle);clientAudio.setEnabled(idle);sharedHeap.setEnabled(idle);stockTravel.setEnabled(idle);earlyZone.setEnabled(idle);spareZone.setEnabled(idle);glDirect.setEnabled(idle);gpuProfile.setEnabled(idle);gpuA8xxSysmem.setEnabled(idle);clientArchitecture.setEnabled(idle);storage.setEnabled(diagnostics);refreshAbortControl(next);export.setEnabled(diagnostics);
         if(storageDialogRequested&&diagnostics){storageDialogRequested=false;showStorage();}
         if(!next.session.isEmpty()&&!next.session.equals(shownSession)){releaseControls();shownSession=next.session;movementSuppressed=false;deadlineMovementSuppressed=false;display.setSession(shownSession);frameRate.set(ClientRuntime.worldFrameRate(this));ui("content_frame_rate_session="+ClientRuntime.worldFrameRate(this)+" "+frameRate.result());}
         boolean enabled=next.busy&&next.inputReady&&!next.finishing&&!next.blocked;

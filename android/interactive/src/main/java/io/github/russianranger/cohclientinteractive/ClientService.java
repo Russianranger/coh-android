@@ -69,6 +69,8 @@ public final class ClientService extends Service {
     private final StringBuilder logs=new StringBuilder();
     private volatile ClientRuntime runtime;
     private volatile boolean busy, stopping, destroyed;
+    /** Android 15 ended the foreground state of the operation that is running (onTimeout). */
+    private volatile boolean timedOut;
     private boolean storageBusy, reportExporting;
     private Object exportOwner;
     private static final AtomicBoolean reportProviderOpening=new AtomicBoolean();
@@ -106,6 +108,8 @@ public final class ClientService extends Service {
     };
     @Override public void onCreate(){
         super.onCreate();ClientCrash.install(this);main.post(sessionDeadlineTick);
+        // odin3: the device's own facts, once per service start, where adb can read them without an export.
+        try{android.util.Log.i("CohDevice",ClientDevice.readings(this).toString());}catch(RuntimeException ignored){}
         NotificationManager manager=(NotificationManager)getSystemService(NOTIFICATION_SERVICE);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL,"CoH saved character",NotificationManager.IMPORTANCE_LOW));
         ClientRuntime.initializeReportStorage();
@@ -132,7 +136,7 @@ public final class ClientService extends Service {
     @Override public IBinder onBind(Intent intent){return binder;}
     public void addListener(Listener listener){listeners.add(listener);listener.onState(snapshot());deliverFrame(listener);}
     public void removeListener(Listener listener){listeners.remove(listener);}
-    public void setUiVisible(boolean visible){uiVisible=visible;ClientRuntime active=runtime;if(active!=null){active.setUiVisible(visible);active.noteAppVisibility(visible);}if(!visible)discardPendingInputs();lifecycle("activity_visible="+visible);}
+    public void setUiVisible(boolean visible){uiVisible=visible;ClientRuntime active=runtime;if(active!=null){active.setUiVisible(visible);active.noteAppVisibility(visible);}if(visible&&active!=null)active.appSeen();if(!visible)discardPendingInputs();lifecycle("activity_visible="+visible);}
     private void discardPendingInputs(){ClientRuntime active=runtime;if(active!=null)active.discardPendingInputs(session);}
     public boolean sendKey(String selectedSession,int keysym,boolean down){
         ClientRuntime active=runtime;return busy&&uiVisible&&inputReady&&active!=null&&session.equals(selectedSession)
@@ -254,6 +258,43 @@ public final class ClientService extends Service {
         publish();notifyStatus();return true;
     }
     private void lifecycle(String event){ClientRuntime r=runtime;if(r!=null&&busy)r.recordLifecycle(event);}
+    /**
+     * Android 15 lets a dataSync foreground service of an app that targets it run six hours in 24 while
+     * the app is in the background. Then the system calls this, and ends the app some seconds later if
+     * the service is still in the foreground state. The Thor's Android 13 never calls it. (No @Override:
+     * the method exists from API 35 on, and this source is also compiled against older API levels.)
+     *
+     * What is done in those seconds: the event is recorded, the session is asked to stop the orderly way
+     * (as the Stop button does), and the service leaves the foreground state at once. It stays a started
+     * service, with its wake lock, so the stop runs on for as long as Android lets the process live; the
+     * operation's own end then stops the service as after any stop.
+     */
+    public void onTimeout(int startId,int fgsType){
+        android.util.Log.w("CohClient","foreground_service_timeout type="+fgsType+" start_id="+startId+" busy="+busy+" ui_visible="+uiVisible);
+        try{
+            lifecycle("foreground_service_timeout type="+fgsType+" ui_visible="+uiVisible);
+            if(storageBusy)storageStopRequested.set(true);
+            ClientRuntime r=runtime;
+            if(busy&&!stopping&&r!=null&&r.requestStop())stopping=true;
+            if(busy||storageBusy||reportExporting){timedOut=true;stage="Stopped by Android";detail=timeoutDetail(busy&&!session.isEmpty(),storageBusy);}
+        }catch(RuntimeException ignored){ /* Leaving the foreground state must still happen. */ }
+        try{stopForeground(STOP_FOREGROUND_REMOVE);}catch(RuntimeException ignored){}
+        try{publish();}catch(RuntimeException ignored){}
+        if(!busy&&!storageBusy&&!reportExporting)stopSelf();
+    }
+    /** odin3: the activity starts this service with startForegroundService, and Android ends the app some
+     *  seconds later unless the service then enters the foreground state. A start that is refused while
+     *  nothing else runs therefore enters that state and leaves it at once. */
+    private void declineStart(){
+        try{startForeground(NOTICE,notification());}catch(RuntimeException ignored){}
+        try{stopForeground(STOP_FOREGROUND_REMOVE);}catch(RuntimeException ignored){}
+        publish();stopSelf();
+    }
+    static String timeoutDetail(boolean session,boolean storage){
+        return (session?"Android ended the session":storage?"Android ended the storage work":"Android ended the operation")
+                +" after six hours of running in the background, its daily limit for this kind of app. "
+                +(session?"The game was asked to stop the orderly way. ":"")+"Open the app to start again.";
+    }
     /** 14.0.15: what the player did in the app's own menu, and what the window did, kept at once. Thor 14.0.14
      *  (2026-12-18): the app was ended ten seconds after a hero entered Atlas Park, just after the gear was
      *  opened and the tab changed, and the last 6.7 s before it were on no record. Words only; no screenshot. */
@@ -889,6 +930,13 @@ public final class ClientService extends Service {
         }
         final android.net.Uri importUri=intent.getData();
         if(IMPORT.equals(action)&&importUri==null)return START_NOT_STICKY;
+        // odin3: a system whose memory pages are not 4 KB cannot run the servers' x86 emulator. Say so
+        // before anything starts; the Thor and every device this was built for use 4 KB pages. Nothing
+        // is running at this point (the checks above returned otherwise).
+        if(RUN.equals(action)||CREATE.equals(action)||RESUME_FIRST_CREATION.equals(action)){
+            String unsupported=ClientDevice.unsupportedReason(ClientDevice.pageBytes());
+            if(unsupported!=null){stage="This device cannot run the game";detail=unsupported;declineStart();return START_NOT_STICKY;}
+        }
         final boolean setup=SETUP.equals(action), importing=IMPORT.equals(action), resuming=RESUME_FIRST_CREATION.equals(action), creating=CREATE.equals(action)||resuming;final String selectedSession;
         final Object setupOwner;
         try{setupOwner=setup?ClientRuntime.acquireSetupReservation(this):null;}
@@ -896,7 +944,7 @@ public final class ClientService extends Service {
         PowerManager.WakeLock dispatchWake=null;
         try {
         storagePlan=null;
-        busy=true;stopping=false;blocked=false;inputReady=false;finishing=false;characterSaved=false;canReturnGround=false;canSaveLogout=false;inputSent=0;inputFailed=0;readyDeadlineUptimeMillis=0;saveDeadlineUptimeMillis=0;movementDeadlineUptimeMillis=0;sessionPhase="menu";certified=0;logs.setLength(0);frame=null;certificationErrors.clear();
+        busy=true;stopping=false;timedOut=false;blocked=false;inputReady=false;finishing=false;characterSaved=false;canReturnGround=false;canSaveLogout=false;inputSent=0;inputFailed=0;readyDeadlineUptimeMillis=0;saveDeadlineUptimeMillis=0;movementDeadlineUptimeMillis=0;sessionPhase="menu";certified=0;logs.setLength(0);frame=null;certificationErrors.clear();
         session=(RUN.equals(action)||creating)?UUID.randomUUID().toString().replace("-",""):"";
         stage=SETUP.equals(action)?"Setting up runtime":IMPORT.equals(action)?"Importing client data":"Starting CoH client";
         detail=SETUP.equals(action)?"Preparing the private runtime. Close other apps; setup pauses if available memory is low.":IMPORT.equals(action)?"Verify and import the reviewed COH asset ZIP.":"Opening the persistent database and verifying the saved character's destination before starting its MapServer and client. Native startup may take up to 40 minutes on the Thor.";
@@ -936,6 +984,7 @@ public final class ClientService extends Service {
                 refreshProfileState();
                 report=setup&&setupFailureReport!=null?setupFailureReport:outcome!=null?outcome.report:instance.getLatestReport();
                 if(blocked){stage="Cleanup needs attention";detail="Export the report, then force-stop COH Character Reopen in Android settings before reopening.";}
+                else if(stopping&&timedOut){stage="Stopped by Android";detail=timeoutDetail(!selectedSession.isEmpty(),false);}
                 else if(stopping){stage="Stopped";detail="The operation stopped. Export the latest report to review cleanup.";}
                 else if(error!=null){stage=setup?"Runtime setup stopped":"Test failed";detail="Export the latest report. "+(error.getMessage()==null?error.getClass().getSimpleName():error.getMessage());}
                 else if(outcome!=null&&outcome.passed){stage=setup?"Runtime ready":importing?"Client data ready":creating?"Character creation check complete":"Character reopen check complete";detail=outcome.summary;}

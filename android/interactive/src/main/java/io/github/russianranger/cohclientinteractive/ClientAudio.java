@@ -121,6 +121,29 @@ final class ClientAudio implements AutoCloseable {
         listener.setDaemon(true); listener.start();
     }
 
+    /**
+     * Android 15 grants audio focus to an app that targets it only while that app is on top (or runs
+     * an audio foreground service, which this app does not). A session whose bridge started while the
+     * app was behind another one, or with the screen off, was refused and stayed silent. Ask again
+     * each time the app comes to the front until the focus is held; the Thor's Android 13 grants the
+     * first request, so nothing changes there.
+     */
+    void appVisible() { requestFocusAgain(true); }
+    private void requestFocusAgain(boolean onceMore) {
+        if (closed || focusResult == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return;
+        int result;
+        try { result = manager.requestAudioFocus(focus); } catch (RuntimeException failure) { record("focus_retry_error=" + failure.getClass().getSimpleName()); return; }
+        focusResult = result;
+        record("focus_retry=" + result);
+        if (result != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            // The app may not count as "on top" yet in the moment its window becomes visible: once more, a little later.
+            if (onceMore) new Handler(Looper.getMainLooper()).postDelayed(() -> requestFocusAgain(false), 2000);
+            return;
+        }
+        volume = 1;
+        synchronized (connections) { for (Connection c : connections) c.volume(volume); }
+    }
+
     private void record(String text) {
         synchronized (stats) { if (events.size() < MAX_EVENTS) events.add((SystemClock.uptimeMillis() - startedUptime) + "ms " + text); }
     }
