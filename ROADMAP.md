@@ -32,6 +32,9 @@ self-contained game on one device. A server for other players is not a goal.
 5. **Customization.** A versioned data pack the app checks, and a CI test that adds a power.
 6. **Small items.** Traders for event salvage, attuned and special enhancements and team
    inspirations; the left stick typing W, A, S, D into chat.
+7. **A second device, the AYN Odin 3.** Researched on 2026-12-26, nothing built:
+   [docs/odin3_compatibility_handoff.md](docs/odin3_compatibility_handoff.md). The hardware
+   renderer accepts only the Thor's GPU today, so an Odin 3 would get the software renderer.
 
 ## Housekeeping
 

@@ -623,6 +623,41 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## Odin 3, 2026-12-26: research only, in its own handoff
+
+**Owner, 2026-12-25 22:49 EST:** "do research in getting this app setup for compatibility on the Odin 3 which has a
+snapdragon elite SOC and put that research into a separately named handoff as well as provide feedback to me here".
+The handoff is `docs/odin3_compatibility_handoff.md` (sources linked there). Nothing in the app changed; nothing ran on an
+Odin 3.
+
+- *Read in this repository and in the 14.0.21 APK.* The hardware renderer accepts the Adreno 740 only, in three places:
+  `a740_chip()` in `android/native/coh-vulkan-gpu-probe.c` (a refused chip fails at stage `kgsl` before its id is
+  recorded), `validate_vulkan_probe()` and `validate_manifest()` in `android/guest/client_gpu_profile.py` (chip ids,
+  driver version exactly Mesa 26.0.0, `gpu: Adreno740`). The driver package `assets/runtime/hardware-renderer.zip`
+  (SHA-256 `55f50f84…6f38`, 2,865,215 bytes) is the 0.13.36 donor's: stock Mesa 26.0.0 from the recipe in
+  `tools/android/gpu-runtime/` (last changed 2026-10-08); its binary names `FD830` and holds `0x44050000` once, never
+  `0x44050001`. The probes run before every launch and no result is kept (`ProbePrefixCache`: only the Wine prefix);
+  Software is held to 10 FPS in the world (`armport_interactive.py`). The picture goes from Mesa's software window
+  path into the guest's Xtigervnc and from there through `InteractiveRfbClient.java`: nothing of it depends on the
+  device. Nothing else is tied to the Thor: no model check in the Java, generic gamepad sources, every thermal zone
+  read with its type name, `CpCompanion.secondDisplay()` returns null on one screen, memory measured live, `targetSdkVersion 35` already.
+  `ClientService` (`dataSync`) has no `onTimeout`. The APK's four ELF files are aligned for 16 KB. The game masks
+  floating-point exceptions (`SET_FP_CONTROL_WORD_DEFAULT` in `Game/src/main.c` and `rt_win_init.c`). The Thor's report
+  records `android_sdk` 33, 15,996,096,512 bytes of memory and `kgsl_chip_id` 1124403713, and no kernel, page size or
+  chip name.
+- *From sources.* Odin 3: Snapdragon 8 Elite sold as Dragonwing Q8, 2 + 6 Oryon cores, Adreno 830, one 6" 1080p 120 Hz
+  screen, 8 to 24 GB, Android 15, kernel 6.6 (the Portal's is a 4 KB-page build). Adreno 830 chip ids `0x44050001` and,
+  on some devices over KGSL, `0x44050000`. Of the Adreno 8xx family, Mesa 26.0's Turnip covers the 840 and X2-85, and the
+  author of the community patches wrote that upstream 26.0 does not support the 830; the 830's base support over KGSL was in
+  Mesa main by the end of April 2026 (the 26.2 line); the builds in use on Android in December 2026 are Mesa main plus
+  a patch stack, marked experimental (`TU_DEBUG=sysmem` for picture faults on the 830; Mesa merge request 46551 for the
+  8xx is in main only since 2026-11-20). FEX runs on 4 KB pages only; FEX 2605, 2610 and 2612 work around an Oryon random-number defect (the app's FEX is
+  of October 2025). On Android 15 a `dataSync` service of an app targeting 35 gets six background hours in 24.
+- *Proposed order (nothing started).* 0: install 14.0.21 on the device and export a report (proves PRoot, PostgreSQL,
+  Wine, FEX; software renderer). 1: reports record kernel, page size, chip and GPU id, the probe records a refused
+  chip, `onTimeout`. 2: a second driver package for the 8xx from pinned sources, chosen by chip id, the Thor's driver
+  untouched. 3: the game on the GPU. 4: fallbacks. 5: a newer FEX if needed.
+
 ## Housekeeping, 2026-12-25: everything on `main`; 122 old releases deleted from a reviewed list, seven kept; 180 old workflows archived; a proof chain; 30 old branches deleted
 
 **Owner, 2026-12-25 16:02 and 16:36 EST.** "Let's focus on housekeeping first, I would like this on main and want to

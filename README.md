@@ -129,6 +129,8 @@ being sorted out (see [ROADMAP.md](ROADMAP.md)).
 - [ROADMAP.md](ROADMAP.md): the goals, where each stands, what is left.
 - [docs/thor-tests/](docs/thor-tests/): the test sheet of every release.
 - [docs/history/](docs/history/): this file and the roadmap as they stood in October 2026.
+- [docs/odin3_compatibility_handoff.md](docs/odin3_compatibility_handoff.md): research on running the
+  app on the AYN Odin 3. Nothing for that device is built or tested yet.
 
 ## Source and provenance
 
