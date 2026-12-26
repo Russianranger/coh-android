@@ -5,20 +5,23 @@ The app targets SDK 35 and has only run on Android 13, which applies none of tha
 rules. This drives a test APK (emulator_apk.py) on an emulator and writes down what Android
 does. It asserts nothing about Android: it reports, and the reader decides.
 
-One operation of the app needs no ARM64 program and runs for minutes: runtime setup, which
-downloads two archives and unpacks them in Java, as a foreground service of type dataSync.
-Android 15 allows such a service six hours a day; here that limit is set to seconds
-(device_config activity_manager data_sync_fgs_timeout_duration, Android's own test switch).
+One kind of operation needs no ARM64 program and runs long enough to watch: importing a part
+of the game's asset pack, which the app reads, checks and stores in Java as a foreground
+service of type dataSync. Android 15 allows such a service six hours a day; here that limit
+is set to seconds (device_config activity_manager data_sync_fgs_timeout_duration, Android's
+own test switch). Runtime setup, which the app refuses within a second or two until every
+part is imported, serves as a short start: it enters the foreground state and leaves it.
 
-  on_top      setup starts with the app on screen and stays there: does the limit apply?
-  background  the app is left (HOME): the limit runs out; what does Android do next?
-  return      the app is opened again and setup is started: is that allowed?
-  leave_return  the same after leaving and opening once more
-  stop        the app's own stop
-  refused     a game start the service refuses (no saved profile here), promised to Android
-              the way the activity promises it: does Android end the app?
-  first_hero  only where memory pages are not 4 KB: a first character creation, which the
-              app refuses there with its reason; is that refusal survived?
+  on_top        a part is imported with the app on screen the whole time: does the limit apply?
+  on_top_again  only if it did: is a new start accepted at once, the app still on screen?
+  background    a second part is imported and the app is left (HOME): the limit runs out;
+                what does Android do next?
+  return        the app is opened again and a start is made: is it accepted?
+  leave_return  only if it was not: the same after leaving and opening once more
+  first_hero    only where memory pages are not 4 KB: a first character creation, which the
+                app refuses there with its reason; is that refusal survived?
+  refused       a game start the service refuses (no saved profile here), promised to Android
+                the way the activity promises it: does Android end the app?
 
 Needs adb on PATH, one emulator, and root (a google_apis image).
 """
@@ -36,6 +39,9 @@ PACKAGE = 'io.github.russianranger.cohclientinteractive'
 ACTIVITY = PACKAGE + '/.ClientActivity'
 SERVICE = PACKAGE + '/.ClientService'
 UI_FILE = '/data/local/tmp/coh-ui.xml'
+STAGING = '/data/local/tmp/coh-odin3-%s.zip'            # a pushed part, kept for every run
+APP_DATA = '/data/user/0/' + PACKAGE
+PART_FOLDER = APP_DATA + '/odin3-check'                 # where a run's copy is readable by the app
 
 # What a log line can mean. The first match names the line.
 KINDS = (
@@ -50,10 +56,13 @@ KINDS = (
     ('fatal', re.compile(r'FATAL EXCEPTION|AndroidRuntime: Process: ' + re.escape(PACKAGE))),
     ('crash_detail', re.compile(r' E AndroidRuntime: ')),
     ('died', re.compile(r'Process ' + re.escape(PACKAGE) + r' \(pid \d+\) has died|Killing \d+:' + re.escape(PACKAGE))),
+    ('fgs_allowed', re.compile(r'Background started FGS: Allowed \[callingPackage: ' + re.escape(PACKAGE))),
+    ('fgs_denied', re.compile(r'Background started FGS: Disallowed \[callingPackage: ' + re.escape(PACKAGE))),
     ('fgs', re.compile(r'\bFGS\b|[Ff]oreground [Ss]ervice|ForegroundService')),
     ('app', re.compile(r'CohClient|' + re.escape(PACKAGE))),
 )
 CRASH_KINDS = ('did_not_stop', 'did_not_start', 'anr', 'fatal', 'died')
+EVENT_KINDS = CRASH_KINDS + ('app_timeout', 'system_timeout', 'exhausted', 'start_not_allowed', 'fgs_allowed', 'fgs_denied')
 
 
 def classify(line):
@@ -169,10 +178,28 @@ class Device:
         text = self.shell("dumpsys activity activities | grep -E 'ResumedActivity' | head -4")
         return ' | '.join(line.strip() for line in text.splitlines())[:300]
 
+    def stage_part(self, name, path):
+        """Push one asset part to the device, once; every run copies it from there."""
+        answer = self.adb('push', path, STAGING % name, timeout=1800)
+        return {'push': ' '.join(answer.split())[-160:], 'size': self.shell('stat -c %%s %s' % (STAGING % name))[:40]}
+
+    def give_parts(self, names):
+        """Copy the staged parts to where the app can read them: its own data, its owner, its label."""
+        owner = self.shell('stat -c %%u:%%g %s' % APP_DATA).strip()
+        label = self.shell('ls -Zd %s' % APP_DATA).split(' ')[0].strip()
+        if not re.fullmatch(r'\d+:\d+', owner) or not label.startswith('u:object_r:'):
+            return {'error': 'the app data folder could not be read', 'owner': owner[:80], 'label': label[:120]}
+        commands = ['mkdir -p ' + PART_FOLDER]
+        commands += ['cp %s %s/%s.zip' % (STAGING % name, PART_FOLDER, name) for name in names]
+        commands += ['chown -R %s %s' % (owner, PART_FOLDER), 'chmod -R u+rwX %s' % PART_FOLDER, "chcon -R '%s' %s" % (label, PART_FOLDER)]
+        answer = self.shell(' && '.join(commands), timeout=900)
+        return {'owner': owner, 'label': label, 'answer': answer[-200:], 'listing': ' '.join(self.shell('ls -lZ ' + PART_FOLDER).split())[-400:]}
+
 
 class Check:
-    def __init__(self, device, label, limit_ms, pictures=False, page_bytes=4096):
+    def __init__(self, device, label, limit_ms, pictures=False, page_bytes=4096, parts=()):
         self.device, self.label, self.limit_ms, self.pictures, self.page_bytes = device, label, limit_ms, pictures, page_bytes
+        self.parts = list(parts)
         self.kept, self.phases, self.counts = [], {}, {}
 
     def say(self, name, value):
@@ -210,28 +237,36 @@ class Check:
         while True:
             now = time.monotonic() - started
             for moment, kind in self.read_log(phase, started):
-                if kind in CRASH_KINDS or kind in ('app_timeout', 'system_timeout', 'exhausted', 'start_not_allowed'):
+                if kind in EVENT_KINDS:
                     events.append([moment, kind])
             state = dict(self.device.service(), pid=self.device.pid())
             if state != last:
                 events.append([round(now, 1), 'state', state])
                 last = state
-            if ended_at is None and until is not None and until(events, state):
+            if ended_at is None and until is not None and until(events, state, now):
                 ended_at = now
             if now >= seconds or (ended_at is not None and now >= ended_at + settle):
                 break
             time.sleep(1.5)
         kinds = [event[1] for event in events]
+        states = [event[2] for event in events if event[1] == 'state']
         result = {'events': events[:60], 'last': last, 'seconds': round(time.monotonic() - started, 1),
                   'timeout': 'app_timeout' in kinds or 'system_timeout' in kinds,
+                  'entered_foreground': any(state['foreground'] for state in states) or 'fgs_allowed' in kinds,
                   'crash': sorted(set(kinds) & set(CRASH_KINDS))}
         self.phases[phase] = result
         self.say(phase, result)
         return result
 
-    def start_service(self, action, promise=False):
+    def start_service(self, action, promise=False, data=None):
         verb = 'start-foreground-service' if promise else 'startservice'
-        return self.device.shell('am %s -n %s -a %s' % (verb, SERVICE, action))[:300]
+        return self.device.shell('am %s -n %s -a %s%s' % (verb, SERVICE, action, ' -d ' + data if data else ''))[:300]
+
+    def start_long(self, index):
+        """An operation that runs for a while: the import of a part, or setup when no part was given."""
+        if index < len(self.parts):
+            return self.start_service('coh.client.IMPORT', data='file://%s/%s.zip' % (PART_FOLDER, self.parts[index]))
+        return self.start_service('coh.client.SETUP')
 
     def open_app(self):
         answer = self.device.shell('am start -W -n ' + ACTIVITY, timeout=60)
@@ -240,12 +275,12 @@ class Check:
 
     def wait_idle(self, phase, seconds):
         """Until the last operation has ended: its end stops the started service."""
-        return self.watch(phase, seconds, until=lambda events, state: not state['started'] and not state['foreground'], settle=2)
+        return self.watch(phase, seconds, until=lambda events, state, now: not state['started'] and not state['foreground'], settle=2)
 
     def run(self, apk):
         device = self.device
         device.adb('uninstall', PACKAGE)
-        self.say('install', {'answer': device.adb('install', '-g', apk, timeout=600)[-300:]})
+        self.say('install', {'answer': ' '.join(device.adb('install', '-g', apk, timeout=600).split())[-200:]})
         package = device.shell('dumpsys package %s | grep -E "versionName|targetSdk|primaryCpuAbi|userId=" | head -8' % PACKAGE)
         self.say('package', {'facts': ' | '.join(line.strip() for line in package.splitlines())[:500]})
         device.start_log()
@@ -254,50 +289,59 @@ class Check:
         self.read_log('open', time.monotonic())
         readings = device_readings([line for _, _, kind, line in self.kept if kind == 'device_readings'])
         self.say('device_readings', readings)
+        if self.parts:
+            self.say('parts', device.give_parts(self.parts))
+        fired = lambda events, state, now: any(event[1] in ('app_timeout', 'system_timeout') for event in events)
+        # The limit ran out, or the operation is over (a start may take a moment to show).
+        ended = lambda events, state, now: fired(events, state, now) or (now >= 6 and not state['foreground'] and not state['started'])
+        crashed = lambda events, state, now: any(event[1] in CRASH_KINDS for event in events)
+        patience = max(240 if self.parts else 45, self.limit_ms / 1000 * 2.25)
 
         # 1. On screen the whole time.
-        self.say('on_top_start', {'answer': self.start_service('coh.client.SETUP')})
-        on_top = self.watch('on_top', max(45, self.limit_ms / 1000 * 2.25))
+        self.say('on_top_start', {'answer': self.start_long(0)})
+        on_top = self.watch('on_top', patience, until=ended, settle=14)
         self.say('on_top_screen', {'screen': device.screen(), 'resumed': device.resumed()})
-        if not on_top['last']['foreground']:
+        self.picture('on_top')
+        if on_top['timeout']:
             self.wait_idle('on_top_end', 60)
-            self.say('on_top_again', {'answer': self.start_service('coh.client.SETUP')})
+            self.say('on_top_again_start', {'answer': self.start_service('coh.client.SETUP')})
             self.watch('on_top_again', 12)
+            self.say('on_top_again_screen', {'screen': device.screen()})
 
-        # 2. Left with HOME: the limit runs out in the background.
+        # 2. A second operation, and the app is left with HOME: the limit runs out in the background.
+        self.wait_idle('before_background', 90)
+        self.say('background_start', {'answer': self.start_long(1)})
+        time.sleep(2)
         device.shell('input keyevent KEYCODE_HOME')
-        fired = lambda events, state: any(event[1] in ('app_timeout', 'system_timeout') for event in events)
-        self.watch('background', max(70, self.limit_ms / 1000 * 3.5), until=fired, settle=30)
-        self.wait_idle('background_end', 45)
+        self.watch('background', patience, until=ended, settle=30)
+        self.wait_idle('background_end', 60)
 
-        # 3. Opened again; setup started again.
+        # 3. Opened again; a start is made.
         self.say('return', {'answer': self.open_app(), 'pid': device.pid(), 'screen': device.screen()})
         self.picture('after_limit')
         self.say('return_start', {'answer': self.start_service('coh.client.SETUP')})
         back = self.watch('return', 12)
-        if not back['last']['foreground']:
+        self.say('return_screen', {'screen': device.screen()})
+        if not back['entered_foreground']:
             device.shell('input keyevent KEYCODE_HOME')
             time.sleep(3)
             self.say('leave_return', {'answer': self.open_app(), 'pid': device.pid()})
             self.say('leave_return_start', {'answer': self.start_service('coh.client.SETUP')})
             self.watch('leave_return', 12)
+            self.say('leave_return_screen', {'screen': device.screen()})
+        self.wait_idle('before_refused', 60)
 
-        # 4. The app's own stop, and the end of the operation.
-        self.say('stop_request', {'answer': self.start_service('coh.client.STOP')})
-        self.wait_idle('stop', 90)
-        self.say('stop_screen', {'screen': device.screen()})
-
-        # 5. Where memory pages are not 4 KB: the first start a new player makes, which the app refuses.
+        # 4. Where memory pages are not 4 KB: the first start a new player makes, which the app refuses.
         if self.page_bytes != 4096:
             self.say('first_hero_open', {'answer': self.open_app(), 'pid': device.pid()})
             self.say('first_hero_start', {'answer': self.start_service('coh.client.CREATE', promise=True)})
-            self.watch('first_hero', 55, until=lambda events, state: any(event[1] in CRASH_KINDS for event in events), settle=8)
+            self.watch('first_hero', 55, until=crashed, settle=8)
             self.say('first_hero_screen', {'screen': device.screen(), 'pid': device.pid()})
 
-        # 6. A game start the service refuses, promised to Android as the activity promises it.
+        # 5. A game start the service refuses, promised to Android as the activity promises it.
         self.say('refused_open', {'answer': self.open_app(), 'pid': device.pid()})
         self.say('refused_start', {'answer': self.start_service('coh.client.RUN', promise=True)})
-        self.watch('refused', 55, until=lambda events, state: any(event[1] in CRASH_KINDS for event in events), settle=8)
+        self.watch('refused', 55, until=crashed, settle=8)
         self.say('refused_screen', {'screen': device.screen(), 'pid': device.pid()})
         self.read_log('end', time.monotonic())
         device.stop_log()
@@ -306,31 +350,34 @@ class Check:
     def summary(self, readings):
         phases = self.phases
         pick = lambda name, key, default=None: phases.get(name, {}).get(key, default)
-        accepted = lambda name: bool(pick(name, 'last', {}).get('foreground'))
+        optional = lambda name, key: pick(name, key) if name in phases else None
         return {
-            'label': self.label, 'limit_ms': self.limit_ms, 'device_readings_logged': readings is not None,
+            'label': self.label, 'limit_ms': self.limit_ms, 'parts': self.parts, 'device_readings_logged': readings is not None,
+            'on_top_entered_foreground': pick('on_top', 'entered_foreground'), 'on_top_seconds': pick('on_top', 'seconds'),
             'on_top_timeout': pick('on_top', 'timeout'), 'on_top_crash': pick('on_top', 'crash'),
-            'on_top_restart_accepted': accepted('on_top_again') if 'on_top_again' in phases else None,
+            'on_top_restart_accepted': optional('on_top_again', 'entered_foreground'),
+            'background_entered_foreground': pick('background', 'entered_foreground'),
             'background_timeout': pick('background', 'timeout'), 'background_crash': pick('background', 'crash'),
-            'return_accepted': accepted('return'),
-            'leave_return_accepted': accepted('leave_return') if 'leave_return' in phases else None,
-            'stop_ended': not pick('stop', 'last', {}).get('started', True),
-            'first_hero_crash': pick('first_hero', 'crash') if 'first_hero' in phases else None,
+            'return_accepted': pick('return', 'entered_foreground'),
+            'leave_return_accepted': optional('leave_return', 'entered_foreground'),
+            'first_hero_crash': optional('first_hero', 'crash'),
             'refused_crash': pick('refused', 'crash'), 'log_counts': dict(sorted(self.counts.items())),
         }
 
     def print_log(self, limit=260):
         shown = 0
         for phase, moment, kind, line in self.kept:
+            if kind == 'app' and phase == 'open':
+                continue                              # the launch itself: window and package manager chatter
             if shown >= limit and kind not in CRASH_KINDS:
                 continue
             width = 6000 if kind == 'device_readings' else 420
-            print('LOG %s %-14s %6.1f %-16s %s' % (self.label, phase, moment, kind, line[:width]), flush=True)
+            print('LOG %s %-17s %6.1f %-16s %s' % (self.label, phase, moment, kind, line[:width]), flush=True)
             shown += 1
 
 
-def prepare(device, limit_ms):
-    """Root, a large log, no error dialogs over the app, and the shortened limit."""
+def prepare(device, limit_ms, crash_wait_ms=None):
+    """Root, a large log, nothing drawn over the app, every allowed start logged, and the shortened limit."""
     facts = {'root': device.adb('root')[:120]}
     device.adb('wait-for-device')
     time.sleep(3)
@@ -340,12 +387,17 @@ def prepare(device, limit_ms):
         facts[name] = device.shell(command)[:200]
     device.shell('logcat -G 16M')
     device.shell('settings put global hide_error_dialogs 1')
+    device.shell('settings put secure immersive_mode_confirmations confirmed')      # the system's one-time full screen hint
     device.shell('device_config set_sync_disabled_for_tests persistent')
+    device.shell('device_config put activity_manager fgs_start_allowed_log_sample_rate 1.0')
     facts['limit_set'] = device.shell('device_config put activity_manager data_sync_fgs_timeout_duration %d' % limit_ms)[:120]
+    if crash_wait_ms is not None:
+        device.shell('device_config put activity_manager fgs_crash_extra_wait_duration %d' % crash_wait_ms)
     time.sleep(2)
     facts['limit_read'] = device.shell('device_config get activity_manager data_sync_fgs_timeout_duration')[:60]
-    settings = device.shell("dumpsys activity settings | grep -i -E 'fgs|foreground' | head -30")
+    settings = device.shell("dumpsys activity settings | grep -E 'data_sync_fgs|fgs_crash|service_start_foreground|fg_to_bg_fgs|fgs_start_allowed_log' | head -12")
     facts['activity_manager_constants'] = [line.strip()[:160] for line in settings.splitlines()]
+    facts['data_free'] = ' '.join(device.shell('df -h /data | tail -1').split())[:120]
     return facts
 
 
@@ -353,25 +405,34 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--apk', action='append', required=True, metavar='LABEL=PATH',
                         help='a test APK and the name its results are printed under; repeat for a comparison')
+    parser.add_argument('--part', action='append', default=[], metavar='NAME=PATH',
+                        help='an asset pack part to import as the long operation; the first is used on screen, the second in the background')
     parser.add_argument('--limit-ms', type=int, default=20000)
+    parser.add_argument('--crash-wait-ms', type=int, help="Android's wait after the limit before it ends the app (default: Android's own)")
     parser.add_argument('--pictures', action='append', default=[], metavar='LABEL',
-                        help='print two screenshots of this run into the output (base64, in parts)')
+                        help='print screenshots of this run into the output (base64, in parts)')
     parser.add_argument('--serial')
     parser.add_argument('--output', default='android15-check.json')
     args = parser.parse_args(argv)
     if not 5000 <= args.limit_ms <= 120000:
         raise SystemExit('emulator_check: the shortened limit must be 5 to 120 seconds')
+    if args.crash_wait_ms is not None and not 1000 <= args.crash_wait_ms <= 60000:
+        raise SystemExit('emulator_check: the wait after the limit must be 1 to 60 seconds')
     pairs = [item.split('=', 1) for item in args.apk]
     if any(len(pair) != 2 or not re.fullmatch(r'[a-z0-9]{1,16}', pair[0]) for pair in pairs):
         raise SystemExit('emulator_check: --apk takes LABEL=PATH with a short lower-case label')
+    parts = [item.split('=', 1) for item in args.part]
+    if any(len(part) != 2 or not re.fullmatch(r'[a-z]{1,16}', part[0]) for part in parts) or len(parts) not in (0, 2):
+        raise SystemExit('emulator_check: --part takes NAME=PATH with a short lower-case name, and two of them or none')
     device = Device(args.serial)
-    result = {'format': 1, 'device': prepare(device, args.limit_ms), 'runs': []}
+    result = {'format': 2, 'device': prepare(device, args.limit_ms, args.crash_wait_ms), 'runs': []}
+    result['device']['parts'] = {name: device.stage_part(name, path) for name, path in parts}
     print('DEVICE ' + json.dumps(result['device'], sort_keys=True), flush=True)
+    page = result['device'].get('page_bytes', '')
     for label, apk in pairs:
         device.log_path = 'logcat-%s.txt' % label
-        page = result['device'].get('page_bytes', '')
         check = Check(device, label, args.limit_ms, pictures=label in args.pictures,
-                      page_bytes=int(page) if page.isdigit() else 4096)
+                      page_bytes=int(page) if page.isdigit() else 4096, parts=[name for name, _ in parts])
         try:
             result['runs'].append(check.run(apk))
         finally:

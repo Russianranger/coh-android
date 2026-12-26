@@ -147,7 +147,7 @@ class TheCheck(unittest.TestCase):
     def setUpClass(cls):
         cls.check = load('emulator_check')
 
-    def world(self, handles, top_counts):
+    def world(self, handles, top_counts, durations):
         check = self.check
 
         class World(check.Device):
@@ -168,6 +168,7 @@ class TheCheck(unittest.TestCase):
                 self.log('E AndroidRuntime: android.app.RemoteServiceException: ' + reason)
                 self.log('I ActivityManager: Process %s (pid %s) has died: fg  SVC' % (check.PACKAGE, self.process))
                 self.process, self.top, self.foreground, self.started = '', False, False, False
+                self.deadline = self.ends_at = None
 
             def advance(self):
                 now = self.clock.now
@@ -180,13 +181,23 @@ class TheCheck(unittest.TestCase):
                     else:
                         self.crash_at = now + 10
                 if self.ends_at is not None and now >= self.ends_at:
-                    self.started, self.ends_at = False, None
+                    self.foreground, self.started, self.ends_at, self.deadline = False, False, None, None
                 if self.crash_at is not None and now >= self.crash_at:
                     self.crash_at = None
-                    self.crash('A foreground service of type dataSync did not stop within its timeout: ' + check.SERVICE)
+                    if self.foreground:
+                        self.crash('A foreground service of type dataSync did not stop within its timeout: ' + check.SERVICE)
                 if self.promise_at is not None and now >= self.promise_at:
                     self.promise_at = None
                     self.crash('Context.startForegroundService() did not then call Service.startForeground(): ServiceRecord{2}')
+
+            def enter_foreground(self, seconds):
+                if self.exhausted:
+                    self.log('W ActivityManager: Time limit already exhausted for foreground service type dataSync')
+                elif self.process and not self.started:
+                    self.foreground = self.started = True
+                    self.log('I ActivityManager: Background started FGS: Allowed [callingPackage: %s; callingUid: 10210; uidState: TOP]' % check.PACKAGE)
+                    self.ends_at = self.clock.now + seconds
+                    self.deadline = self.clock.now + self.limit if top_counts or not self.top else None
 
             def adb(self, *arguments, timeout=120):
                 self.clock.now += 0.2
@@ -197,6 +208,8 @@ class TheCheck(unittest.TestCase):
                 if arguments[0] == 'uninstall':
                     self.__init__(self.clock)
                     return 'Success'
+                if arguments[0] == 'push':
+                    return '%s: 1 file pushed, 0 skipped. 95.1 MB/s' % arguments[1]
                 if arguments[0] != 'shell':
                     return ''
                 text = arguments[1]
@@ -213,17 +226,12 @@ class TheCheck(unittest.TestCase):
                     if self.foreground:
                         self.deadline = self.clock.now + self.limit
                     return ''
+                if text.startswith('am startservice') and ' -a coh.client.IMPORT -d file://' in text:
+                    self.enter_foreground(durations[text.rsplit('/', 1)[1][:-len('.zip')]])
+                    return 'Starting service: Intent { act=coh.client.IMPORT dat=file:///... cmp=%s }' % check.SERVICE
                 if text.startswith('am startservice') and text.endswith('SETUP'):
-                    if self.exhausted:
-                        self.log('W ActivityManager: Time limit already exhausted for foreground service type dataSync')
-                    elif self.process and not self.started:
-                        self.foreground = self.started = True
-                        self.deadline = self.clock.now + self.limit if top_counts or not self.top else None
+                    self.enter_foreground(1.5)                          # refused by the app at once: parts are missing
                     return 'Starting service: Intent { act=coh.client.SETUP cmp=%s }' % check.SERVICE
-                if text.startswith('am startservice') and text.endswith('STOP'):
-                    if self.started:
-                        self.foreground, self.ends_at = False, self.clock.now + 2
-                    return 'Starting service: Intent { act=coh.client.STOP }'
                 if text.startswith('am start-foreground-service') and text.endswith('CREATE'):
                     if not handles:                                   # the published Java has no such refusal: it starts
                         self.foreground = self.started = True
@@ -239,6 +247,10 @@ class TheCheck(unittest.TestCase):
                             '    startRequested=%s delayedStop=false' % (check.SERVICE, str(self.foreground).lower(), str(self.started).lower()))
                 if text.startswith('pidof'):
                     return self.process
+                if text.startswith('stat -c %u:%g'):
+                    return '10210:10210'
+                if text.startswith('ls -Zd'):
+                    return 'u:object_r:app_data_file:s0:c210,c256,c512,c768 ' + check.APP_DATA
                 if text.startswith('cat ' + check.UI_FILE):
                     return ('<?xml version="1.0"?><hierarchy rotation="1"><node text="" class="android.widget.FrameLayout" enabled="true" bounds="[0,0][2400,1080]">'
                             '<node text="Set up runtime" class="android.widget.Button" enabled="true" bounds="[10,10][300,90]"/></node></hierarchy>')
@@ -261,12 +273,12 @@ class TheCheck(unittest.TestCase):
 
         return World
 
-    def run_check(self, handles, top_counts, pictures=False, page_bytes=4096):
+    def run_check(self, handles, top_counts, pictures=False, page_bytes=4096, durations=None, parts=('base', 'zones')):
         clock, real = Clock(), self.check.time
         self.check.time = clock
         try:
-            world = self.world(handles, top_counts)(clock)
-            run = self.check.Check(world, 'odin3' if handles else 'control', 20000, pictures=pictures, page_bytes=page_bytes)
+            self.device = world = self.world(handles, top_counts, durations or {'base': 22.0, 'zones': 60.0})(clock)
+            run = self.check.Check(world, 'odin3' if handles else 'control', 20000, pictures=pictures, page_bytes=page_bytes, parts=parts)
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 summary = run.run('test.apk')
@@ -295,6 +307,13 @@ class TheCheck(unittest.TestCase):
             'I ActivityManager: Process %s (pid 4242) has died: fg  TOP' % package: 'died',
             'I ActivityManager: Killing 4242:%s/u0a190 (adj 0): crash' % package: 'died',
             'D ActivityManager: Stop FGS timeout: ServiceRecord{c0ffee u0 other/.Service}': 'fgs',
+            # As the first run printed them: the service's own entry into the foreground state, allowed ...
+            'I ActivityManager: Background started FGS: Allowed [callingPackage: %s; callingUid: 10210; uidState: TOP ; uidBFSL: [BFSL]; '
+            'intent: Intent { cmp=%s/.ClientService }; code:PROC_STATE_TOP; tempAllowListReason:<null>; targetSdkVersion:35' % (package, package): 'fgs_allowed',
+            'W ActivityManager: Background started FGS: Disallowed [callingPackage: %s; callingUid: 10210; uidState: SVC ; code:DENIED' % package: 'fgs_denied',
+            # ... and a start made by the test's own shell, which is not the app's.
+            'I ActivityManager: Background started FGS: Allowed [callingPackage: com.android.shell; callingUid: 0; uidState: NONE; '
+            'intent: Intent { act=coh.client.RUN cmp=%s/.ClientService }; code:SYSTEM_UID' % package: 'fgs',
             'I ActivityTaskManager: START u0 {cmp=%s/.ClientActivity} with LAUNCH_SINGLE_TOP' % package: 'app',
             'D WifiService: scan results available': None,
         }
@@ -333,18 +352,28 @@ class TheCheck(unittest.TestCase):
     def test_the_sequence_where_the_app_answers_the_limit(self):
         summary, run, output, seconds = self.run_check(handles=True, top_counts=False)
         self.assertEqual(summary, {
-            'label': 'odin3', 'limit_ms': 20000, 'device_readings_logged': True,
+            'label': 'odin3', 'limit_ms': 20000, 'parts': ['base', 'zones'], 'device_readings_logged': True,
+            'on_top_entered_foreground': True, 'on_top_seconds': summary['on_top_seconds'],
             'on_top_timeout': False, 'on_top_crash': [], 'on_top_restart_accepted': None,
-            'background_timeout': True, 'background_crash': [],
-            'return_accepted': False, 'leave_return_accepted': True, 'stop_ended': True, 'first_hero_crash': None,
+            'background_entered_foreground': True, 'background_timeout': True, 'background_crash': [],
+            'return_accepted': False, 'leave_return_accepted': True, 'first_hero_crash': None,
             'refused_crash': ['did_not_start', 'died', 'fatal'], 'log_counts': summary['log_counts']})
+        self.assertTrue(22 + 14 <= summary['on_top_seconds'] <= 22 + 14 + 6, summary['on_top_seconds'])   # the import, then the watch for a late end
         self.assertEqual(summary['log_counts']['app_timeout'], 1)
         self.assertEqual(summary['log_counts']['exhausted'], 1)
         fired = [event for event in run.phases['background']['events'] if event[1] == 'system_timeout'][0][0]
-        self.assertTrue(19 <= fired <= 24, fired)                       # the shortened limit, counted from leaving the app
-        self.assertLess(seconds, 420)                                   # the whole sequence, in the stand-in's time
+        self.assertTrue(18 <= fired <= 24, fired)                       # the shortened limit, counted from leaving the app
+        self.assertLess(seconds, 600)                                   # the whole sequence, in the stand-in's time
         self.assertIn('PHASE odin3 device_readings {"android_sdk": 35', output)
         self.assertRegex(output, r'LOG odin3 background +\d+\.\d app_timeout +12-26 .*foreground_service_timeout')
+        # The parts are copied into the app's own data with its owner and its label, and imported from there.
+        calls = self.device.calls
+        given = next(call for call in calls if 'cp /data/local/tmp/coh-odin3-base.zip' in call)
+        self.assertIn("chown -R 10210:10210 /data/user/0/%s/odin3-check" % self.check.PACKAGE, given)
+        self.assertIn("chcon -R 'u:object_r:app_data_file:s0:c210,c256,c512,c768' /data/user/0/%s/odin3-check" % self.check.PACKAGE, given)
+        imports = [call for call in calls if 'coh.client.IMPORT' in call]
+        self.assertEqual([call.rsplit('/', 1)[1] for call in imports], ['base.zip', 'zones.zip'])
+        self.assertTrue(all(' -d file:///data/user/0/%s/odin3-check/' % self.check.PACKAGE in call for call in imports))
         self.assertTrue(json.dumps(summary))
 
     def test_the_sequence_where_nothing_answers_it_and_where_the_time_on_screen_counts(self):
@@ -357,10 +386,23 @@ class TheCheck(unittest.TestCase):
         self.assertTrue(9 <= died - fired <= 13, (fired, died))          # the stand-in's ten seconds of grace
         self.assertIn('did not stop within its timeout', output)
 
-        summary, run, _, _ = self.run_check(handles=True, top_counts=True)
+        summary, run, _, _ = self.run_check(handles=True, top_counts=True, durations={'base': 50.0, 'zones': 60.0})
         self.assertEqual((summary['on_top_timeout'], summary['on_top_crash'], summary['on_top_restart_accepted']), (True, [], False))
         self.assertIn('on_top_again', run.phases)
-        self.assertEqual(summary['background_timeout'], False)          # nothing was running any more when the app was left
+        self.assertEqual((summary['background_entered_foreground'], summary['background_timeout']), (False, False))   # nothing could start any more
+
+    def test_an_operation_that_ends_before_the_limit_is_reported_as_such(self):
+        # A part that is imported faster than the limit plus Android's wait proves nothing about the limit.
+        summary, run, _, _ = self.run_check(handles=False, top_counts=False, durations={'base': 8.0, 'zones': 9.0})
+        self.assertEqual((summary['background_entered_foreground'], summary['background_timeout'], summary['background_crash']), (True, False, []))
+        self.assertTrue(summary['return_accepted'])
+        self.assertIsNone(summary['leave_return_accepted'])
+
+    def test_without_parts_the_short_start_is_used_throughout(self):
+        summary, run, output, _ = self.run_check(handles=True, top_counts=False, parts=())
+        self.assertNotIn('coh.client.IMPORT', ' '.join(self.device.calls))
+        self.assertNotIn('PHASE odin3 parts', output)
+        self.assertEqual((summary['parts'], summary['on_top_entered_foreground'], summary['on_top_timeout']), ([], True, False))
 
     def test_the_first_start_is_tried_only_where_memory_pages_are_not_4_kb(self):
         summary, run, output, _ = self.run_check(handles=True, top_counts=False, page_bytes=16384)
@@ -387,7 +429,9 @@ class TheCheck(unittest.TestCase):
         self.assertNotIn('PICTURE', output)
 
     def test_the_arguments_are_checked(self):
-        for arguments in (['--apk', 'odin3=x.apk', '--limit-ms', '1000'], ['--apk', 'x.apk'], ['--apk', 'UPPER=x.apk']):
+        for arguments in (['--apk', 'odin3=x.apk', '--limit-ms', '1000'], ['--apk', 'x.apk'], ['--apk', 'UPPER=x.apk'],
+                          ['--apk', 'odin3=x.apk', '--part', 'base=b.zip'], ['--apk', 'odin3=x.apk', '--part', 'b.zip', '--part', 'zones=z.zip'],
+                          ['--apk', 'odin3=x.apk', '--crash-wait-ms', '500']):
             with self.assertRaises(SystemExit):
                 with contextlib.redirect_stderr(io.StringIO()):
                     self.check.main(arguments)
@@ -423,10 +467,16 @@ class TheWorkflow(unittest.TestCase):
         commit = re.search(r'^  CONTROL_COMMIT: ([0-9a-f]{40})$', text, re.M)
         self.assertTrue(commit)
         self.assertIn('ref: ${{ env.CONTROL_COMMIT }}', text)
-        self.assertIn('echo "${BASE_APK_SHA256}  $RUNNER_TEMP/base/base.apk" | sha256sum -c -', text)
+        self.assertIn('echo "$2  $3" | sha256sum -c -', text)
+        self.assertIn('fetch "$BASE_APK_ASSET_ID" "$BASE_APK_SHA256" "$RUNNER_TEMP/base/base.apk"', text)
+        # The two asset parts are the public release's, by asset number and by the checksum its .sha256 files give.
+        self.assertIn("  PART_BASE_ASSET_ID: '631177430'\n  PART_BASE_SHA256: 6d6e3304e48b89f8fdb218754a57380b3108140ef31bddb30f699ebcf28c2e3d\n", text)
+        self.assertIn("  PART_ZONES_ASSET_ID: '631180689'\n  PART_ZONES_SHA256: f3a3f78caceeccbe00dc97723244e12910161e2c952347e70e83b56a29558087\n", text)
+        self.assertIn('--part "base=$RUNNER_TEMP/parts/base.zip" --part "zones=$RUNNER_TEMP/parts/zones.zip"', text)
         # Inputs reach the shell as environment values and are checked before use.
         self.assertNotRegex(text, r'run:[^\n]*\$\{\{ *inputs\.')
         self.assertIn('[[ "$API" =~ ^[0-9]{2}$ && "$LIMIT_MS" =~ ^[0-9]{4,6}$ ]]', text)
+        self.assertIn('[[ -z "$CRASH_WAIT_MS" || "$CRASH_WAIT_MS" =~ ^[0-9]{4,5}$ ]]', text)
 
     def test_both_checkouts_hold_what_the_scripts_read(self):
         blocks = re.findall(r'sparse-checkout: \|\n((?:            /\S+\n)+)', self.text)
