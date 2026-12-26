@@ -623,6 +623,64 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## Odin 3 branch, 2026-12-26: Android 15 checked on an emulator, a second driver package built; nothing released
+
+**Owner, 2026-12-25 23:43 EST:** "I do not currently have the Odin 3 with me. Make an Odin 3 branch and start work into
+figuring out the graphics and Android 15 hurdles, definitely the Odin 3 branch to your findings and development".
+Branch `odin3`, from main `f05c4c4b6`; everything below is on that branch only, and no release was made. For the owner:
+`docs/odin3_compatibility_handoff.md`, section "The odin3 branch".
+
+- **Graphics.** `tools/android/gpu-runtime/a8xx/` (`lock.json`, `Dockerfile`, `build.py`, `package.py`,
+  `coh-vulkan-gpu-probe-v2.c`, `shim_check.py`) and `.github/workflows/armport-odin3-gpu.yml` (modes `discover`, `build`,
+  `build-and-shim`). Stock Mesa 26.3.3, source pin 91,813,132 bytes `36d5dd6f…df025` (the site publishes no checksum
+  file: the pin is one reading, and the build also requires the tree's `VERSION`). Run 51962072138 at `51eb9577e`:
+  `hardware-renderer-a8xx.zip` 3,169,392 bytes `f075cd8a…fbf4f`, driver 14,956,488 bytes; chip table entries for
+  `0x44050000` (any fuse) and `0x44050001` (exact and any fuse); the first package's ABI and dependency checks pass.
+  Run 51963724532, same commit: 3,169,390 bytes `6af5a233…f9ef`, every member the same size. The archive names its
+  run, so its checksum differs by design; whether the driver is the same bytes is not known (the workflow prints
+  member checksums from the next run on).
+- **Without a GPU** (run 51962072138): Mesa's `libfreedreno_noop_drm_shim.so` with `FD_GPU_ID` 740 and 830, in a
+  container made of the guest's base system. Probe V2 reaches `readback` for both (device ids 1124403713 and
+  1141178369, driver id 18, version 109064195; the stand-in executes nothing, so the fill cannot be read back), and the
+  guest's Zink 22.3.6 gives "4.6 (Compatibility Profile) Mesa 22.3.6" with the nine required extensions on both
+  ("zink (Adreno (TM) 830v1)", 303 extensions). The msm back end was exercised, not KGSL. Run 51907329037 had failed
+  here in configure (`xrandr`): the shim build now adds `-Dxlib-lease=disabled` (`build.shim_options`).
+- **Guest** (`android/guest/client_gpu_profile.py`): `read_kgsl_device()` at every launch (report key `kgsl_device`, also
+  with Software), `choose_package()`, `validate_manifest_a8xx()`, `validate_vulkan_probe_a8xx()`; report keys
+  `archive_name`, `vulkan_probe_reported`, `a8xx`. The Thor's chips take the first package through the calls they took
+  before. The second package is in no APK: `stage_app_assets.py` and `build_thor_apk.py` do not know it.
+- **App** (`6f074d515`): `ClientService.onTimeout`, `declineStart` and the page guard; `ClientAudio.appVisible` (called
+  from the service's `setUiVisible`, through `ClientRuntime.appSeen`); `ClientDevice` (`device_readings` in every report,
+  `CohDevice` in the log); option `gpu-a8xx-sysmem` (39 options, 16 unticked: `tools/android/test_recommended_options.py`
+  updated); `gpuProfileReportMatches` takes the pin of the archive the guest names. Three older tests compile parts of
+  the runtime and the service on their own (`test_storage_ui.py`, `test_client_gpu_profile.py`,
+  `test_client_zoning_java.py`); the new code sits where they pass unchanged.
+- **Android 15** (`.github/workflows/armport-odin3-android.yml`, `tools/android/odin3/emulator_apk.py` and
+  `emulator_check.py`). Run 51960167180 at `51eb9577e`: image `system-images;android-35;google_apis;x86_64`
+  (`AE3A.240806.043`, kernel 6.6.50, 4 KB pages), `data_sync_fgs_timeout_duration` 5000,
+  `fgs_crash_extra_wait_duration` 10000. Test APKs: the published 14.0.21 APK (asset 939434122, `cab2ae85…9e9d`) with
+  `classes.dex` from main `f05c4c4b6` (the control; `android/` and `armport/app/` there equal the release tag) or
+  from the branch, plus `lib/x86_64/libcohemulatorstub.so`, signed with a key made in the job. Both: Base part
+  (1,630,092,780 bytes) imported on screen in 67.8 s and 63.5 s with no timeout. In the background (Zones part):
+  control `FGS (dataSync) timed out` at 14:24:25.759, then `ForegroundServiceDidNotStopInTimeException` and the
+  process's death at 14:24:35.761; branch `foreground_service_timeout` 1 ms after the system's line, Android's own
+  `Stop FGS timeout` 3 ms after that, no crash in 30 s, the same process afterwards, screen "Stopped by Android". A new start was allowed after
+  reopening in both. A promised start that returns without `startForeground` (`RUN` without a saved profile) ended
+  with "did not then call Service.startForeground()", an ANR and the process's death after 41 s in both
+  (`service_start_foreground_timeout_ms` 30000 plus 10000). Run 51957000110 (first on an emulator) had used runtime
+  setup, which the app refuses within two seconds until every asset part is imported; run 51913821970 stopped at
+  `sdkmanager: command not found`.
+- **How to run.** `printf '{"ref":"odin3","inputs":{"mode":"build-and-shim"}}' | gh api -X POST
+  repos/$R/actions/workflows/armport-odin3-gpu.yml/dispatches --input -`; the same with `armport-odin3-android.yml` and
+  inputs `image`, `api`, `limit_ms`, `crash_wait_ms`. The emulator job prints its screenshots as `PICTURE` lines
+  (base64, in parts), because this session cannot fetch artifacts; three were rebuilt and looked at.
+- **Open.** The package as a pinned input and in the APK, then a chain on `odin3` without publishing; the Mesa pin
+  cross-checked when 26.3.4's notes carry 26.3.3's sums; the three older refusals in `onStartCommand`
+  (`test_storage_ui.py` pins `service.foreground==0` for them); a run on `google_apis_ps16k` for the page guard; the
+  option box shown on the Thor too; everything that needs the device.
+- **Checks at the docs commit.** armport/tests 1059 OK; tools/android 210 OK and interactive 101 failed / 71 errors
+  (the known state) at `6f074d515`; javac 245 classes; sparse guards failed: 0.
+
 ## Odin 3, 2026-12-26: research only, in its own handoff
 
 **Owner, 2026-12-25 22:49 EST:** "do research in getting this app setup for compatibility on the Odin 3 which has a

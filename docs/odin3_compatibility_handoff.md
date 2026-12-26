@@ -2,10 +2,83 @@
 
 Research of 2026-12-25 and 26, asked for by the owner: "do research in getting this app setup for
 compatibility on the Odin 3 which has a snapdragon elite SOC and put that research into a separately
-named handoff". **Nothing in the app was changed and nothing was run on an Odin 3.** Every statement
-below is marked by where it comes from: *checked here* (read in this repository or in the published
-14.0.21 APK), *source* (a linked page; the copies read are dated October to December 2026), or
+named handoff". Every statement below is marked by where it comes from: *checked here* (read in this
+repository or in the published 14.0.21 APK), *source* (a linked page; the copies read are dated
+October to December 2026), *observed* (a CI run on the `odin3` branch, named by its number), or
 *unknown*.
+
+**Nothing has run on an Odin 3.** On `main` nothing in the app was changed. Since 2026-12-26 the
+`odin3` branch carries the first development, asked for by the owner ("Make an Odin 3 branch and start
+work into figuring out the graphics and Android 15 hurdles"): the next section says what it holds and
+what its runs showed. No release was made from it.
+
+## The odin3 branch: what was built, and what it showed
+
+### Android 15 (*observed* on an emulator, run 51960167180)
+
+The workflow "ArmPort Odin 3 Android 15 check" takes the published 14.0.21 APK, replaces only its
+Java (and adds one empty library so that an x86 emulator accepts the package), and runs it on an
+Android 15 emulator (API 35, kernel 6.6.50, 4 KB pages) twice: with the published Java as the control
+and with the branch's. Android's six-hour limit was set to five seconds by Android's own test switch.
+The app's ARM64 programs cannot run there, so the game itself was not started; the long operation was
+a real import of two asset pack parts.
+
+| Question | Published 14.0.21 Java | Branch Java |
+|---|---|---|
+| Installs and opens on Android 15 | yes | yes; its screenshots show the menu full screen, nothing under a system bar |
+| Imports the 1.63 GB Base part and verifies it | yes, 68 s | yes, 64 s |
+| Does the limit apply while the app is on screen? | no: 68 s against a 5 s limit | no |
+| The limit runs out with the app left | Android ended the app 10 s later ("did not stop within its timeout") | the app logged it within a millisecond, left the foreground state, stopped the import in order; no crash |
+| What the player then sees | "Previous test interrupted" | "Stopped by Android", with the reason |
+| Is a new start accepted once the app is open again? | yes | yes |
+
+So the six-hour rule is real, it did not count time with the app on screen (more than a minute
+passed against a limit of five seconds), and the branch's `ClientService.onTimeout` turns Android's
+kill into an orderly stop. What was not tried: the screen switched off with the game running.
+
+One fault that is not new was seen in both columns: a start that the service refuses without entering
+the foreground state ("Saved profile missing" was the case tried) is followed 41 seconds later by
+"did not then call Service.startForeground()" and the end of the app. The app's buttons are built to
+keep such a start from being made (on the emulator's fresh install Play was greyed out), and the
+Thor's Android has the same rule. The branch's one new
+refusal (a system without 4 KB pages) enters and leaves the foreground state, so it does not have the
+fault; the three older refusals in `ClientService.onStartCommand` are unchanged, because an older test
+pins them as they are. That is a decision for the owner.
+
+What the branch adds to the app (commit `6f074d515`): `onTimeout`; a second request for audio focus
+when the app comes to the front (Android 15 refuses it to an app that is not on top); the device's
+kernel, page size, cores, GPU model and child-process setting in every report (`device_readings`) and
+in the log (`CohDevice`); the 4 KB page refusal; the option below. An audit of the manifest and the
+Java against Android 14 and 15 found the rest in order: service type and permission, receivers,
+pending intents, the window.
+
+### Graphics (*observed* in CI, runs 51907329037 and 51962072138; nothing on a real GPU)
+
+- **A second driver package**, `tools/android/gpu-runtime/a8xx/`: stock Mesa 26.3.3 Turnip over KGSL,
+  built from the pinned source archive (91,813,132 bytes, SHA-256 `36d5dd6f…df025`) in the first
+  package's pinned build image, by the workflow "ArmPort Odin 3 GPU package". The package is
+  3,169,392 bytes and passes the checks the first one passes (the guest's base libraries are enough
+  for it). Mesa 26.3.3's device table covers both chip numbers an Adreno 830 can report over KGSL,
+  `0x44050001` and `0x44050000`, and the built driver contains those entries.
+- **A second probe** (`coh-vulkan-gpu-probe-v2.c`): it reads the chip from KGSL first, and on failure
+  says at which step it stopped and what the driver answered, so one report from the device is enough
+  to know where to look.
+- **The guest** reads the KGSL chip number at every launch and writes it into the report even when the
+  renderer is Software. It picks the package by that number: the Thor's chips keep the first package
+  and the same code path as before; a chip of the 830 gets the second one; any other chip gets a
+  plain message and Software.
+- **Without a GPU** (Mesa's own no-op stand-in for the kernel driver, which executes no drawing): the
+  new Turnip came up as "Adreno (TM) 830v1" with the Vulkan identity the probe expects, went through
+  device creation and a submission, and the guest's own OpenGL layer (Zink of Mesa 22.3.6) on top of
+  it gave an OpenGL 4.6 compatibility context with all nine extensions the game requires. The same
+  check with the Thor's Adreno 740 identity gave the same. This says the pieces fit; it says nothing
+  about pictures or speed.
+- **An option**, "Adreno 8xx only (experimental): render without tile memory", off by default, for
+  the picture faults other people report on this chip. It has no effect on the Thor.
+
+**Not done:** the second package is in no APK yet. That needs it stored as a pinned build input and
+the release builder taught to carry it; then a build chain makes an APK the Odin 3 can try. Until a
+real Adreno 830 has run it, whether stock Mesa is enough stays *unknown*.
 
 ## The short version
 
@@ -205,8 +278,10 @@ What route A touches (*checked here*):
   35 may run six hours in 24 while the app is in the background; then the system calls
   `Service.onTimeout()` and ends the app if the service does not stop within seconds. Bringing the app
   to the front resets the clock ([Android documentation](https://developer.android.com/develop/background-work/services/fgs/timeout)).
-  `ClientService` is a `dataSync` service and has no `onTimeout` (*checked here*). Normal play is in
-  the foreground; a game left running behind another app for six hours would be killed without a save.
+  `ClientService` is a `dataSync` service and on `main` has no `onTimeout` (*checked here*). Normal
+  play is in the foreground; a game left running behind another app for six hours would be killed
+  without a save. *Observed* on the `odin3` branch (run 51960167180): all of this is so, and the
+  branch's `onTimeout` stops in order instead.
 - **Child processes** (*source*): since Android 12 the system may kill an app's child processes beyond
   32 system-wide or under heavy processor use; Android 14 and later have a switch for it, Developer
   options > "Disable child process restrictions"
@@ -231,8 +306,8 @@ What route A touches (*checked here*):
 - **Reports** (*checked here*, in the Thor's export of 2026-12-25). They record the maker and model,
   the Android level, total memory, and the GPU's id and renderer when the GPU is accepted
   (`kgsl_chip_id` 1124403713, `zink (Turnip Adreno (TM) 740)`, OpenGL 4.3 on Mesa 22.3.6). They do not
-  record the kernel, the page size or the chip's name, and a refused GPU leaves no id. Adding those
-  is the cheapest useful change for any new device.
+  record the kernel, the page size or the chip's name, and a refused GPU leaves no id. The `odin3`
+  branch adds all of these.
 
 ## First readings on an Odin 3
 
@@ -263,12 +338,18 @@ report plus a terminal app or `adb shell`.
 Steps 0 and 1 are small and safe. Step 2 is the real work, and its outcome depends on a driver that
 other people are still fixing every week.
 
+**Where this stands on the `odin3` branch:** step 1 is written and checked on an emulator, not
+released. Step 2 is built and checked as far as CI can without the GPU; putting the package into an
+APK is the next piece of work, and only the device can finish the step. Steps 0 and 3 to 5 wait for
+the device.
+
 ## What this research could not settle
 
 - The Odin 3's own chip id, page size and behaviour toward child processes: no reading from a device
   has been taken.
 - Whether stock Mesa is enough for an 830 over KGSL, and from which release.
-- Whether the guest's old Zink (22.3.6) is content with the newer driver on this GPU.
+- Whether the guest's old Zink (22.3.6) draws correctly with the newer driver on this GPU. It starts
+  and finds every feature the game requires (*observed* without a GPU, run 51962072138).
 - Whether the Oryon random-number defect and the floating-point trap behaviour apply to the 8 Elite.
 - Any performance figure for this game on this chip.
 

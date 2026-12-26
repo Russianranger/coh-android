@@ -130,7 +130,8 @@ being sorted out (see [ROADMAP.md](ROADMAP.md)).
 - [docs/thor-tests/](docs/thor-tests/): the test sheet of every release.
 - [docs/history/](docs/history/): this file and the roadmap as they stood in October 2026.
 - [docs/odin3_compatibility_handoff.md](docs/odin3_compatibility_handoff.md): research on running the
-  app on the AYN Odin 3. Nothing for that device is built or tested yet.
+  app on the AYN Odin 3, and what this branch (`odin3`) has built and checked for it. Nothing has run
+  on that device yet, and nothing was released from this branch.
 
 ## Source and provenance
 

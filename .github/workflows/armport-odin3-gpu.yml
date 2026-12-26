@@ -96,10 +96,12 @@ jobs:
           ls -l out/gpu-a8xx
           sha256sum out/gpu-a8xx/*
           python3 - <<'PY'
-          import json, zipfile
+          import hashlib, json, zipfile
           archive = zipfile.ZipFile('out/gpu-a8xx/hardware-renderer-a8xx.zip')
+          # Each member's own checksum: the archive's differs from run to run (its receipt names the run),
+          # so this is what tells whether two runs built the same driver.
           for entry in archive.infolist():
-              print('%-40s %10d' % (entry.filename, entry.file_size))
+              print('%-40s %10d %s' % (entry.filename, entry.file_size, hashlib.sha256(archive.read(entry.filename)).hexdigest()))
           receipt = json.loads(archive.read('hardware-renderer-build-input.json'))
           evidence = receipt['container_build']['mesa_source_evidence']
           for name, record in evidence.items():
