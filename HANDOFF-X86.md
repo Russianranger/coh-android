@@ -623,7 +623,7 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
-## Odin 3 branch, 2026-12-26: Android 15 checked on an emulator, a second driver package built; nothing released
+## Odin 3 branch, 2026-12-26: Android 15 checked on an emulator, a second driver package built, a test APK built; nothing released
 
 **Owner, 2026-12-25 23:43 EST:** "I do not currently have the Odin 3 with me. Make an Odin 3 branch and start work into
 figuring out the graphics and Android 15 hurdles, definitely the Odin 3 branch to your findings and development".
@@ -704,12 +704,38 @@ Branch `odin3`, from main `f05c4c4b6`; everything below is on that branch only, 
   (pinned file first, the run's artifact otherwise). Taken back here with `tools/pinned_inputs.py fetch` and
   accepted by the real verification. A change to any of `SOURCE_FILES` (the recipe, `base-abi.json`,
   `android/runtime-lock.json`) needs a new package run, a new request line and the pins of a new copy run.
+- **The chain and the test APK** (the owner's yes of 10:12 EST: one chain, no publishing). Three dispatches on ref
+  `odin3`, each after the one before had passed: `armport-build.yml` (`build_server_metrics=true`);
+  `armport-app-runtime.yml` (`client_run_id`, `data_run_id`, `server_run_id` = the build's run, `proot_seccomp=true`,
+  `trusted_bins=true`, `server_emulation=x87`); `armport-thor-apk.yml` (`m4_run_id` = the runtime run,
+  `server_metrics=true`, `server_option=true`, `external_maps_run_id=51721607244`,
+  `navigation_maps_run_id=46808367434`, `gpu_a8xx_run_id=51962072138`, `proot_ioctl=true`,
+  `publish_release=false`). First attempt: build 51972055913 at `f389a64a7` failed in
+  `server-metrics-source` with HTTP 404 ("Build fix, 2026-12-26" below; on this branch `f7c6ffc3b`). Second, all at
+  `f7c6ffc3b`: build 51984926737 (17:47 to 19:16 UTC, every job passed), runtime stage 51995801756 (19:17 to 19:51;
+  `guest-boot`, `interactive-guest`), APK stage 51999893078 (job `apk` 19:51:46 to 19:53:55, job `release`
+  skipped). The APK job's log: the package fetched from the pinned file (`tar_sha256` `41b4b16b…91e3`, the pin),
+  the builder run with `--gpu-a8xx` (it runs the recipe's verification and fails on a mismatch), `added_members`
+  with `assets/runtime/hardware-renderer-a8xx.zip`. Result: `COH-Atlas-Gameplay-14.0.21.apk`, 97,739,517 bytes, sha256
+  `14cfcdb9e1a566561af2e62284d4f5a0bfb570637eb8143a0546334f4355bf7a`, signer `92955353…c282` (the certificate the
+  builder requires), version 14.0.21 (136); 3,178,583 bytes more than the published APK (the archive is 3,169,392).
+  Kept as artifact `coh-atlas-gameplay-14.0.21-apk` (17931459538: ZIP 96,481,239 bytes, digest `6afb1741…64cc`,
+  three files: the APK, its `.sha256`, `thor-apk-build-report.json`) until 2027-01-25T19:53:49Z. **Not read:** the
+  report's `gpu_a8xx_package` record: the log's notice and the check-run annotation are both cut at 4,096
+  characters, before that key, and this session cannot fetch artifacts. Nothing was published and no device has
+  run it. Any code commit on the branch needs a new chain for a new test APK. A report from this build has
+  `device_readings`; no published build writes that key.
+- **Main merged in** at this section's commit: `fd18199a6`, the build fix with its records. The code of the two
+  sides was already the same (`f7c6ffc3b` here); the merge added the "Build fix" section and joined `STATUS.md`'s
+  last line (this branch's sentence, then main's).
 - **Open.** The Mesa pin cross-checked when 26.3.4's notes carry 26.3.3's sums; whether two runs build the same
   driver bytes (member checksums are printed from the next package run on); a run on `google_apis_ps16k` for the
   page guard; the option box shown on the Thor too; everything that needs the device.
 - **Checks at `2a57d0690`.** armport/tests 1071 OK; tools/android 210 OK; interactive 101 failed / 71 errors (the
   known state; one known process-scan test failed in the full run and passes alone); javac 245 classes; sparse
-  guards failed: 0.
+  guards failed: 0. **At `f7c6ffc3b`** (the commit of the test APK): armport/tests 1077 OK; tools/android 210 OK;
+  interactive 101 failed / 71 errors; javac 245 classes; sparse guards failed: 0. **At the merge** (five
+  documents and nothing else differ from `f7c6ffc3b`, by `git diff --stat`): armport/tests 1077 OK.
 
 ## Odin 3, 2026-12-26: research only, in its own handoff
 
@@ -746,6 +772,35 @@ Odin 3.
   Wine, FEX; software renderer). 1: reports record kernel, page size, chip and GPU id, the probe records a refused
   chip, `onTimeout`. 2: a second driver package for the 8xx from pinned sources, chosen by chip id, the Thor's driver
   untouched. 3: the game on the GPU. 4: fallbacks. 5: a newer FEX if needed.
+
+## Build fix, 2026-12-26: one job of the build downloaded from a release the cleanup had deleted
+
+**Owner, 2026-12-26 12:57 EST:** yes to this fix on `main` and the two x86 working branches, as one small commit with
+no release.
+
+- **What broke.** `armport-build.yml`, job `server-metrics-source`, ran `tools/android/interactive/map_startup_inputs.py`,
+  which downloads `COH-Atlas-Gameplay-0.13.31.apk` from release `coh-atlas-gameplay-v0.13.31` whenever the job's cache
+  (`armport-metrics-animation-inputs-465d…`) is cold. The release cleanup of 2026-12-25 (next section) deleted that
+  release; its reviewed list did not catch this reference. The job never read that APK: `server_metrics_producer.py
+  stage` takes `server-animations.pigg` and `server-animation-manifest.json`, members of the Base part of
+  `coh-assets-v1.0.0`.
+- **How it showed.** The first build on a branch without caches: run 51972055913 on `odin3` (2026-12-26). Every client
+  and server job passed, then this job stopped with "HTTP Error 404: Not Found". The proof chain of 2026-12-26
+  (51886672353 on `x86/perf-round1`) had passed on a warm cache, and so would every build here until its cache had
+  gone a week unused.
+- **The fix.** `tools/android/interactive/metrics_animation_inputs.py` stages only the two files, with
+  `map_startup_inputs`'s own `download`, `checked` and pins, into the same folders, and the job calls it.
+  `map_startup_inputs.py` is unchanged: its bytes (`4569c16039…`) are named by recorded evidence under
+  `native-android/`. `armport/tests/test_metrics_animation_inputs.py` (6 tests) also holds that the three chain
+  workflows name no release of this repository other than `coh-atlas-gameplay-v0.13.36` and `coh-assets-v1.0.0`.
+- **Checked.** The other names of deleted releases in the tree are in the per-release builders under
+  `tools/android/interactive/` (`build_client_*_apk.py` and their kind), which no chain workflow and no script of
+  `armport/app` or `armport/scripts` runs. On `odin3` the same change is
+  `f7c6ffc3b`; its build 51984926737 ran the fixed job with a cold cache ("Cache not found for input keys"): the
+  Base part was downloaded, both files were staged against their pins, the stage step ended `stage_complete`, and
+  the job passed in 2 min 11 s.
+- **Checks.** armport/tests 992 OK; tools/android 210 OK; interactive 101 failed / 71 errors (the known state; one
+  known process-scan test failed in the full run and passes alone); javac 244 classes; sparse guards failed: 0.
 
 ## Housekeeping, 2026-12-25: everything on `main`; 122 old releases deleted from a reviewed list, seven kept; 180 old workflows archived; a proof chain; 30 old branches deleted
 

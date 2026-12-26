@@ -10,7 +10,8 @@ October to December 2026), *observed* (a CI run on the `odin3` branch, named by 
 **Nothing has run on an Odin 3.** On `main` nothing in the app was changed. Since 2026-12-26 the
 `odin3` branch carries the first development, asked for by the owner ("Make an Odin 3 branch and start
 work into figuring out the graphics and Android 15 hurdles"): the next section says what it holds and
-what its runs showed. No release was made from it.
+what its runs showed. No release was made from it; a test APK built from it is kept with a CI run
+until 2027-01-25 ("The test APK" below).
 
 ## The odin3 branch: what was built, and what it showed
 
@@ -87,6 +88,40 @@ One rule to know: the APK build accepts the stored package only while the recipe
 from are the ones in the checkout (`tools/android/gpu-runtime/a8xx/`, `base-abi.json`,
 `android/runtime-lock.json`). Changing any of them means building the package again and storing the
 new one.
+
+### The test APK (*observed* in CI, runs 51984926737, 51995801756 and 51999893078; run on no device)
+
+On 2026-12-26 the owner agreed to one build chain on this branch without publishing, so that a test
+APK is ready for the device.
+
+- **What it is.** The whole app built from this branch at commit `f7c6ffc3b`: everything of the
+  published 14.0.21, plus the Android 15 changes, the readings in every report, the second driver
+  package with its probe, and the option. It carries the published name and version,
+  `COH-Atlas-Gameplay-14.0.21.apk`, 14.0.21 (136), and the same signing certificate. It is
+  97,739,517 bytes, SHA-256 `14cfcdb9e1a566561af2e62284d4f5a0bfb570637eb8143a0546334f4355bf7a`:
+  3,178,583 bytes more than the published APK, of which the driver archive is 3,169,392.
+- **Where it is.** On GitHub, signed in: the repository's Actions tab, run 51999893078 ("ArmPort
+  Thor APK (M5 candidate)", branch `odin3`), under "Artifacts", the entry
+  `coh-atlas-gameplay-14.0.21-apk`. It is a ZIP of 96,481,239 bytes with the APK, its checksum file
+  and its build report. GitHub keeps it until 2027-01-25 (19:53 UTC). A copy downloaded before then
+  stays good; after that, a new chain builds one again (about two hours of CI). It is not a release
+  and appears on no release page.
+- **How to tell it from the published one.** By the size and checksum above, and by its reports: a
+  report exported from it has `device_readings`, which no published build writes.
+- **What CI checked.** The chain's three stages passed at that one commit: the build (89 minutes,
+  every job), the runtime stage (the guest boots and runs its interactive checks, 34 minutes) and
+  the APK stage. The APK stage's log shows the stored driver package fetched with the pinned
+  checksum, the builder's verification of it passing, `assets/runtime/hardware-renderer-a8xx.zip`
+  among the files added, and the release job skipped. Not read: the package's record inside the
+  build report, which is in the ZIP (the log shows only the report's first 4,096 characters).
+- **On the Odin 3.** One install covers the first readings below: run Setup and Play once with
+  "Software" and export a report (kernel, page size, chip and GPU model are in it). Then choose the
+  "GPU test" renderer: on an Adreno 830 the guest takes the second package, and if the check fails
+  the report says at which step and what the driver answered.
+- **On the Thor.** It would install over the published 14.0.21 and keep its data (same certificate,
+  same version code). The Thor's chips keep the first package and the code path they had, but
+  nothing of this build has run on any device: the published APK stays the one for the Thor until
+  this one is tried there on purpose.
 
 ## The short version
 
@@ -332,6 +367,10 @@ report plus a terminal app or `adb shell`.
 6. With a diagnostic build: what the stock 26.0.0 driver answers when the gate is opened, then the
    same with a newer Mesa.
 
+With the branch's test APK, readings 2 and 3 are in every exported report (`device_readings`, and the
+chip id the guest read), and reading 6 is its "GPU test" renderer: stock Mesa 26.3.3 for an Adreno
+830, with the probe's own account of where a failure happened.
+
 ## Proposed order of work
 
 | Step | What | Needs | Proves |
@@ -347,8 +386,9 @@ Steps 0 and 1 are small and safe. Step 2 is the real work, and its outcome depen
 other people are still fixing every week.
 
 **Where this stands on the `odin3` branch:** step 1 is written and checked on an emulator, not
-released. Step 2 is built, checked as far as CI can without the GPU, and can be put into an APK;
-only the device can finish the step. Steps 0 and 3 to 5 wait for the device.
+released. Step 2 is built, checked as far as CI can without the GPU, and is in the test APK ("The
+test APK" above); only the device can finish the step. Steps 0 and 3 to 5 wait for the device, and
+the test APK can take the place of step 0's install.
 
 ## What this research could not settle
 

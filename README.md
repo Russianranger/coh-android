@@ -131,7 +131,8 @@ being sorted out (see [ROADMAP.md](ROADMAP.md)).
 - [docs/history/](docs/history/): this file and the roadmap as they stood in October 2026.
 - [docs/odin3_compatibility_handoff.md](docs/odin3_compatibility_handoff.md): research on running the
   app on the AYN Odin 3, and what this branch (`odin3`) has built and checked for it. Nothing has run
-  on that device yet, and nothing was released from this branch.
+  on that device yet, and nothing was released from this branch; the handoff says where its test
+  APK is kept.
 
 ## Source and provenance
 

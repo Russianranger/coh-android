@@ -37,7 +37,8 @@ self-contained game on one device. A server for other players is not a goal.
    [docs/odin3_compatibility_handoff.md](docs/odin3_compatibility_handoff.md). The released app's
    hardware renderer accepts only the Thor's GPU, so an Odin 3 would get the software renderer.
    Built here and checked as far as that goes without the device: a driver package for its GPU,
-   and the changes Android 15 asks for. Next: an APK from this branch for the device to try.
+   and the changes Android 15 asks for. A test APK from this branch is built and not published
+   (CI run 51999893078 keeps it until 2027-01-25). Next: the device.
 
 ## Housekeeping
 
