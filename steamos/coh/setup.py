@@ -10,10 +10,11 @@ import sys
 import tarfile
 import time
 import zipfile
+from pathlib import Path
 
-from . import VERSION, fetch, hero, paths, unpack
+from . import VERSION, fetch, hero, paths, servers, unpack
 from .common import (APP, CLIENT, HOME, LOGS, PGSQL, RUN, SERVER, WINE, OnlyOne, State, log_to, note, pins, progress,
-                     remove_tree, require, say, seconds, sha256, size)
+                     remove_tree, require, say, seconds, size)
 from .session import Backstage, Clock, Interrupted, Signals, desktop_folder
 from .wine import client_prefix, install_database_driver, server_prefix, version as wine_version
 
@@ -147,6 +148,15 @@ def install_programs(chosen):
     progress('  the servers', last=True)
 
 
+def install_market(chosen):
+    """The price table of the auction house, out of the released app (armport/server/local_market_prices.py)."""
+    with zipfile.ZipFile(fetch.path_of(chosen['app'])) as app:
+        raw = app.read('assets/runtime/market-prices.txt')
+    require(raw.startswith(b'COH_LOCAL_MARKET_PRICES_V1'), 'The app holds another price table than expected.')
+    servers.PRICES.write_bytes(raw)
+    progress('  the prices of the auction house', last=True)
+
+
 def install_client(chosen):
     """The PC client from this branch, on its own: a new one needs nothing else unpacked again."""
     fresh = PARTS / 'client'
@@ -277,26 +287,31 @@ def first_start(state):
 
 
 def icons():
-    """Two entries on the desktop and in the menu; Steam's "Add a Non-Steam Game" lists them too."""
+    """The start and the settings on the desktop and in the menu, and the start for Steam in the menu only."""
     program = HOME / 'coh'
     write_program(program)
     picture = APP / 'icon.png'
     made = []
-    for slug, title, extra, about in (
-            ('coh-steamos-test', 'City of Heroes (test)', '', 'Offline, with the graphics settings of the Thor app'),
-            ('coh-steamos-test-effects', 'City of Heroes (test, all effects)', ' --effects',
-             'Offline, with water, shadows and bloom')):
+    menu, desktop = os.path.expanduser('~/.local/share/applications'), str(desktop_folder())
+    for slug, title, command, terminal, folders, about in (
+            ('coh-steamos-test', 'City of Heroes (test)', 'start --hold', 'true', (menu, desktop),
+             'Offline; the result is shown afterwards'),
+            ('coh-steamos-options', 'City of Heroes settings', 'options', 'false', (menu, desktop),
+             'Auction house, teammates, task forces alone and more'),
+            ('coh-steamos', 'City of Heroes', 'start --steam', 'false', (menu,), 'Offline, for Steam and Gaming Mode')):
         text = '\n'.join(['[Desktop Entry]', 'Type=Application', f'Name={title}', f'Comment={about}',
-                          f'Exec={program} start --hold{extra}', f'Path={HOME}', 'Terminal=true',
+                          f'Exec={program} {command}', f'Path={HOME}', f'Terminal={terminal}',
                           f'Icon={picture if picture.is_file() else "applications-games"}',
                           'Categories=Game;', 'StartupNotify=false', ''])
-        for folder in (os.path.expanduser('~/.local/share/applications'), str(desktop_folder())):
+        for folder in folders:
             os.makedirs(folder, exist_ok=True)
             path = os.path.join(folder, slug + '.desktop')
             with open(path, 'w', encoding='utf-8') as out:
                 out.write(text)
             os.chmod(path, 0o755)
             made.append(path)
+    for folder in (menu, desktop):  # of test 2; the settings have the effects now
+        Path(folder, 'coh-steamos-test-effects.desktop').unlink(missing_ok=True)
     return made
 
 
@@ -336,6 +351,7 @@ def install():
     if step(state, 'data', data_key, lambda: install_data(chosen)):
         state.forget('client', 'first start')
     step(state, 'paths', paths_key, lambda: install_paths(chosen))
+    step(state, 'market', key(chosen['app']['sha256']), lambda: install_market(chosen))
     step(state, 'client', key(chosen['client']['sha256']), lambda: install_client(chosen))
     say()
     say('Starting everything once. This makes the database and takes a few minutes:')
@@ -345,7 +361,8 @@ def install():
     icons()
     lock.release()
     say()
-    say(f'Ready after {seconds(time.monotonic() - began)}. "City of Heroes (test)" is on your desktop now.')
+    say(f'Ready after {seconds(time.monotonic() - began)}. "City of Heroes (test)" and its settings are on your desktop now.')
+    say(f'For Gaming Mode and the controller, add it to Steam once with this line:  {HOME}/coh steam')
 
 
 def remove():
@@ -354,7 +371,7 @@ def remove():
     for prefix in (server_prefix(), client_prefix()):
         prefix.end()
     for folder in (os.path.expanduser('~/.local/share/applications'), str(desktop_folder())):
-        for slug in ('coh-steamos-test', 'coh-steamos-test-effects'):
+        for slug in ('coh-steamos-test', 'coh-steamos-test-effects', 'coh-steamos-options', 'coh-steamos'):
             path = os.path.join(folder, slug + '.desktop')
             if os.path.isfile(path):
                 os.unlink(path)

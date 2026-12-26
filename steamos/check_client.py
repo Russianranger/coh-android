@@ -31,7 +31,7 @@ def main(folder, *built_in):
             raise SystemExit(name + ' is not a 64-bit x86 program')
     data = (folder / FILES[0]).read_bytes()
     for mark in (b'COH_FRAME_TIMES_V1', b'ARMPORT_FRAME_RATE_V1', b'ARMPORT_SCREEN_SIZES', b'ARMPORT_QUICK_LOGIN',
-                 b'COH_ENDED_SERVERS', b'COH_SLEEP_V1'):
+                 b'COH_ENDED_SERVERS', b'COH_SLEEP_V1', b'COH_PAD_V1', b'COH_SERVERS_V1', b'COH_MODE_V1'):
         if mark not in data:
             raise SystemExit('the client lacks ' + mark.decode())
     for place in built_in:

@@ -1,0 +1,49 @@
+diff --git a/Game/src/UI/uiLogin.c b/Game/src/UI/uiLogin.c
+index bf6f4fb..9306d36 100644
+--- a/Game/src/UI/uiLogin.c
++++ b/Game/src/UI/uiLogin.c
+@@ -1,4 +1,6 @@
+ #include <utilitieslib/stdtypes.h>
++#include <utilitieslib/utils/wininclude.h>
++#include "pad/cohpad_game.h"
+ #include "UI/uiLogin.h"
+ #include <utilitieslib/network/rsa.h>
+ #include <utilitieslib/language/AppLocale.h>
+@@ -463,6 +465,25 @@ static int armportQuickLoginAsked(void)
+ }
+ 
+ // Once per process, on the first frame the login screen can submit.
++// PC build (steamos/patches 0006): the launcher starts the game and its servers at the same time. The login waits
++// until the file COH_SERVERS_FILE is there; without the variable it does not wait.
++static int cohServersReady(void)
++{
++    static int ready;
++    static DWORD looked;
++    const char *path;
++
++    if (ready)
++        return 1;
++    if (looked && GetTickCount() - looked < 100)
++        return 0;
++    looked = GetTickCount() | 1;
++    path = getenv("COH_SERVERS_FILE");
++    ready = !path || !path[0] || GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
++    if (ready)
++        printf("COH_SERVERS_V1 ready\n");
++    return ready;
++}
+ static int armportQuickLoginDue(void)
+ {
+     static int tried = 0;
+@@ -472,6 +493,11 @@ static int armportQuickLoginDue(void)
+         tried = 0;
+     if (tried || !armportQuickLoginAsked())
+         return 0;
++    if (!cohServersReady())
++    {
++        cohPadMessage("The servers are starting. One moment, please.");
++        return 0;
++    }
+     tried = 1;
+     return 1;
+ }

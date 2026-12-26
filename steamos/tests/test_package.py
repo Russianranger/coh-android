@@ -21,7 +21,7 @@ SCRATCH = tempfile.TemporaryDirectory(prefix='coh-tests-')
 os.environ['COH_HOME'] = SCRATCH.name
 sys.path.insert(0, str(HERE))
 
-from coh import client, common, fetch, paths, report, servers, setup, unpack, zones  # noqa: E402
+from coh import client, common, fetch, options, paths, report, servers, setup, steam, unpack, zones  # noqa: E402
 
 
 def pin(raw, name='pack.bin', port=0):
@@ -203,6 +203,13 @@ class ServerAnswers(unittest.TestCase):
         self.assertNotIn('Database=', text)
         self.assertIn('\nUseFakeAuth 1\n', text)
         self.assertNotIn('UseFakeAuth 0', text)
+        self.assertNotIn('OverrideAuthBit', text)
+
+    def test_unlocking_gives_the_account_its_rights_once(self):
+        text = servers.config_text(self.CONFIG + 'OverrideAuthBit Kheldian\n', 'coh', self.LOGIN, options.RIGHTS)
+        rights = re.findall(r'(?m)^OverrideAuthBit (\w+)$', text)
+        self.assertEqual(rights, list(options.RIGHTS))
+        self.assertEqual(len(rights), len(set(rights)))
 
     def test_a_configuration_with_an_outside_service_is_refused(self):
         with self.assertRaises(common.Problem):
@@ -539,6 +546,98 @@ class PathMaps(InAFolder):
             paths.build([common.DOWNLOADS / 'one.zip'])
 
 
+class Options(unittest.TestCase):
+    """What the player can switch (coh/options.py), and what becomes of it."""
+
+    def setUp(self):
+        self.addCleanup(lambda: options.FILE.unlink(missing_ok=True))
+        patch = mock.patch('sys.stdout', new_callable=io.StringIO)
+        self.said = patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_without_a_file_or_with_a_broken_one_it_is_as_it_was_made(self):
+        made = {name: value for name, value, _ in options.KNOWN}
+        self.assertEqual(options.load(), made)
+        for text in ('{', '[]', '{"unlock": "no", "something": true}'):
+            common.write_private(options.FILE, text)
+            self.assertEqual(options.load(), made, text)
+
+    def test_by_words(self):
+        options.change(['teammates=off', 'effects=on'])
+        self.assertEqual({name for name, on in options.load().items() if on}, {'unlock', 'market', 'taskforces', 'effects'})
+        with self.assertRaises(common.Problem):
+            options.change(['teammates'])
+        with self.assertRaises(common.Problem):
+            options.change(['party=on'])
+
+    def test_in_a_window(self):
+        folder = Path(tempfile.mkdtemp(dir=SCRATCH.name))
+        program = folder / 'kdialog'
+        for text, expected in (('printf "unlock\\naccolades\\n"', {'unlock', 'accolades'}), ('exit 1', {'unlock', 'accolades'}),
+                               ('true', set())):
+            program.write_text(f'#!/bin/sh\n{text}\n')
+            program.chmod(0o755)
+            with mock.patch.dict(os.environ, {'PATH': f'{folder}:/usr/bin:/bin', 'DISPLAY': ':0'}):
+                options.change([])
+            self.assertEqual({name for name, on in options.load().items() if on}, expected, text)
+
+    def test_the_servers_get_what_is_on_and_nothing_else(self):
+        off = {name: False for name, _, _ in options.KNOWN}
+        self.assertEqual((options.for_zone_servers(off), options.for_client(off)), ({}, {}))
+        self.assertEqual(options.for_zone_servers(dict(off, taskforces=True, unlock=True)),
+                         {'ARMPORT_UNLOCK_ALL': 1, 'ARMPORT_SOLO_TASK_FORCES': 1})
+        self.assertEqual(options.for_client(dict(off, unlock=True)), {'ARMPORT_UNLOCK_ALL': 1})
+
+    def test_the_auction_house_needs_its_prices(self):
+        there = servers.Servers(None, None, None)
+        self.assertEqual(there.market(), {})
+        servers.PRICES.parent.mkdir(parents=True, exist_ok=True)
+        servers.PRICES.write_text('COH_LOCAL_MARKET_PRICES_V1\n')
+        self.addCleanup(servers.PRICES.unlink)
+        switches = there.market()
+        self.assertEqual(switches['COH_WINE_DB_LOCAL_MARKET'], 1)
+        self.assertTrue(switches['COH_WINE_DB_LOCAL_MARKET_STATE'].endswith('saves\\local-market.txt'))
+        there.options['market'] = False
+        self.assertEqual(there.market(), {})
+
+
+class FromSteam(unittest.TestCase):
+    """The entry in Steam's library, and messages where there is no terminal (coh/steam.py)."""
+
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp(dir=SCRATCH.name))
+        for patch in (mock.patch('sys.stdout', new_callable=io.StringIO),
+                      mock.patch.dict(os.environ, {'PATH': f'{self.folder}:/usr/bin:/bin', 'HOME': str(self.folder)})):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def program(self, name, text):
+        path = self.folder / name
+        path.write_text(f'#!/bin/sh\n{text}\n')
+        path.chmod(0o755)
+
+    def test_the_entry_is_handed_to_steam(self):
+        with self.assertRaisesRegex(common.Problem, 'not set up'):
+            steam.add()
+        entry = Path(steam.entry())
+        entry.parent.mkdir(parents=True)
+        entry.write_text('[Desktop Entry]\n')
+        with self.assertRaisesRegex(common.Problem, 'by hand'):
+            steam.add()
+        self.program('steamos-add-to-steam', f'echo "$1" > {self.folder}/taken')
+        steam.add()
+        self.assertEqual((self.folder / 'taken').read_text().strip(), str(entry))
+        self.program('steamos-add-to-steam', 'echo "no Steam" >&2; exit 1')
+        with self.assertRaisesRegex(common.Problem, 'no Steam'):
+            steam.add()
+
+    def test_a_message_goes_to_the_first_window_there_is(self):
+        steam.show('nothing here shows windows', programs=('missing',))
+        self.program('zenity', f'for word; do last=$word; done; echo "$last" > {self.folder}/said')
+        steam.show('Something is wrong.', programs=('kdialog-missing', 'zenity'))
+        self.assertEqual((self.folder / 'said').read_text(), 'Something is wrong.\n')
+
+
 class Screens(unittest.TestCase):
     def test_full_screen_only_at_the_desktop_size(self):
         choose = client.choose_screen
@@ -567,6 +666,25 @@ def log(*windows):
                  f'COH_FRAME_TIMES_V1 world={world} frames={frames} longest_ms={max(times) + 0.5:.1f} pos=1,2,-3 ms='
                  + ''.join(f'{ms}:{count},' for ms, count in sorted(times.items())) + '\r\n')
     return text
+
+
+class TheStartOfTheGame(unittest.TestCase):
+    def surroundings(self, **around):
+        with mock.patch.dict(os.environ, around, clear=True):
+            game = client.Game(mock.Mock(environment=lambda **given: dict(given)), Path('.'))
+            return game.environment(1280, 800, True, ready=Path('/x/ready'), chosen=options.load(), vsync=True)
+
+    def test_only_in_gaming_mode_the_game_is_the_only_window(self):
+        self.assertEqual(self.surroundings(XDG_CURRENT_DESKTOP='gamescope').get('COH_PAD_ALONE'), '1')
+        self.assertEqual(self.surroundings(GAMESCOPE_WAYLAND_DISPLAY='gamescope-0').get('COH_PAD_ALONE'), '1')
+        self.assertNotIn('COH_PAD_ALONE', self.surroundings(XDG_CURRENT_DESKTOP='KDE'))
+        self.assertNotIn('COH_PAD_ALONE', self.surroundings())
+
+    def test_the_game_asks_nothing_at_its_start(self):
+        """regedit's format: an old one that needs no UTF-16, lines that end as Windows wants them, a value to delete."""
+        lines = client.ANSWERED.decode('ascii').split('\r\n')
+        self.assertEqual(lines[:3], ['REGEDIT4', '', '[HKEY_CURRENT_USER\\Software\\Cryptic\\CoH]'])
+        self.assertEqual(sorted(lines[3:]), ['', '"GameProgress"=-', '"ShowLoginDialog"="1"'])
 
 
 class TheDoorList(unittest.TestCase):
@@ -623,6 +741,39 @@ class Reports(unittest.TestCase):
         found = report.windows(log(KINGS_ROW, *[(1, 40, {25: 200})] * 3, (0, 9, {110: 45}), '', *[(1, 90, {11: 450})] * 3))
         self.assertEqual([report.place_name(p['map']) for p in report.places(found)][1:], ['supergroup base'])
 
+    def test_waiting_for_a_60_hz_screen_is_not_being_late(self):
+        """With vsync every frame takes 16 to 18 ms; one that missed a picture takes 33."""
+        steady, rough = (1, 60, {16: 180, 17: 100, 18: 20}), (1, 55, {16: 200, 17: 60, 33: 15})
+        text = log(steady, steady, steady, steady)
+        self.assertLess(report.frame_summary(report.windows(text))['frames_in_time_percent'], 90)
+        summary = report.frame_summary(report.windows(text), report.SYNCED)
+        self.assertEqual(summary['frames_in_time_percent'], 100)
+        self.assertEqual(report.verdict(summary, True), '60 fps: yes, the whole time.')
+        summary = report.frame_summary(report.windows(log(steady, steady, steady, rough)), report.SYNCED)
+        self.assertEqual(summary['frames_in_time_percent'], 97.39)
+
+    def test_what_became_of_the_controller(self):
+        lines = ['no controller yet', 'controller connected', 'first input', 'controller gone']
+        told = [report.pad(''.join(f'COH_PAD_V1 {line}\r\n' for line in lines[:count])) for count in range(5)]
+        self.assertEqual(told, [None, 'none', 'connected', 'used', 'used'])
+
+    def test_what_the_game_would_have_shown_in_a_window(self):
+        text = 'winMsgAlert: No full screen.\r\nx winMsgAlert: not this\r\nwinMsgAlert: No full screen.\nwinMsgAlert: Second\n'
+        self.assertEqual(report.alerts(text), ['No full screen.', 'Second'])
+
+    def test_old_reports_and_logs_go_and_nothing_else(self):
+        logs, desktop = (Path(tempfile.mkdtemp(dir=SCRATCH.name)) for _ in range(2))
+        for number in range(30):
+            (logs / f'20261201-1200{number:02}').mkdir()
+            (logs / f'20261201-1200{number:02}' / 'game.txt').write_text('x')
+            (desktop / f'coh-report-20261201-1200{number:02}.zip').write_text('x')
+        for path in (logs / 'setup', desktop / 'coh-report-mine.zip', desktop / 'photo.png'):
+            path.write_text('x')
+        report.tidy(logs, desktop)
+        self.assertEqual(sorted(p.name for p in logs.iterdir()), [f'20261201-1200{n}' for n in range(10, 30)] + ['setup'])
+        self.assertEqual(sorted(p.name for p in desktop.iterdir()),
+                         [f'coh-report-20261201-1200{n}.zip' for n in range(25, 30)] + ['coh-report-mine.zip', 'photo.png'])
+
     def test_the_text_and_the_file_to_send(self):
         folder = Path(tempfile.mkdtemp(dir=SCRATCH.name)) / '20261225-120000'
         folder.mkdir()
@@ -632,7 +783,9 @@ class Reports(unittest.TestCase):
         result = {'time': 'now', 'frames': self.summary(warm, warm, warm), 'use': None, 'start': {'database': 1.0},
                   'places': [], 'zones': [{'title': 'Kings Row', 'seconds': 3.6}, {'title': 'a mission', 'seconds': 2}],
                   'trouble': ['The server of Kings Row ended by itself (exit code 3).'],
-                  'options': {'effects': False, 'fps_cap': 0, 'screen': '1280x800', 'full_screen': True},
+                  'options': {'effects': False, 'fps_cap': 0, 'screen': '1280x800', 'full_screen': True,
+                              'extras': ['unlock', 'market']}, 'market': ['ready heroes=1 slots=0'], 'pad': 'connected',
+                  'controllers': [['Microsoft X-Box 360 pad 0', '28de:11ff']],
                   'saved': True, 'heroes': ['Ann, level 2'], 'problem': None, 'machine': report.machine(), 'renderer': None}
         target = report.bundle(folder, result, folder.parent)
         with zipfile.ZipFile(target) as archive:
@@ -641,6 +794,9 @@ class Reports(unittest.TestCase):
             self.assertIn('saved: yes (Ann, level 2)', text)
             self.assertIn('places opened: Kings Row 3.6 s, a mission 2 s', text)
             self.assertIn('went wrong: The server of Kings Row ended', text)
+            self.assertIn('extras: unlock, market', text)
+            self.assertIn('controller: connected, but nothing was pressed', text)
+            self.assertIn('this system has Microsoft X-Box 360 pad 0 28de:11ff', text)
             self.assertNotIn('ab' * 24, archive.read('20261225-120000/dbserver.txt').decode())
 
 

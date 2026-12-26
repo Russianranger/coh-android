@@ -1,0 +1,697 @@
+diff --git a/Game/CMakeLists.txt b/Game/CMakeLists.txt
+index 59efb3e..46cac51 100644
+--- a/Game/CMakeLists.txt
++++ b/Game/CMakeLists.txt
+@@ -491,6 +491,12 @@ set(Game_SOURCES
+ 	src/UI/uiInvent.c
+ 	src/UI/uiInventory.c
+ 	src/UI/uiKeybind.c
++	src/pad/cohpad_scheme.c
++	src/pad/cohpad_input.c
++	src/pad/cohpad_spots.c
++	src/pad/cohpad_hud.c
++	src/pad/cohpad_shapes.c
++	src/pad/cohpad_game.c
+ 	src/UI/uiKeymapping.c
+ 	src/UI/uiLeague.c
+ 	src/UI/uiLevelPower.c
+diff --git a/Game/src/UI/Hybrid/uiHybridMenu.c b/Game/src/UI/Hybrid/uiHybridMenu.c
+index e682ad8..ad541fd 100644
+--- a/Game/src/UI/Hybrid/uiHybridMenu.c
++++ b/Game/src/UI/Hybrid/uiHybridMenu.c
+@@ -53,6 +53,7 @@
+ #include "formatter/smf_main.h"
+ #include "UI/uiBox.h"
+ #include "UI/Hybrid/uiWebStoreFrame.h"
++#include "pad/cohpad_game.h"
+ 
+ //#define FORCE_LWC_UI  //comment this out to show LWC only if active
+ 
+@@ -474,7 +475,8 @@ int drawHybridNext( int dir, int locked, char * text )
+     sButtonNext[dir].desc1 = text;
+     sButtonNext[dir].text = buttonText;
+     if (D_MOUSEHIT == drawHybridBarButton(&sButtonNext[dir], x, y, z, 150.f, 0.55f, 0, flags) ||
+-        (!login && dir && inpEdgeNoTextEntry(INP_RETURN) && cur_idx != navigationSetSize[sMenuType]-1))  //enter only moves fwd, but not at the last screen
++        (!login && dir && inpEdgeNoTextEntry(INP_RETURN) && cur_idx != navigationSetSize[sMenuType]-1) ||  //enter only moves fwd, but not at the last screen
++        ((dir || !isMenu(MENU_LOGIN)) && cohPadTurns(dir) && !locked))  // PC build (steamos/patches 0005)
+     {
+         if (sMenuType != HYBRID_MENU_NO_NAVIGATION && !noNav)
+         {
+@@ -3281,6 +3283,8 @@ void drawHybridScrollBar(F32 x, F32 y, F32 z, F32 ht, F32 * yOffset, F32 maxOffs
+         cx = x + knob->width*xposSc/2.f;
+         cy = y + ht*yposSc/2.f;
+ 
++        cohPadScrolls(mouseScrollArea->left, mouseScrollArea->top, mouseScrollArea->right, mouseScrollArea->bottom,
++                      *yOffset > 1.f, *yOffset < maxOffset - 1.f);  // PC build (steamos/patches 0005)
+         if ( mouseCollision(mouseScrollArea) )
+         {
+             F32 mouseScroll = mouseScrollingScaled();
+diff --git a/Game/src/UI/Hybrid/uiRedirect.c b/Game/src/UI/Hybrid/uiRedirect.c
+index 3fc04b3..8285b81 100644
+--- a/Game/src/UI/Hybrid/uiRedirect.c
++++ b/Game/src/UI/Hybrid/uiRedirect.c
+@@ -30,6 +30,7 @@
+ #include "UI/uiUtil.h"
+ #include "UI/uiUtilGame.h"
+ #include "UI/Hybrid/uiHybridMenu.h"
++#include "pad/cohpad_game.h"
+ 
+ int g_redirectedFrom;
+ F32 s_blinkTimer;
+@@ -182,7 +183,7 @@ void redirectMenu()
+         case MENU_POWER: buttonClick = D_MOUSEHIT == drawHybridButton(&sButtonRedirPower, xp, 450.f*yposSc, 5, 1.f, CLR_WHITE, 0); break;
+     }
+ 
+-    if( buttonClick )
++    if( buttonClick || cohPadTurns(0) || cohPadTurns(1) )   // PC build (steamos/patches 0005)
+         hybrid_start_menu(ppRedirects[0]->menu_dest);
+ 
+     setScalingModeAndOption(SPRITE_XY_SCALE, SSO_SCALE_ALL);
+diff --git a/Game/src/UI/uiCombineSpec.c b/Game/src/UI/uiCombineSpec.c
+index 78393e7..e822f31 100644
+--- a/Game/src/UI/uiCombineSpec.c
++++ b/Game/src/UI/uiCombineSpec.c
+@@ -69,6 +69,7 @@
+ #include "uiSalvage.h"
+ 
+ #include "gameComm/VillainDef.h"
++#include "pad/cohpad_game.h"
+ //-------------------------------------------------------------
+ 
+ void TestDimReturns(Power *ppow);
+@@ -2470,10 +2471,10 @@ void combineSpecMenu()
+ 
+     if( combo.open )
+     {
+-        if( D_MOUSEHIT == drawStdButton( (DEFAULT_SCRN_WD - FRAME_SPACE - 60)*screenScaleX, (FRAME_BOT+25)*screenScaleY, 120, 100*screenScaleX, 40*screenScaleY, 0xff0000ff, "ExitString", 2.f*screenScale, 0 ) )
++        if( D_MOUSEHIT == drawStdButton( (DEFAULT_SCRN_WD - FRAME_SPACE - 60)*screenScaleX, (FRAME_BOT+25)*screenScaleY, 120, 100*screenScaleX, 40*screenScaleY, 0xff0000ff, "ExitString", 2.f*screenScale, 0 ) || cohPadTurns(0) )
+             combo_clear();
+     }
+-    else if( D_MOUSEHIT == drawStdButton( (DEFAULT_SCRN_WD - FRAME_SPACE - 60)*screenScaleX, (FRAME_BOT+25)*screenScaleY, 20, 100*screenScaleX, 40*screenScaleY, 0x00ff00ff, "ExitString", 2.f*screenScale, 0 ) )
++    else if( D_MOUSEHIT == drawStdButton( (DEFAULT_SCRN_WD - FRAME_SPACE - 60)*screenScaleX, (FRAME_BOT+25)*screenScaleY, 20, 100*screenScaleX, 40*screenScaleY, 0x00ff00ff, "ExitString", 2.f*screenScale, 0 ) || cohPadTurns(0) )
+     {
+         info_clear();
+         fadingText_clearAll();
+diff --git a/Game/src/UI/uiContextMenu.c b/Game/src/UI/uiContextMenu.c
+index 8499dbd..2df31e4 100644
+--- a/Game/src/UI/uiContextMenu.c
++++ b/Game/src/UI/uiContextMenu.c
+@@ -806,7 +806,8 @@ static int displayContextElement( ContextMenu *cm, int i, float y )
+         if( element->cm && element->cm->visible )
+             drawFlatFrame( PIX3, R6, box.lx, box.ly, context_z, box.hx-box.lx, box.hy-box.ly, 1.f, CLR_SELECTION_FOREGROUND, CLR_SELECTION_BACKGROUND );
+ 
+-        if( mouseCollision(&box) )
++        // PC build (steamos/patches 0005): a heading is no stop for the D-pad
++        if( element->type == CM_TITLE || element->type == CM_TEXT ? mouseCollisionQuiet(&box) : mouseCollision(&box) )
+         {
+             // close other submenus mouse is over a different one
+             if( !element->cm )
+diff --git a/Game/src/UI/uiCursor.c b/Game/src/UI/uiCursor.c
+index 3c17dd2..3dbda69 100644
+--- a/Game/src/UI/uiCursor.c
++++ b/Game/src/UI/uiCursor.c
+@@ -3,6 +3,7 @@
+ // cursor.c - basically a massive function to handle everything the cursor controls
+ //------------------------------------------------------------------------------------
+ 
++#include "pad/cohpad_game.h"
+ #include "win/input.h"
+ #include "UI/uiStoredSalvage.h"
+ #include "player/player.h"
+@@ -449,8 +450,36 @@ void handleCursorInternal()
+     }
+ 
+     PERFINFO_AUTO_START("change cursor", 1);
++    // PC build (steamos/patches 0005): the pointer the controller moves is a sprite. The system's one is moved by the
++    // compositor alone, and gamescope hides it when no mouse has moved for three seconds.
++    if( cohPadPointer(NULL, NULL) )
++    {
++        AtlasTex *base = cursor.dragging ? atlasLoadTexture( "cursor_hand_closed.tga" ) : cursor.base;
++        int x, y;
++
++        inpMousePos( &x, &y );
++        set_scrn_scaling_disabled(1);
++        if( cursor.dragging && cursor.dragged_icon )
++        {
++            float sc = cursor.dragged_icon_scale*cursorScale*DRAG_ICON_SC, half = cursor.dragged_icon->width*sc/2;
++            display_sprite( cursor.dragged_icon, x - half, y - half, 20000, sc, sc, CLR_WHITE );
++            if( cursor.overlay )
++                display_sprite( cursor.overlay, x - half, y - half, 20001, cursor.overlay_scale*cursorScale*DRAG_ICON_SC,
++                                cursor.overlay_scale*cursorScale*DRAG_ICON_SC, CLR_WHITE );
++        }
++        display_sprite( base, x - cursor.hotX*cursorScale, y - cursor.hotY*cursorScale, 20002, cursorScale, cursorScale, CLR_WHITE );
++        if( cursor.overlay && !cursor.dragging )
++            display_sprite( cursor.overlay, x - cursor.hotX*cursorScale, y - cursor.hotY*cursorScale, 20003, cursorScale, cursorScale, CLR_WHITE );
++        set_scrn_scaling_disabled(0);
++
++        if( cursor.HWvisible )
++        {
++            ShowCursor( FALSE );
++            cursor.HWvisible = FALSE;
++        }
++    }
+     // sometimes we draw a software cursor to prevent ugly detaching from window frame
+-    if( cursor.software )
++    else if( cursor.software )
+     {
+         int x, y;
+         inpMousePos( &x, &y );
+diff --git a/Game/src/UI/uiDialog.c b/Game/src/UI/uiDialog.c
+index 559990f..fa45047 100644
+--- a/Game/src/UI/uiDialog.c
++++ b/Game/src/UI/uiDialog.c
+@@ -1489,7 +1489,7 @@ void displayDialogQueue()
+ 
+     BuildCBox( &box, wx, wy, winwd, winht );
+ 
+-    if( mouseCollision( &box ) || dlog->flags & DLGFLAG_LIMIT_MOUSE_TO_DIALOG )
++    if( mouseCollisionQuiet( &box ) || dlog->flags & DLGFLAG_LIMIT_MOUSE_TO_DIALOG )   // PC build (steamos/patches 0005)
+         collisions_off_for_rest_of_frame = TRUE;
+ }
+ 
+diff --git a/Game/src/UI/uiGame.c b/Game/src/UI/uiGame.c
+index 003c24c..8cbecf3 100644
+--- a/Game/src/UI/uiGame.c
++++ b/Game/src/UI/uiGame.c
+@@ -2,6 +2,7 @@
+ //
+ // live_Menu.c -- master UI loop
+ //-------------------------------------------------------------------------------------------------
++#include "pad/cohpad_game.h"
+ #include "sound/sound.h"
+ #include "UI/sprite/sprite_text.h"    // for font stuff
+ #include "UI/sprite/sprite_font.h"
+@@ -623,10 +624,13 @@ void serve_menus()
+     clearHybridToolTipIfUnused();
+     resetHybridToolTipAwareness();
+ 
++     cohPadSpotsOf(COHPAD_POPUP);
+      displayCurrentContextMenu();
+ 
+     // show dialogs if there are any
++    cohPadSpotsOf(WDW_DIALOG);
+     displayDialogQueue();
++    cohPadSpotsOf(COHPAD_WINDOWS);
+ 
+     if( gNextMenu >= 0 ) //handle menu changes from dialog boxes
+     {
+@@ -666,6 +670,7 @@ void serve_menus()
+         PERFINFO_AUTO_START_STATIC(startName, &menuInfos[gCurrentMenu], 1);
+ 
+         // execute the function for this particular menu
++        cohPadSpotsOf(isMenu(MENU_GAME) ? COHPAD_WINDOWS : COHPAD_SCREEN);
+         if( !game_state.viewCutScene )
+             menuFuncs[gCurrentMenu]();
+ 
+@@ -677,6 +682,8 @@ void serve_menus()
+     fx_doAll();
+     setPlayerStanceBits();
+ 
++    cohPadDraw();               // PC build (steamos/patches 0005): the controller's buttons
++
+     PERFINFO_AUTO_STOP_START("handleCursor", 1);
+ 
+     handleCursor();
+diff --git a/Game/src/UI/uiInput.c b/Game/src/UI/uiInput.c
+index 97a97c8..6dc4917 100644
+--- a/Game/src/UI/uiInput.c
++++ b/Game/src/UI/uiInput.c
+@@ -5,6 +5,8 @@
+ 
+ #include <utilitieslib/utils/wininclude.h>
+ #include "UI/uiInput.h"
++#include "pad/cohpad_game.h"
++#include <utilitieslib/utils/Cbox.h>
+ #include "UI/uiGame.h"
+ #include "UI/sprite/sprite_base.h"
+ #include "cmdparse/cmdcommon.h"
+@@ -306,10 +308,25 @@ int mouseDoubleClickHit( CBox *box, int button )
+ 
+ // returns true if the mouse did collide
+ //
++// PC build (steamos/patches 0005): what is asked for here is a button, a link or a row of a list, and the controller's
++// D-pad goes from one to the next. mouseCollisionQuiet is the same question about something that is none of them.
++static int s_quiet;
++
++int mouseCollisionQuiet( CBox * box )
++{
++    int hit;
++    s_quiet++;
++    hit = mouseCollision( box );
++    s_quiet--;
++    return hit;
++}
++
+ int mouseCollision( CBox * box )
+ {
+     float xp, yp;
+ 
++    if( !s_quiet )
++        cohPadSpot( NULL, box->left, box->top, box->right, box->bottom );
+       if( entDebugMenuVisible() || control_state.canlook ||
+             collisions_off_for_rest_of_frame || gWindowDragging || gScrollBarDragging )
+         return FALSE;
+diff --git a/Game/src/UI/uiInput.h b/Game/src/UI/uiInput.h
+index 8fbbc68..829fcb3 100644
+--- a/Game/src/UI/uiInput.h
++++ b/Game/src/UI/uiInput.h
+@@ -57,6 +57,7 @@ int mouseUpHit    ( CBox *box, int button );
+ int mouseClickHit( CBox *box, int button );
+ int mouseDoubleClickHit( CBox *box, int button );
+ int mouseCollision( CBox *box );
++int mouseCollisionQuiet( CBox * box );    // the same about something that is no button (steamos/patches 0005)
+ 
+ int mouseDownHitNoCol( int button );
+ int mouseUpHitNoCol( int button );
+diff --git a/Game/src/UI/uiScrollBar.c b/Game/src/UI/uiScrollBar.c
+index 1545ecd..0ef1fec 100644
+--- a/Game/src/UI/uiScrollBar.c
++++ b/Game/src/UI/uiScrollBar.c
+@@ -24,6 +24,9 @@
+ #include "UI/uiLogin.h"
+ #include "cmdparse/cmdgame.h"
+ 
++#include "pad/cohpad_game.h"
++#define mouseCollision mouseCollisionQuiet    // PC build (steamos/patches 0005): nothing here is a stop for the D-pad
++
+ int gScrollBarDragging = 0;
+ int gScrollBarDraggingLastFrame = 0;
+ 
+@@ -322,6 +325,9 @@ int doScrollBarEx( ScrollBar *sb, int view_ht, int doc_ht, int xp, int yp, int z
+         else if( sb->wdw && window_getDims( sb->wdw, &wheelx, &wheely, 0, &wheelwd, &wheelht, 0, 0, 0 ))
+             BuildCBox(&box, wheelx, wheely, wheelwd, wheelht );
+ 
++        if( !sb->horizontal && (cbox || uibox || sb->wdw) )
++            cohPadScrolls( box.left, MAX(box.top, columnBox.top), box.right, MIN(box.bottom, columnBox.bottom),
++                           sb->offset > 1, sb->offset < extraSpace - 1 );
+         if( mouseCollision(&box) )
+             scrollable = 1;
+     }
+diff --git a/Game/src/UI/uiToolTip.c b/Game/src/UI/uiToolTip.c
+index 6c5584d..f085011 100644
+--- a/Game/src/UI/uiToolTip.c
++++ b/Game/src/UI/uiToolTip.c
+@@ -31,6 +31,8 @@
+ #include "UI/uiBox.h"
+ #include "UI/uiMissionMaker.h"
+ 
++#define mouseCollision mouseCollisionQuiet    // PC build (steamos/patches 0005): nothing here is a stop for the D-pad
++
+ extern int do_scissor;
+ 
+ //----------------------------------------------------------------------------------------------------
+diff --git a/Game/src/UI/uiTray.c b/Game/src/UI/uiTray.c
+index cfb6587..fa46259 100644
+--- a/Game/src/UI/uiTray.c
++++ b/Game/src/UI/uiTray.c
+@@ -4345,5 +4345,113 @@ void armportHudStatePoll(void)
+ }
+ #endif
+ 
++// PC build (steamos/patches 0005): what a tray slot, or a power or inspiration by name, shows on the
++// controller's buttons (pad/cohpad_hud.c). The rules are those of armportHudStatePoll above.
++#include "pad/cohpad.h"
++#include "pad/cohpad_game.h"
++
++static void cohPadPower(Entity *e, const Power *power, int set, int number, CpSlot *out)
++{
++    PowerRef ref;
++    PowerRechargeTimer *timer;
++    TrayObj look;
++
++    memset(&ref, 0, sizeof(ref));
++    ref.buildNum = e->pchar->iCurBuild;
++    ref.powerSet = set;
++    ref.power = number;
++    timer = powerInfo_PowerGetRechargeTimer(e->powerInfo, ref);
++    if (timer && power->ppowBase->fRechargeTime > 0) {
++        float left = timer->rechargeCountdown / power->ppowBase->fRechargeTime;
++        out->ready = left >= 1.f ? 0 : left <= 0.f ? 1000 : (int)((1.f - left) * 1000.f);
++    }
++    memset(&look, 0, sizeof(look));
++    look.type = kTrayItemType_Power;
++    look.iset = set;
++    look.ipow = number;
++    out->active = trayslot_IsActive(e, &look) != 0;
++    out->automatic = e->pchar->ppowDefault == power;
++    out->tired = !out->active && e->pchar->attrCur.fEndurance < power->ppowBase->fEnduranceCost;
++    strncpyt(out->name, textStd(power->ppowBase->pchDisplayName), sizeof(out->name));
++    out->filled = 1;
++}
++
++void cohPadTraySlot(int kind, int slot, CpSlot *out)
++{
++    static const CurTrayType kinds[3] = { kCurTrayType_Primary, kCurTrayType_Alt, kCurTrayType_Alt2 };
++    Entity *e = playerPtr();
++    CurTrayType tray;
++    TrayObj *held;
++
++    out->filled = out->active = out->automatic = out->tired = 0;
++    out->ready = 1000;
++    out->picture = NULL;
++    out->name[0] = 0;
++    if (!e || !e->pl || !e->pl->tray || !e->pchar || !e->powerInfo)
++        return;
++    tray = tray_razer_adjust(kinds[kind]);
++    if (!INRANGE(tray, kCurTrayType_Primary, kCurTrayType_Count))
++        return;
++    held = getTrayObj(e->pl->tray, kTrayCategory_PlayerControlled, e->pl->tray->current_trays[tray], slot, e->pchar->iCurBuild, false);
++    if (!held)
++        return;
++    if (held->type == kTrayItemType_Power) {
++        const Power *power = character_GetPowerFromArrayIndices(e->pchar, held->iset, held->ipow);
++        if (!power || !power->ppowBase)
++            return;
++        cohPadPower(e, power, held->iset, held->ipow, out);
++    } else if (held->type == kTrayItemType_Inspiration) {
++        const BasePower *inspiration;
++        if (held->iset < 0 || held->ipow < 0 || held->iset >= e->pchar->iNumInspirationCols
++            || held->ipow >= e->pchar->iNumInspirationRows)
++            return;
++        inspiration = e->pchar->aInspirations[held->iset][held->ipow];
++        if (!inspiration)
++            return;
++        strncpyt(out->name, textStd(inspiration->pchDisplayName), sizeof(out->name));
++        out->filled = 1;
++    } else if (IS_TRAY_MACRO(held->type)) {
++        strncpyt(out->name, held->shortName[0] ? held->shortName : "Macro", sizeof(out->name));
++        out->filled = 1;
++    }
++    if (out->filled)
++        out->picture = tray_GetIcon(held, e);
++}
++
++// As powexec_name and inspexec_name find it: the display name, but for its case.
++int cohPadNamed(void *user, const CpAction *action, CpSlot *out)
++{
++    Entity *e = playerPtr();
++    int i, j;
++
++    if (!e || !e->pchar || !e->powerInfo)
++        return 0;
++    out->ready = 1000;
++    for (i = 0; action->named == 1 && i < eaSize(&e->pchar->ppPowerSets); i++) {
++        PowerSet *set = e->pchar->ppPowerSets[i];
++        for (j = 0; set && j < eaSize(&set->ppPowers); j++) {
++            Power *power = set->ppPowers[j];
++            if (!power || !power->ppowBase || !power->ppowBase->pchDisplayName
++                || stricmp(textStd(power->ppowBase->pchDisplayName), action->label))
++                continue;
++            cohPadPower(e, power, i, j, out);
++            out->picture = basepower_GetIcon(power->ppowBase);
++            return 1;
++        }
++    }
++    for (i = 0; action->named == 2 && i < e->pchar->iNumInspirationCols && i < CHAR_INSP_MAX_COLS; i++) {
++        for (j = 0; j < e->pchar->iNumInspirationRows && j < CHAR_INSP_MAX_ROWS; j++) {
++            const BasePower *inspiration = e->pchar->aInspirations[i][j];
++            if (!inspiration || !inspiration->pchDisplayName || stricmp(textStd(inspiration->pchDisplayName), action->label))
++                continue;
++            strncpyt(out->name, action->label, sizeof(out->name));
++            out->picture = basepower_GetIcon(inspiration);
++            out->filled = 1;
++            return 1;
++        }
++    }
++    return 0;
++}
++
+ /* End of File */
+ 
+diff --git a/Game/src/UI/uiUtilMenu.c b/Game/src/UI/uiUtilMenu.c
+index 5654536..31269e8 100644
+--- a/Game/src/UI/uiUtilMenu.c
++++ b/Game/src/UI/uiUtilMenu.c
+@@ -32,6 +32,7 @@
+ #include "clientcomm/dbclient.h"
+ #include "UI/uiQuit.h"
+ #include "UI/Hybrid/uiWebStoreFrame.h"
++#include "pad/cohpad_game.h"
+ 
+ #define BACKGROUND_GLOW_SPEED        .025f
+ 
+@@ -311,6 +312,9 @@ int drawNextButton( float x, float y, float z, float scale, int dir, int locked,
+     static int Llit = FALSE, Rlit = FALSE;
+     static float timer = -PI/2;
+ 
++    if ( cohPadTurns( dir != DIRECTION_LEFT ) && !locked )  // PC build (steamos/patches 0005)
++        return TRUE;
++
+     // first load the sprites in
+     //--------------------------------------------------------------------
+     if ( dir == DIRECTION_LEFT )
+@@ -1270,7 +1274,7 @@ ACButtonResult drawAcceptCancelButton(ACButton buttons, float screenScaleX, floa
+     }
+     uiBoxDefine(&buttonBox, 16*screenScaleX, 720*screenScaleY, 88*screenScaleX, 42*screenScaleY);
+     buttonResult = uiBoxDrawStdButton(buttonBox, 5000, CLR_DARK_RED, "CancelString", 2.0*screenScale, flag);
+-    if(D_MOUSEHIT == buttonResult)
++    if(D_MOUSEHIT == buttonResult || (cohPadTurns(0) && !(buttons & ACB_CANCEL)))   // PC build (steamos/patches 0005)
+     {
+         result |= ACBR_CANCEL;
+     }
+@@ -1286,7 +1290,7 @@ ACButtonResult drawAcceptCancelButton(ACButton buttons, float screenScaleX, floa
+     }
+     uiBoxDefine(&buttonBox, 922*screenScaleX, 720*screenScaleY, 88*screenScaleX, 42*screenScaleY);
+     buttonResult = uiBoxDrawStdButton(buttonBox, 5000, CLR_GREEN, "AcceptString", 2.0*screenScale, flag);
+-    if(D_MOUSEHIT == buttonResult)
++    if(D_MOUSEHIT == buttonResult || (cohPadTurns(1) && !(buttons & ACB_ACCEPT)))
+     {
+         result |= ACBR_ACCEPT;
+     }
+diff --git a/Game/src/UI/uiWindows.c b/Game/src/UI/uiWindows.c
+index a71b617..0823258 100644
+--- a/Game/src/UI/uiWindows.c
++++ b/Game/src/UI/uiWindows.c
+@@ -67,6 +67,8 @@
+ #include "player/inventory_client.h"
+ #include "graphics/gfxLoadScreens.h"
+ 
++#define mouseCollision mouseCollisionQuiet    // PC build (steamos/patches 0005): nothing here is a stop for the D-pad
++
+ 
+ #define WINDOW_SHRINK_TIME  ( 5 )
+ #define WINDOW_GROW_TIME    ( 5 )
+diff --git a/Game/src/formatter/smf_interact.c b/Game/src/formatter/smf_interact.c
+index 9cee5fd..bdbe3de 100644
+--- a/Game/src/formatter/smf_interact.c
++++ b/Game/src/formatter/smf_interact.c
+@@ -30,6 +30,9 @@
+ #include <utilitieslib/utils/StringUtil.h>
+ #include <utilitieslib/utils/utils.h>
+ 
++#include "pad/cohpad_game.h"
++#define mouseCollision mouseCollisionQuiet    // PC build (steamos/patches 0005): only links are stops for the D-pad
++
+ static int smf_Interact_selectionStartRawIndex;
+ static int smf_Interact_selectionEndRawIndex;
+ static int smf_Interact_currentBestSMBlockDisplayIndex;
+@@ -2400,6 +2403,10 @@ static void smf_InteractWithSMBlock(SMBlock *pBlock, TextAttribs *pattrs, int iX
+ 
+         smBlock_InteractWithScroll(pBlock, iXBase, iYBase, iZBase);
+ 
++        if (eaiSize(&pattrs->piAnchor) > 1 && s_bAllowAnchor && (!pBlock->pSMFBlock->scissorsBox
++            || point_cbox_clsn((box.left + box.right)/2, (box.top + box.bottom)/2, pBlock->pSMFBlock->scissorsBox)))
++            cohPadSpot(smf_AnchorFromToken(pattrs, pattrs->piAnchor[1]), box.left, box.top, box.right, box.bottom);
++
+         if (!pBlock->pSMFBlock->scissorsBox || mouseCollision(pBlock->pSMFBlock->scissorsBox))
+         {
+             if (eaiSize(&pattrs->piAnchor) > 1 && s_bAllowAnchor)
+@@ -2467,6 +2474,8 @@ void smf_Interact(SMFBlock *pSMFBlock, TextAttribs *pattrs, int iXBase, int iYBa
+     smfBlock_InteractWithSearch(pSMFBlock, pattrs, iXBase, iYBase, iZBase, width, height);
+ 
+     BuildCBox(&smfBox, iXBase, iYBase, width, height);
++    if (smf_IsBlockEditable(pSMFBlock))     // PC build (steamos/patches 0005)
++        cohPadField(smfBox.left, smfBox.top, smfBox.right, smfBox.bottom);
+ 
+     pSMFBlock->clickedOnThisFrame = mouseClickHit(&smfBox, MS_LEFT);
+     pSMFBlock->rightClickedOnThisFrame = mouseClickHit(&smfBox, MS_RIGHT);
+diff --git a/Game/src/formatter/smf_select.c b/Game/src/formatter/smf_select.c
+index ed97a07..5fd85c6 100644
+--- a/Game/src/formatter/smf_select.c
++++ b/Game/src/formatter/smf_select.c
+@@ -11,6 +11,8 @@
+ #include <utilitieslib/utils/timing.h>
+ #include <utilitieslib/utils/SuperAssert.h>
+ 
++#define mouseCollision mouseCollisionQuiet    // PC build (steamos/patches 0005): nothing here is a stop for the D-pad
++
+ static char *smf_selectionString = 0;
+ 
+ // This holds what text was selected last frame. We know this is the complete
+diff --git a/Game/src/win/input.c b/Game/src/win/input.c
+index 5f4574a..39cb145 100644
+--- a/Game/src/win/input.c
++++ b/Game/src/win/input.c
+@@ -1,5 +1,6 @@
+ #include <utilitieslib/stdtypes.h>
+ #include <utilitieslib/utils/wininclude.h>
++#include "pad/cohpad_game.h"
+ #include "graphics/font.h" // temporary
+ #include "win/input.h"
+ #include "win/win_init.h"
+@@ -248,6 +249,11 @@ int JoystickStartup()
+ {
+     HRESULT hr;
+ 
++    // PC build (steamos/patches 0005): the controller layer reads it. Every press would count twice, and a press the
++    // game does not know closes its menus.
++    if( cohPadWanted() )
++        return 1;
++
+     // Look for a simple joystick we can use for this sample program.
+     if( FAILED( hr = DirectInput8->lpVtbl->EnumDevices( DirectInput8, DI8DEVCLASS_GAMECTRL, EnumJoysticksCallback, NULL, DIEDFL_ATTACHEDONLY ) ) )
+         return 1;
+@@ -391,10 +397,16 @@ bool inpEdgeNoTextEntry(int idx)
+     return (uiNoOneHasFocus() && inpEdge(idx));
+ } 
+ 
++static int s_pad_used;          // PC build (steamos/patches 0005): the controller is a sign of life too (AFKTick, uiGame.c)
++void inpPadUsed(void) { s_pad_used = 1; }
++
+ bool inpEdgeThisFrame(void)
+ {
+     int i;
+ 
++    if( s_pad_used )
++        return true;
++
+     for( i = 0; i < 256; i++ )
+     {
+         if( inp_edges[i])
+@@ -524,6 +536,10 @@ int inpMousePos(int *xp,int *yp)
+         x = mouse_x;
+         y = mouse_y;
+     }
++    else if (cohPadPointer(&x, &y))
++    {
++        // PC build (steamos/patches 0005): the controller moves a pointer of the game's own
++    }
+     else
+     {
+         GetCursorPos(&pCursor);
+@@ -1159,6 +1175,21 @@ void inpReadMouse( void )
+ 
+     hr = gMouse->lpVtbl->GetDeviceData( gMouse, sizeof(DIDEVICEOBJECTDATA), didod, &dwElements, 0 );
+ 
++    // PC build (steamos/patches 0005): a real mouse, a trackpad or a finger: its pointer counts again, from where it was
++    if (SUCCEEDED(hr) && dwElements && cohPadPointer(NULL, NULL))
++    {
++        int x, y;
++        cohPadPointerOff();
++        inpMousePos(&x, &y);
++        for (i = 0; i < dwElements && i < MOUSE_INPUT_SIZE; i++)
++        {
++            x -= didod[i].dwOfs == DIMOFS_X ? (int)didod[i].dwData : 0;
++            y -= didod[i].dwOfs == DIMOFS_Y ? (int)didod[i].dwData : 0;
++        }
++        gMouseInpCur.x = x;
++        gMouseInpCur.y = y;
++    }
++
+     // Study each of the buffer elements and process them.
+     for( i = 0; i < dwElements && i < MOUSE_INPUT_SIZE; i++ ) 
+     {
+@@ -1676,6 +1707,80 @@ static void armportStickLookFrame(void)
+     }
+ }
+ 
++// PC build (steamos/patches 0005): what the controller layer clicks, turns and types (pad/cohpad_game.c),
++// taken as if the mouse and the keyboard had sent it. Wine hands nothing that SendInput makes on to
++// DirectInput. Called within inpUpdate, after the devices were read.
++void inpPadMouseButton(int right, int down)
++{
++    DIDEVICEOBJECTDATA event = { 0 };
++
++    event.dwData = down ? 0x80 : 0;
++    event.dwTimeStamp = GetTickCount();
++    if (gInpBufferSize > MOUSE_INPUT_SIZE - 4)
++        return;
++    if (!down)
++        inpPadMouseHeld();      // until now, also when the last frame was long ago
++    if (right)
++        inpMouseRightClick(&event);
++    else
++        inpMouseLeftClick(&event);
++    inpUpdateKey(right ? INP_RBUTTON : INP_LBUTTON, down, event.dwTimeStamp);
++}
++
++// The cursor was moved: a button that is held down meanwhile drags (as DIMOFS_X and DIMOFS_Y in inpReadMouse).
++void inpPadMouseMoved(int dx, int dy)
++{
++    inpMousePos(&gMouseInpCur.x, &gMouseInpCur.y);      // a click in the same frame is already there
++    lmbcurx += dx;
++    lmbcury += dy;
++    rmbcurx += dx;
++    rmbcury += dy;
++    if (gInpBufferSize > MOUSE_INPUT_SIZE - 4)
++        return;
++    if (lmbstate == MS_DOWN && (ABS(lmbdownx - lmbcurx) >= CLICK_SIZE || ABS(lmbdowny - lmbcury) >= CLICK_SIZE))
++    {
++        lmbstate = MS_NONE;
++        gMouseInpBuf[gInpBufferSize].left = MS_DRAG;
++        gMouseInpBuf[gInpBufferSize].x = lmbdownx;
++        gMouseInpBuf[gInpBufferSize].y = lmbdowny;
++        gInpBufferSize++;
++        lmbdrag = true;
++    }
++    if (rmbstate == MS_DOWN && (ABS(rmbdownx - rmbcurx) >= CLICK_SIZE || ABS(rmbdowny - rmbcury) >= CLICK_SIZE))
++    {
++        rmbstate = MS_NONE;
++        gMouseInpBuf[gInpBufferSize].right = MS_DRAG;
++        gMouseInpBuf[gInpBufferSize].x = rmbdownx;
++        gMouseInpBuf[gInpBufferSize].y = rmbdowny;
++        gInpBufferSize++;
++        rmbdrag = true;
++    }
++}
++
++// While a button is held: the game takes a press of more than 0.4 seconds for the start of a drag. A thumb
++// is slower than a mouse finger, so here only moving the cursor makes a drag.
++void inpPadMouseHeld(void)
++{
++    if (lmbstate == MS_DOWN)
++        lmbtime = GetTickCount();
++    if (rmbstate == MS_DOWN)
++        rmbtime = GetTickCount();
++}
++
++void inpPadWheel(int up)
++{
++    DWORD now = GetTickCount();
++
++    gMouseInpCur.z += up ? 120 : -120;      // what the scroll bars look at
++    inpUpdateKey(up ? INP_MOUSEWHEEL_FORWARD : INP_MOUSEWHEEL_BACKWARD, 1, now);
++    inpUpdateKey(INP_MOUSEWHEEL, up ? 1 : -1, now);
++}
++
++void inpPadKey(int key, int down)
++{
++    inpUpdateKey(key, down, GetTickCount());
++}
++
+ void inpUpdate()
+ {
+ int        j=0;
+@@ -1703,6 +1808,7 @@ static DWORD lastInpTime = 0;
+         mouse_oldx = point.x;
+         mouse_oldy = point.y;
+         inpClear();
++        cohPadFrame(0);
+         return;
+     }
+     else if ( lost_focus )
+@@ -1738,11 +1844,14 @@ static DWORD lastInpTime = 0;
+     lastInpTime = GetTickCount();
+ 
+     memset(inp_edges, 0, sizeof(inp_edges));
++    s_pad_used = 0;
+ 
+     inpReadMouse();
+     inpKeyboardUpdate();
+     inpJoystickState();
+     armportStickLookFrame();    // ArmPort (patch 0143)
++    cohPadFrame(1);             // PC build (steamos/patches 0005): the controller, where the keys are read too
++    cohPadLook(&mouse_dx, &mouse_dy, optionGetf(kUO_MouseSpeed));
+ 
+     GetCursorPos(&point);
+      mouse_lastx = point.x;

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build the 64-bit PC client from this branch: upstream/ + armport/patches +
-# steamos/patches, with the llvm-mingw release the ARM64 client uses.
+# steamos/patches + steamos/controller, with the llvm-mingw release the ARM64
+# client uses.
 #
 #   steamos/build_client.sh <work folder> [output.tar.xz]
 #
@@ -13,7 +14,7 @@ LLVM_MINGW=20250910
 LLVM_MINGW_SHA256=f83556c9ffa4d4291fadea1a0776c1383332dacdf4d7fbdf974c2928cb32c6f7
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-[ $# -ge 1 ] || { sed -n '2,12p' "${BASH_SOURCE[0]}"; exit 2; }
+[ $# -ge 1 ] || { sed -n '2,13p' "${BASH_SOURCE[0]}"; exit 2; }
 mkdir -p "$1"
 work=$(cd "$1" && pwd)
 output=${2:-$work/coh-client-x86_64.tar.xz}
@@ -41,6 +42,8 @@ while read -r patch; do
     (cd "$work/src" && git apply --whitespace=nowarn -p1 "$root/steamos/patches/$patch")
     echo "applied $patch"
 done < "$root/steamos/patches/series"
+mkdir -p "$work/src/Game/src/pad"
+cp "$root"/steamos/controller/*.[ch] "$work/src/Game/src/pad/"
 
 # The same options as the ARM64 client's job in armport-build.yml. The prefix
 # maps keep this machine's folder names out of the program: the same sources

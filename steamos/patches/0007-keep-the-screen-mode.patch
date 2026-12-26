@@ -1,0 +1,82 @@
+diff --git a/Game/src/win/win_init.c b/Game/src/win/win_init.c
+index fe21462..43e4008 100644
+--- a/Game/src/win/win_init.c
++++ b/Game/src/win/win_init.c
+@@ -1021,6 +1021,41 @@ void windowInit()
+     }
+ }
+ 
++// PC build (steamos/patches 0007): a screen that has the wanted mode already is left alone. Under Wine every change
++// of the mode, also to the same one, makes two processes write the display's part of the registry anew, and
++// win32u deletes "cards that are gone" after it has let go of its lock (release_display_manager_ctx in
++// dlls/win32u/sysparams.c, 11.0): now and then one deletes what the other is just writing, and from then on
++// there is no screen in that session ("Failed to read display config", full screen fails, 1024x768).
++static int s_cohModeChanged;
++
++static LONG cohSetMode(DEVMODE *wanted)
++{
++    DEVMODE now = {0};
++    LONG result;
++
++    now.dmSize = sizeof(now);
++    if (!s_cohModeChanged && EnumDisplaySettings(NULL, ENUM_CURRENT_SETTINGS, &now)
++        && now.dmPelsWidth == wanted->dmPelsWidth && now.dmPelsHeight == wanted->dmPelsHeight && now.dmBitsPerPel == wanted->dmBitsPerPel
++        && (!(wanted->dmFields & DM_DISPLAYFREQUENCY) || now.dmDisplayFrequency == wanted->dmDisplayFrequency))
++    {
++        printf("COH_MODE_V1 kept %dx%d\n", (int)now.dmPelsWidth, (int)now.dmPelsHeight);
++        return DISP_CHANGE_SUCCESSFUL;
++    }
++    result = ChangeDisplaySettings(wanted, CDS_FULLSCREEN);
++    printf("COH_MODE_V1 changed %dx%d to %dx%d: %d\n", (int)now.dmPelsWidth, (int)now.dmPelsHeight, (int)wanted->dmPelsWidth,
++        (int)wanted->dmPelsHeight, (int)result);
++    if (result == DISP_CHANGE_SUCCESSFUL)
++        s_cohModeChanged = 1;
++    return result;
++}
++
++static void cohRestoreMode(void)
++{
++    if (s_cohModeChanged)
++        ChangeDisplaySettings(NULL, 0);
++    s_cohModeChanged = 0;
++}
++
+ void windowResize(int *widthp,int *heightp,int *refreshRatep,int x0,int y0,int fullscreen)
+ {
+     int        old_ignore = game_state.ignore_activity;
+@@ -1113,7 +1148,7 @@ void windowResize(int *widthp,int *heightp,int *refreshRatep,int x0,int y0,int f
+         dm.dmBitsPerPel = 32;//game_state.screendepth;
+         dm.dmFields     = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | ((useRefreshRate&&refreshRate)?DM_DISPLAYFREQUENCY:0);
+ 
+-        fullScreenResult = ChangeDisplaySettings( &dm, CDS_FULLSCREEN );
++        fullScreenResult = cohSetMode( &dm );
+ 
+         if( fullScreenResult != DISP_CHANGE_SUCCESSFUL )
+         {
+@@ -1256,7 +1291,7 @@ void windowResizeToggle(int *widthp,int *heightp,int *refreshRatep,int x0,int y0
+ 
+         PERFINFO_AUTO_STOP_START("ChangeDisplaySettings",1);
+         s_ignore_wm_size = 1;
+-        ChangeDisplaySettings(NULL,0);
++        cohRestoreMode();
+         s_ignore_wm_size = 0;
+     }
+     PERFINFO_AUTO_STOP_START("Misc",1);
+@@ -1347,7 +1382,7 @@ void windowResizeToggle(int *widthp,int *heightp,int *refreshRatep,int x0,int y0
+         dm.dmFields     = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | ((useRefreshRate&&refreshRate)?DM_DISPLAYFREQUENCY:0);
+ 
+         PERFINFO_AUTO_STOP_START("ChangeDisplaySettings",1);
+-        fullScreenResult = ChangeDisplaySettings( &dm, CDS_FULLSCREEN );
++        fullScreenResult = cohSetMode( &dm );
+ 
+         if( fullScreenResult != DISP_CHANGE_SUCCESSFUL )
+         {
+@@ -1486,7 +1521,7 @@ void windowExit(int exitCode)
+     }
+ 
+     if(game_state.fullscreen)
+-        ChangeDisplaySettings(NULL,0);
++        cohRestoreMode();
+     ShowCursor (TRUE);
+     commDisconnect();
+     authLogout();

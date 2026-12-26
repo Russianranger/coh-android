@@ -4,12 +4,15 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import VERSION, client, measure, report
-from .common import HOME, LOGS, OnlyOne, Problem, State, log_to, note, progress, require, say, seconds
+from . import VERSION, client, measure, options, report
+from .common import HOME, LOGS, RUN, OnlyOne, Problem, State, log_to, note, progress, require, say, seconds
 from .pg import Database
 from .servers import Servers
 from .wine import client_prefix, server_prefix
 from .zones import Zones
+
+
+READY = RUN / 'servers-ready'  # the game's login waits for this file (client patch 0006)
 
 
 class Interrupted(BaseException):
@@ -52,9 +55,16 @@ class Clock:
     """How long each part of the start took."""
 
     def __init__(self):
-        self.parts, self.since = {}, time.monotonic()
+        self.parts = {}
+        self.began = self.since = time.monotonic()
+
+    def mark(self, name):
+        """How long after the start this was."""
+        self.parts[name] = round(time.monotonic() - self.began, 1)
+        progress(f'  {name} after {seconds(self.parts[name])}', last=True)
 
     def lap(self, name):
+        """How long this took since the last one."""
         now = time.monotonic()
         self.parts[name] = round(now - self.since, 1)
         self.since = now
@@ -63,7 +73,7 @@ class Clock:
 
 def installed():
     steps = State().steps
-    return all(name in steps for name in ('wine', 'postgres', 'programs', 'data', 'paths', 'client', 'first start'))
+    return all(name in steps for name in ('wine', 'postgres', 'programs', 'data', 'paths', 'market', 'client', 'first start'))
 
 
 class Backstage:
@@ -76,15 +86,16 @@ class Backstage:
         self.servers = Servers(self.windows, self.database, logs)
         self.zones = Zones(self.servers, self.database)
 
-    def start(self, driver, clock):
-        """Everything but a zone: the game asks for that when a hero enters. One is loaded ahead meanwhile."""
+    def start(self, driver, clock, game):
+        """Everything but a zone: the game asks for that when a hero enters. One is loaded ahead meanwhile.
+        `game` is called while this waits; it raises when the game is no longer there to wait for."""
         self.windows.end()  # leftovers of a session that was killed
         self.database.start()
-        clock.lap('database')
+        clock.mark('database')
         self.servers.write_config(driver)
         self.zones.prepare()
-        self.servers.start_db()
-        clock.lap('database server')
+        self.servers.start_db(meanwhile=game)
+        clock.mark('servers')
         self.zones.load_ahead()
 
     def tick(self):
@@ -111,7 +122,8 @@ class Backstage:
 
 
 def play(*, effects=False, fps_cap=0, vsync=False, windowed=False, screen=None, limit=None):
-    """Runs the whole session; returns the exit code. `limit` ends the game after so many seconds (tests)."""
+    """Runs the whole session; returns what went wrong, None when nothing did. `limit` ends the game after so many
+    seconds (tests)."""
     lock = OnlyOne()
     require(installed(), 'City of Heroes is not set up yet. Run the installer first.')
     stamp = time.strftime('%Y%m%d-%H%M%S')
@@ -121,24 +133,29 @@ def play(*, effects=False, fps_cap=0, vsync=False, windowed=False, screen=None, 
     say(f'City of Heroes for SteamOS, {VERSION}. Everything runs on this Deck; no network is needed.')
     say()
     width, height, full = client.choose_screen(screen, windowed, client.desktop_size())
-    options = {'effects': effects, 'fps_cap': fps_cap, 'vsync': vsync, 'screen': f'{width}x{height}',
-               'full_screen': full}
-    note(f'options {options}')
+    chosen = options.load()
+    chosen['effects'] = chosen['effects'] or effects
+    settings = {'effects': chosen['effects'], 'fps_cap': fps_cap, 'vsync': vsync, 'screen': f'{width}x{height}',
+                'full_screen': full, 'extras': [name for name in chosen if chosen[name] and name != 'effects']}
+    note(f'settings {settings}')
     back, game = Backstage(logs), client.Game(client_prefix(), logs)
     sampler, clock, problem, heroes, saved, entered = None, Clock(), None, [], False, None
     with Signals():
         try:
             game.prefix.end()  # a game left over from a session that was killed
-            say('Starting the servers:')
-            back.start(State().steps['driver'], clock)
-            say('Starting the game. The first time takes longer.')
+            say('Starting the game, and its servers behind it. The first time takes longer.')
+            READY.unlink(missing_ok=True)
             sampler = measure.Sampler(logs / 'load.csv')
             sampler.start()
-            game.start(width, height, full, effects=effects, fps_cap=fps_cap, vsync=vsync)
+            game.start(width, height, full, ready=READY, chosen=chosen, fps_cap=fps_cap, vsync=vsync)
+            back.start(State().steps['driver'], clock, game.must_run)
+            READY.touch()
             entered = watch(game, back, clock, limit)
         except Interrupted:
             say()
             say('Stopping. Your hero is saved first; please wait.')
+        except client.Closed:
+            note('the game was closed before the list of heroes')
         except Problem as error:
             problem = str(error)
             say()
@@ -157,39 +174,48 @@ def play(*, effects=False, fps_cap=0, vsync=False, windowed=False, screen=None, 
             note(f'reading the heroes: {error}')
         saved = back.stop()
         progress('  saved and stopped' if saved else '  stopped', last=True)
-        result = {'version': 1, 'time': stamp, 'frames': report.frame_summary(report.windows(text)),
-                  'places': report.places(report.windows(text)), 'zones': back.zones.summary(),
+        found, limit = report.windows(text), report.SYNCED if vsync or fps_cap else report.FREE
+        result = {'version': 1, 'time': stamp, 'frames': report.frame_summary(found, limit),
+                  'places': report.places(found, limit), 'zones': back.zones.summary(),
                   'asleep': report.naps(text),
-                  'trouble': back.zones.trouble, 'use': report.loads(rows), 'start': clock.parts, 'options': options,
+                  'trouble': back.zones.trouble + [f'the game said: {words}' for words in report.alerts(text)],
+                  'use': report.loads(rows), 'start': clock.parts, 'options': settings,
                   'saved': saved,
                   'heroes': heroes, 'problem': problem, 'machine': report.machine(),
+                  'pad': report.pad(text), 'controllers': report.controllers(), 'market': back.servers.market_said(),
                   'renderer': report.renderer(text), 'entered_zone': entered}
         target = report.bundle(logs, result, desktop_folder())
+        report.tidy(LOGS, desktop_folder())
     lock.release()
     say()
     say(report.compose(result))
     say(f'The report and the logs are in this file: {target}')
-    return 1 if problem else 0
+    return problem
 
 
 def watch(game, back, clock, limit):
     """Until the game ends. Returns whether a hero reached the zone."""
-    began, login, entered = time.monotonic(), False, False
+    login, entered = False, False
     while game.running():
         back.tick()
+        game.keyboard()
         text = '' if login and entered else game.text(200000)
         if not login and 'ArmPort login: stage 6' in text:
             login = True
-            clock.lap('game to the hero list')
+            clock.mark('hero list')
             say('  Choose a hero and press Next. Quit from the game’s menu when you are done.')
             say('  This window then shows the result.')
         if not entered and 'COH_FRAME_TIMES_V1 world=1' in text:
             entered = True
             note('the game draws a zone')
-        if limit is not None and time.monotonic() - began > limit:
+        if limit is not None and time.monotonic() - clock.began > limit:
             note('time limit reached')
             break
         time.sleep(0.25)
-    require(login or limit is not None or time.monotonic() - began > 60,
-            f'The game ended by itself after {int(time.monotonic() - began)} seconds.')
+    if not login and limit is None:
+        game.must_run()
+    code = game.child.process.returncode
+    if code is not None:
+        note(f'the game ended with code {code}')
+        require(code == 0, f'The game ended by itself (code {code}). Please send the report.')
     return entered

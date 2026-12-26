@@ -9,12 +9,13 @@ can be merged in at any time.
 
 | Part | Where it comes from |
 |---|---|
-| PC client | `upstream/` + `armport/patches` (152) + `steamos/patches` (4), built by `build_client.sh` with the pinned llvm-mingw 20250910. The built files are in `client/`. |
+| PC client | `upstream/` + `armport/patches` (152) + `steamos/patches` (9) + `steamos/controller`, built by `build_client.sh` with the pinned llvm-mingw 20250910. The built files are in `client/`. |
 | DbServer, zone server, database driver, schema, Cg programs, client bins, the headless player | out of the released APK 14.0.21 (`game-package-trusted`, `dbserver-schema`, `psqlodbc_x86.msi`, `armport-client.zip`). DbServer is `startup-dbserver.exe`, the one that asks for maps by file, with **one number changed** by `setup.py` (below, *Bases*). |
 | `libc++.dll`, `libunwind.dll` | llvm-mingw's own (LLVM, Apache-2.0 with exceptions) |
 | Game data | the four public packs `coh-assets-v1.0.0`, unchanged |
 | Path maps | the three public packs `coh-navigation-maps-v1.2.0`, unchanged; they stay packed |
 | Door list | `server/doors.db.xz`, made here with `tests/tour.py` |
+| Prices of the auction house | `market-prices.txt` out of the same APK |
 | Wine | 11.0, 64-bit only (`wine-11.0-amd64-wow64`, Kron4ek); runs the 32-bit servers without 32-bit system libraries |
 | PostgreSQL | 18.7 from npm (`@embedded-postgres/linux-x64`); brings its own libraries |
 
@@ -42,16 +43,105 @@ can be merged in at any time.
   - *Login again.* Quick login runs once more after a hero has played, so a lost
     connection and "Quit to Login" lead to the hero list without a keyboard.
 
+- `0005`: the controller layer's hooks (below), a few lines in each of 18 files, mostly the user interface.
+- `0006`: the login waits until the file `COH_SERVERS_FILE` is there and says so on the screen.
+  The launcher starts the game and the servers at the same time; that saves about five seconds.
+- `0007`: a screen that has the wanted mode already is not switched. This is a cure for a flaw in
+  Wine 11.0, not only a saving; see *Known traps*.
+- `0008`: **the whole interface was black for a moment** when a window with new pictures opened
+  (costumes, portraits). Every element is multiplied with a white picture on the second texture unit,
+  which `rdrSetup2DRendering` puts there. Then the elements are collected, and that can load textures
+  and free others; `rdrTexFreeDirect` takes everything off every unit, the white too. That frame stays
+  on the screen until the next one is done, and the next one is long, because it paints the portraits.
+  Now the drawing puts the white back itself. **The Thor's client has this flaw as well.**
+- `0009`: **the ready-made hero came back with empty power trays**, in tests 1 and 2 too. A tray is saved by
+  the names of its powers, and the server learns those only from the client, with a change to a tray
+  (`tray_getPowerStrings`); without names every slot is emptied at the next login. The trays now go to the
+  server once when a hero enters, and wholly empty ones are filled first, as the server does it for a new
+  hero. By the code a hero from the creator who leaves, or changes zone, before any change to a tray loses them
+  the same way, **on the Thor too**; that was not tried.
+
 The build leaves no machine paths in the program: the same sources give the same
 file, so CI can compare its own build with the one in `client/`.
 
 The client starts with `-nopopups`: heroes here have access level 9, and then every
-flaw in the game's data opens a Windows dialog in the middle of a loading screen.
+flaw in the game's data opens a Windows dialog in the middle of a loading screen. The launcher
+also answers two questions of the game before each start, in its registry (`client.ANSWERED`): "safe
+mode?" after a start that did not finish, and once, on a graphics chip as new as the Deck's, "use Ultra
+Mode?". Yes to that one would switch on all the effects the launcher switches off.
+
+## The controller layer (`controller/`)
+
+The Thor app's ConsolePort-style controls (`Cp*.java`, `docs/consoleport_controller_handoff.md`),
+in C and inside the game. The Java classes press spare keys and draw over the game's picture; here
+the game reads the controller, runs the commands and draws with its own sprites and power pictures.
+The rules, the default layout and the layout file (`consoleport.json`) are the same, and
+`tests/test_controller.py` compares them with the Java where it is checked out.
+
+- `cohpad_input.c` knows no game: buttons and sticks in, commands out. That is where rules belong,
+  with a test. `cohpad_game.c` is the only file that knows the game.
+- The controller comes through XInput. In Gaming Mode Steam makes a virtual Xbox pad (28de:11ff),
+  SDL sees it, Wine's winebus passes it on. A thread polls it 250 times a second and remembers short
+  presses; the log says `COH_PAD_V1 controller connected`, `first input`, `gone`.
+- What the PC version does and the Thor's does not: B closes the window in front and Y says yes
+  to a question, a window that opens frees the cursor until it is closed, A sends a chat line, LB and RB
+  scroll as long as they are held. The first time a hero is played with a controller the three sets get
+  the first three trays, and the chat box moves to the upper left (`saves/controller/known-hero-ID`).
+- **The pointer is the game's own** while the controller is what was used last (`cohPadPointer`): a sprite
+  at a place the layer keeps. Only the compositor moves the system's pointer under Wayland and gamescope,
+  and gamescope hides it after three seconds without a mouse. A mouse, the trackpad or a finger takes over
+  at its first motion.
+- **The D-pad goes from one thing to click to the next** (`cohpad_spots.c`, the geometry alone, with tests).
+  The game asks `mouseCollision` for every button, row and link it draws; that question also notes the
+  place and the window it is in. `mouseCollisionQuiet` is the same question about something that is no stop
+  (frames, tooltips, scroll bars). The scroll bars note where the wheel works and whether there is more. So
+  a new window of the game needs no list of its buttons, but its number in `s_windows` if it wants the
+  cursor. In a window that opens the pointer goes to the first thing; not when the hero falls.
+- In a full-screen menu X and B are its "Next" and "Back" buttons (`cohPadTurns`, asked by the buttons
+  themselves, so a grey one stays shut); where there is none the Enter or Escape key goes out.
+- **The game has joystick support of its own**, through DirectInput and on by default. With both, every
+  press counted twice, and a press the game did not know closed its menus. It stays off as long as this
+  layer is on. It was also what told the game that somebody is there: without it a player with a
+  controller would have been "away" after 5 minutes and logged out after 20 (`inpPadUsed`, `AFKTick`).
+- Clicks, keys and the wheel go into `win/input.c` directly (`inpPad...`): under Wine, SendInput does
+  not reach DirectInput. A press of more than 0.4 s is a drag for the game; for a thumb only
+  motion makes a drag.
+- Sprites: a generated picture up to 30 pixels goes into a shared sheet, a larger one becomes its own
+  texture. `PIX_NO_VFLIP` turns only the second kind upside down. A picture whose sides are exactly
+  32, 64, 128 or 256 is never uploaded.
+- `COH_PAD=0` in the environment switches it off, `COH_PAD_TRACE=1` logs where the pointer is and what
+  it chose from. A changed layout file is taken within half a second.
+- Tests without a controller: `tests/fake_xinput.c` built as `xinput1_4.dll`, played by `tests/pad.py`.
+
+## Gaming Mode (`coh/steam.py`)
+
+- `coh steam` hands `~/.local/share/applications/coh-steamos.desktop` to `steamos-add-to-steam`.
+  That entry runs `coh start --steam`: no terminal, errors in a window (kdialog, zenity, xmessage),
+  and the game waits for the screen, so that the Deck's frame limit works.
+- gamescope finds a game's window by walking up the process tree to Steam's `reaper`. The game is a
+  descendant of the launcher, so it is found, although it runs in its own session.
+- Without the focus the game takes no input at all, from a controller neither, and lets its sound go down. In
+  Gaming Mode its window is the only one, so there it asks for the focus itself when it has none
+  (`COH_PAD_ALONE`; the log says `the game has no focus and asks for it`).
+- *Exit game* sends SIGTERM to the launcher's process group. The servers are in sessions of their
+  own and do not hear it; the launcher saves and stops, about six seconds here.
+- The game asks for Steam's keyboard with a file (`COH_KEYBOARD_FILE`); the launcher runs
+  `steam -ifrunning steam://open/keyboard`.
+- In Desktop Mode Steam keeps its desktop layout even for a game started from Steam, so the
+  controller layer is for Gaming Mode.
+
+## The Thor app's extras (`coh/options.py`)
+
+`saves/options.json`, changed by `coh options`. On at first, as the owner had them on the Thor
+(THOR-TEST-14.0.21): *unlock* (`ARMPORT_UNLOCK_ALL` for client and zone servers, the account rights
+as `OverrideAuthBit` lines), *market* (`COH_WINE_DB_LOCAL_MARKET`; offers in `saves/local-market.txt`),
+*teammates* and *taskforces*. Off: *accolades*, *effects*. The Primalist is not there: it
+needs changed game data and a class name in the database (`android/guest/single_player_content.py`).
 
 ## A session (`coh/session.py`)
 
-Database, then DbServer, then one zone server loaded ahead, then the client; the other
-way round at the end, after no hero is left in the servers' memory
+The game, and beside it the database, DbServer and one zone server loaded ahead; at the end the
+client first, then the servers, after no hero is left in their memory
 (`-dbquery -getstatus 3 <id>` answers `invalid container request`).
 
 - The servers' Wine folder has no screen (`Graphics=null`); no X server is started.
@@ -134,7 +224,7 @@ collision. `saves/` holds the database and its key and is never touched by an up
 Frame rate for each place on its own, how long each place took to open, load, what went
 wrong. The first ten seconds in a place do not count, nor does sleep.
 
-## What was tested, 2026-12-25 and 26
+## What was tested, 2026-12-25 to 26
 
 On a cloud PC (two Xeon cores, no graphics chip, software drawing at 2 to 8 fps), inside a
 current Arch Linux userland (glibc 2.44, Python 3.14, PipeWire), as an ordinary user.
@@ -165,15 +255,58 @@ With the real client:
 Installation from nothing: 5 min 10 s, a gigabyte of downloads among it. Update of test 1: 3 min
 56 s, heroes kept.
 
-An earlier measurement of the same client with drawing switched off gave 160-170 fps in
-the Atlas plaza with the Thor's graphics profile: about 1,900 draws and 90,000 triangles a
-frame, 134 % of a core. That core scores 3,798 in 7-Zip's single-thread test.
+Test 3, with the real client, a virtual controller that takes the Deck's way (SDL, winebus, XInput)
+and stand-ins for `steam`, `steamos-add-to-steam` and Steam's `reaper`:
 
-Not tested: a real Deck or any graphics chip, Gaming Mode, a real sleep, controllers, long
-sessions, task forces and trials, seamless Praetorian zone borders.
+- without mouse or keyboard except for typed words: start with one press, a hero created from the
+  first page to Atlas Park, talking, fighting, the three trays, rings, chat, auction house, settings,
+  powers dragged into a tray, eight other windows, the way out through the game's menu;
+- the controller unplugged while the hero walks, and plugged in again; layout files, a broken one too;
+- a start as from Steam: the window carries Steam's number, *Exit game* saves and ends all in 6 s, an
+  error opens a window; quit from the game's menu: all has ended after 10 s;
+- a bid in the auction house, bought and still there after a restart; four teammates who fight, travel
+  along and come back after a restart; Positron's task force started alone, its first mission opened;
+- the settings by window, by words and in a terminal;
+- the focus taken away by another program: the game has it back within two seconds;
+- installation from nothing with the packs already there: 2 min 51 s, then one press from the hero list to
+  Atlas Park.
+
+### Is the processor fast enough for 60 fps?
+
+Yes, with room. Measured with drawing swallowed at the driver's door (`LD_PRELOAD`), so without any
+graphics chip, on one core that scores 3,798 in 7-Zip's single-thread test, about what to expect of a Deck's core.
+A frame at 60 fps may take 16.7 ms:
+
+| Place | fps | game thread, ms | drawing thread, ms |
+|---|---|---|---|
+| Atlas Park plaza | 168 | 3.6 | 2.5 |
+| Imperial City | 166 | 3.6 | 2.6 |
+| Nova Praetoria | 173 | 3.0 | 2.3 |
+| First Ward, 40 enemies around | 189 | 3.4 | 2.1 |
+| Steel Canyon | 193 | 2.9 | 1.8 |
+| Kings Row | 193 | 2.3 | 1.8 |
+| Skyway City | 199 | 2.7 | 1.8 |
+| Talos Island | 198 | 2.8 | 1.9 |
+| Grandville | 219 | 2.2 | 1.5 |
+| Brickstown | 230 | 1.8 | 1.4 |
+
+Independence Port, Founders' Falls, Perez Park and Neutropolis lie between these. Atlas Park is the most
+work for the graphics chip: about 1,900 draws and 129,000 triangles a frame. What the Deck's chip makes of
+that is the question only the Deck can answer.
+
+Not tested: a real Deck or any graphics chip, Gaming Mode itself, a real sleep, a real controller, Steam's
+keyboard, long sessions, a whole task force, trials, seamless Praetorian zone borders.
 
 ## Known traps
 
+- **Wine 11.0 can lose the screen when a program sets its mode**, also to the same one.
+  `release_display_manager_ctx` (`dlls/win32u/sysparams.c`) lets go of its lock and only then deletes
+  graphics cards that are "not present"; if a second process is just writing them, it deletes a
+  card that is there. From then on "Failed to read display config": full screen fails and the
+  screen is 1024x768 for the rest of the session. A mode change makes the game's process and Wine's
+  explorer do this at the same moment. Seen in 1 of about 40 starts of the game and in 3 of 150 of a
+  small test program under load. Patch 0007 avoids the change: then 0 of 150 under the same load. The Thor
+  app also sets a mode.
 - PostgreSQL builds that use the system's `libxml2.so.2` do not start on current Arch:
   that library is `libxml2.so.16` there. The npm build carries its own.
 - The zone server crashes at `READIES.INC` when `atlas-assets.zip` is missing from its
@@ -186,14 +319,10 @@ sessions, task forces and trials, seamless Praetorian zone borders.
   a free bind.
 - The headless player crashes on the way into a base and on the way out of one mission map
   (`.../captain_nolan/old_apartments.txt`). The real client does neither.
-- When a window opens for the first time, the whole HUD was black in one screenshot, one frame
-  long. Not looked into; watch for a flash on a real screen.
 
 ## Next
 
 1. The Deck's report: frame rate zone by zone, load, heat.
-2. What the released servers can already do and the package does not switch on: the auction
-   house (`COH_WINE_DB_LOCAL_MARKET`), solo task forces, teammates, unlocked content
-   (`android/guest/local_character_server.py` has the names).
-3. A Steam Input layout for the binds in `armport/app/consoleport-default-keybinds.txt`.
-4. A launcher with a window, and Gaming Mode.
+2. What the report says about the controller, the keyboard and *Exit game*.
+3. An editor for the buttons, as the Thor app has; until then trays and the layout file.
+4. The Primalist.

@@ -1,0 +1,74 @@
+diff --git a/Game/src/UI/uiTray.c b/Game/src/UI/uiTray.c
+index fa46259..2405f76 100644
+--- a/Game/src/UI/uiTray.c
++++ b/Game/src/UI/uiTray.c
+@@ -3219,6 +3219,61 @@ void serverTray_Rebuild()
+ }
+ 
+ 
++// PC build (steamos/patches 0009): what a hero has in the trays is saved by the powers' names, and those the server
++// only learns from this client, with a change to a tray. A hero who was made and left without one, or changed zone
++// before it, came back with empty trays; the ready-made hero of the package always did. So the trays go to the server
++// once when a hero enters, and wholly empty ones are filled first, as the server does it for a new hero.
++static void trayFillEmpty(Entity *e)
++{
++    enum { OWN, OTHERS, PASSES, SPRINT = 8, SLOTS = 9 * TRAY_SLOTS };     // nine trays, as trayCommon.c has them
++    PowerSet **sets = e->pchar->ppPowerSets;
++    TrayObj *held;
++    int pass, i, j, own = 0, other = TRAY_SLOTS;
++
++    resetTrayIterator(e->pl->tray, e->pchar->iCurBuild, kTrayCategory_PlayerControlled);
++    while (getNextTrayObjFromIterator(&held))
++        if (held && held->type != kTrayItemType_None)
++            return;
++    for (pass = OWN; pass < PASSES; pass++) {
++        for (i = 0; i < eaSize(&sets); i++) {
++            const PowerCategory *category = sets[i] && sets[i]->psetBase ? sets[i]->psetBase->pcatParent : NULL;
++            int inherent = category && !stricmp(category->pchName, "Inherent");
++            if (!category || inherent != (pass == OTHERS) || !stricmp(category->pchName, "Incarnate")
++                || !stricmp(category->pchName, "Temporary_Powers"))
++                continue;
++            for (j = 0; j < eaSize(&sets[i]->ppPowers); j++) {
++                const Power *power = sets[i]->ppPowers[j];
++                int slot;
++                if (!power || !power->ppowBase || power->ppowBase->eType == kPowerType_Auto
++                    || power->ppowBase->eType == kPowerType_GlobalBoost)
++                    continue;
++                if (inherent && !stricmp(power->ppowBase->pchName, "Sprint"))
++                    slot = SPRINT;
++                else if ((!inherent || !stricmp(power->ppowBase->pchName, "Brawl")) && own < SPRINT)
++                    slot = own++;
++                else
++                    slot = other++;
++                if (slot < SLOTS)
++                    buildPowerTrayObj(getTrayObj(e->pl->tray, kTrayCategory_PlayerControlled, slot / TRAY_SLOTS,
++                                                 slot % TRAY_SLOTS, e->pchar->iCurBuild, true), i, j, 0);
++            }
++        }
++    }
++}
++
++static void trayOnEntering(Entity *e)
++{
++    static int seen;
++
++    if (e->db_id <= 0 || e->db_id == seen || !e->pl || !e->pl->tray || !e->pchar || !eaSize(&e->pchar->ppPowerSets))
++        return;
++    seen = e->db_id;
++    trayFillEmpty(e);
++    START_INPUT_PACKET(pak, CLIENTINP_RECEIVE_TRAYS);
++    sendTray( pak, e );
++    END_INPUT_PACKET
++}
++
+ //
+ //
+ // -AB: refactored trays to support more than one alt tray :2005 Feb 01 02:25 PM
+@@ -3253,6 +3308,7 @@ int trayWindow()
+         arrow_down = atlasLoadTexture( "Jelly_arrow_down.tga" );
+     }
+ 
++    trayOnEntering(e);
+     PERFINFO_AUTO_START("tray_verifyValidPowers", 1);
+         tray_verifyValidPowers();
+     PERFINFO_AUTO_STOP();

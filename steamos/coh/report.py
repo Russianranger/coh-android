@@ -7,7 +7,7 @@ import zipfile
 from pathlib import Path
 
 from . import VERSION
-from .common import SAVES, read_json, seconds
+from .common import SAVES, read_json, remove_tree, seconds
 from .zones import title_of
 
 RATE = re.compile(r'(?m)^ARMPORT_FRAME_RATE_V1 fps=([\d.]+) frames=(\d+) seconds=([\d.]+) maxfps=(-?\d+)')
@@ -16,6 +16,7 @@ TIMES = re.compile(r'(?m)^COH_FRAME_TIMES_V1 world=([01]) frames=(\d+) longest_m
 LOADING = re.compile(r'(?m)^ArmPort zone: \d+ map\.start (\S*)')  # no name: a base
 SLEPT = re.compile(r'(?m)^COH_SLEEP_V1 seconds=(\d+)')  # client patch 0004
 SETTLING = 2  # windows of 5 s after entering the zone, while its pictures still load
+FREE, SYNCED = 17, 25  # ms a frame may take at 60 fps: on its own, and when it waits for a 60 Hz screen (no picture missed)
 
 
 def windows(text):
@@ -52,20 +53,20 @@ def settled(found):
     return counted
 
 
-def frame_summary(found):
+def frame_summary(found, limit=FREE):
     """Numbers over the settled time in all maps. None without such time."""
-    return numbers(settled(found))
+    return numbers(settled(found), limit)
 
 
-def places(found):
+def places(found, limit=FREE):
     """The same numbers for each map on its own, in the order of the first visit."""
     maps = {}
     for window in settled(found):
         maps.setdefault(window['map'], []).append(window)
-    return [dict(numbers(windows_there), map=name) for name, windows_there in maps.items()]
+    return [dict(numbers(windows_there, limit), map=name) for name, windows_there in maps.items()]
 
 
-def numbers(counted):
+def numbers(counted, limit):
     if not counted:
         return None
     frames = sum(w['frames'] for w in counted)
@@ -89,17 +90,18 @@ def numbers(counted):
             'slowest_5s_fps': round(slowest['fps'], 1), 'slowest_5s_place': slowest['place'],
             'slowest_5s_map': slowest['map'],
             'one_percent_low_fps': round(1000 / slow_ms, 1) if slow_ms else None,
-            'frames_in_time_percent': round(100 * sum(c for ms, c in counts.items() if ms <= 16) / max(1, whole), 2),
+            'frames_in_time_percent': round(100 * sum(c for ms, c in counts.items() if ms < limit) / max(1, whole), 2),
+            'in_time_ms': limit,
             'windows_at_60_percent': round(100 * sum(w['fps'] >= 59.5 for w in counted) / len(counted), 1),
             'longest_frame_ms': longest}
 
 
-def verdict(summary, cap):
+def verdict(summary, capped):
     if summary is None:
         return 'No frame rate: no hero was in a zone for longer than ten seconds.'
     share, steady = summary['windows_at_60_percent'], summary['frames_in_time_percent']
     if share == 100 and steady >= 99:
-        return '60 fps: yes, the whole time.' + ('' if cap else ' There is room above it.')
+        return '60 fps: yes, the whole time.' + ('' if capped else ' There is room above it.')
     if share >= 95:
         return f'60 fps: nearly always ({share:g}% of the time).'
     if share >= 50:
@@ -135,7 +137,43 @@ def machine():
             + (' (' + release['BUILD_ID'].strip('"') + ')' if 'BUILD_ID' in release else ''),
             'kernel': platform.release(), 'model': read('/sys/class/dmi/id/product_name') or '?',
             'processor': chip[1] if chip else '?', 'python': platform.python_version(),
-            'desktop': ' '.join(filter(None, (os.environ.get('XDG_CURRENT_DESKTOP'), os.environ.get('XDG_SESSION_TYPE'))))}
+            'desktop': ' '.join(filter(None, (os.environ.get('XDG_CURRENT_DESKTOP'), os.environ.get('XDG_SESSION_TYPE')))),
+            'steam': 'SteamGameId' in os.environ}
+
+
+def controllers():
+    """The game controllers this system knows, as [name, vendor:product]. Steam's own for a game is 28de:11ff."""
+    try:
+        blocks = Path('/proc/bus/input/devices').read_text(encoding='utf-8', errors='replace').split('\n\n')
+    except OSError:
+        return []
+    found = []
+    for block in blocks:
+        name = re.search(r'(?m)^N: Name="(.*)"$', block)
+        number = re.search(r'(?m)^I: .*?Vendor=(\w+) Product=(\w+)', block)
+        if name and number and re.search(r'(?m)^H: Handlers=.*\bjs\d+', block):
+            found.append([name[1], f'{number[1]}:{number[2]}'])
+    return found
+
+
+def pad(text):
+    """What became of a controller in the game (COH_PAD_V1): 'used', 'connected', 'none' or None for a game without the layer."""
+    lines = re.findall(r'(?m)^COH_PAD_V1 (.+?)\r?$', text)
+    if 'first input' in lines:
+        return 'used'
+    if 'controller connected' in lines:
+        return 'connected'
+    return 'none' if 'no controller yet' in lines or 'no XInput on this system' in lines else None
+
+
+def alerts(text):
+    """What the game would have shown in a window of Windows (it goes to the log, -nopopups): each once, the first few."""
+    found = [line.strip()[:200] for line in re.findall(r'(?m)^winMsgAlert: (.+?)\r?$', text)]
+    return list(dict.fromkeys(found))[:5]
+
+
+PADS = {'used': 'used', 'none': 'none reached the game',
+        'connected': 'connected, but nothing was pressed (in Steam the layout must be one for a gamepad)'}
 
 
 def renderer(text):
@@ -147,7 +185,8 @@ def renderer(text):
 def compose(result):
     """The text the person reads."""
     lines = [f'City of Heroes on SteamOS, {VERSION}, {result["time"]}', '']
-    lines.append(verdict(result['frames'], result['options']['fps_cap']))
+    options = result['options']
+    lines.append(verdict(result['frames'], options['fps_cap'] or options.get('vsync')))
     f = result['frames']
     if f:
         lines += ['', f'  measured for        {seconds(f["seconds"])}',
@@ -155,7 +194,7 @@ def compose(result):
                   f'  slowest 5 seconds   {f["slowest_5s_fps"]:g} fps ({place_name(f["slowest_5s_map"])}, at '
                   f'{", ".join(map(str, f["slowest_5s_place"]))})',
                   f'  1% low              {f["one_percent_low_fps"]:g} fps',
-                  f'  frames in time      {f["frames_in_time_percent"]:g}% took under 17 ms',
+                  f'  frames in time      {f["frames_in_time_percent"]:g}% took under {f["in_time_ms"]} ms',
                   f'  longest frame       {f["longest_frame_ms"]:g} ms']
     if len(result.get('places') or ()) > 1:
         lines += ['', '  by place']
@@ -179,11 +218,11 @@ def compose(result):
         lines.append('  ' + ', '.join(filter(None, extra)))
     if asleep := result.get('asleep'):
         lines += ['', f'  asleep: {len(asleep)} time{"s" if len(asleep) > 1 else ""}, {seconds(sum(asleep))} in all']
-    lines += ['', '  start: ' + ', '.join(f'{name} {value:.0f} s' for name, value in result['start'].items())]
-    options = result['options']
+    lines += ['', '  start: ' + ', '.join(f'{name} after {value:.0f} s' for name, value in result['start'].items())]
     lines.append(f'  settings: {options["screen"]}{" full screen" if options["full_screen"] else " window"}, '
                  f'{"all effects" if options["effects"] else "the Thor app’s graphics settings"}, '
-                 f'{"cap " + str(options["fps_cap"]) if options["fps_cap"] else "no cap"}')
+                 f'{"cap " + str(options["fps_cap"]) if options["fps_cap"] else "no cap"}'
+                 f'{", waits for the screen" if options.get("vsync") else ""}')
     lines.append(f'  saved: {"yes" if result["saved"] else "NOT CONFIRMED"}'
                  + (f' ({", ".join(result["heroes"])})' if result['heroes'] else ''))
     if result['problem']:
@@ -191,7 +230,13 @@ def compose(result):
     if result.get('trouble'):
         lines += ['', *('  went wrong: ' + sentence for sentence in result['trouble'][:12])]
     m = result['machine']
-    lines += ['', f'  {m["model"]}, {m["system"]}, Linux {m["kernel"]}, {m["desktop"]}',
+    known = ', '.join(f'{name} {number}' for name, number in result.get('controllers') or ())
+    if options.get('extras'):
+        lines.append(f'  extras: {", ".join(options["extras"])}')
+        lines += [f'  auction house: {line}' for line in result.get('market') or () if line.startswith('off')]
+    if result.get('pad'):
+        lines += ['', f'  controller: {PADS[result["pad"]]}; this system has {known or "no controller"}']
+    lines += ['', f'  {m["model"]}, {m["system"]}, Linux {m["kernel"]}, {m["desktop"]}{", from Steam" if m.get("steam") else ""}',
               f'  graphics: {result["renderer"] or "not named in the log"}']
     return '\n'.join(lines) + '\n'
 
@@ -207,6 +252,17 @@ def loads(rows):
     free = [row['free'] for row in rows if row.get('free')]
     use['least_free'] = min(free) if free else None
     return use
+
+
+def tidy(logs, desktop, sessions=20, reports=5):
+    """The newest logs and reports stay; older ones of ours go, or an evening player's desktop fills up."""
+    for folder, pattern, keep in ((logs, r'\d{8}-\d{6}', sessions), (desktop, r'coh-report-\d{8}-\d{6}\.zip', reports)):
+        ours = sorted(path for path in folder.iterdir() if re.fullmatch(pattern, path.name) and not path.is_symlink())
+        for path in ours[:-keep]:
+            if path.is_dir():
+                remove_tree(path)
+            else:
+                path.unlink(missing_ok=True)
 
 
 def bundle(folder, result, desktop):

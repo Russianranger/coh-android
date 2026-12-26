@@ -1,0 +1,20 @@
+diff --git a/Game/src/render/thread/rt_sprite.c b/Game/src/render/thread/rt_sprite.c
+index a2ff824..99cf518 100644
+--- a/Game/src/render/thread/rt_sprite.c
++++ b/Game/src/render/thread/rt_sprite.c
+@@ -123,6 +123,7 @@ void drawSpriteDirect(RdrSpritesCmd *cmd)
+     WCW_EnableClientState(GLC_COLOR_ARRAY);
+     
+     texEnableTexCoordPointer(TEXLAYER_BASE, true);
++    texSetWhite(TEXLAYER_GENERIC);  // PC build (steamos/patches 0008): a texture freed since rdrSetup2DRendering took it away
+     bindVerticesInline(sprite_verts);
+     drawSpritesInline(cmd, 0);
+ 
+@@ -228,6 +229,7 @@ void drawAllSpritesDirect(RdrSpritesPkg *pkg)
+     WCW_EnableClientState(GLC_VERTEX_ARRAY);
+     WCW_EnableClientState(GLC_COLOR_ARRAY);
+     texEnableTexCoordPointer(TEXLAYER_BASE, true);
++    texSetWhite(TEXLAYER_GENERIC);  // PC build (steamos/patches 0008): a texture freed since rdrSetup2DRendering took it away
+     bindVerticesInline(verts);
+ 
+ #ifndef FINAL

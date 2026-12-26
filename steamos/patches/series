@@ -2,3 +2,8 @@
 0002-client-sources-from-github.patch
 0003-frame-times-in-the-log.patch
 0004-sleep-ended-servers-login-again.patch
+0005-controller.patch
+0006-login-waits-for-the-servers.patch
+0007-keep-the-screen-mode.patch
+0008-white-under-the-interface.patch
+0009-the-trays-of-a-new-hero.patch
