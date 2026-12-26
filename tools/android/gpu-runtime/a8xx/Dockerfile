@@ -10,7 +10,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libxcb-dri3-dev libxcb-present-dev libxcb-randr0-dev libxcb-shm0-dev \
     libxcb-sync-dev libxcb-xfixes0-dev libxshmfence-dev libvulkan-dev \
     && pip3 install --break-system-packages meson==1.7.0 cmake==3.31.6
-COPY tools/android/gpu-runtime/build.py /src/base_build.py
 COPY tools/android/gpu-runtime/a8xx/lock.json tools/android/gpu-runtime/a8xx/build.py \
      tools/android/gpu-runtime/a8xx/coh-vulkan-gpu-probe-v2.c /src/
 RUN python3 /src/build.py --output /out

@@ -27,6 +27,7 @@ import stat
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -156,14 +157,20 @@ class TheLockFile(unittest.TestCase):
         self.assertIn('cmake==' + self.lock['cmake'], dockerfile)
         for name in ('lock.json', 'build.py', self.lock['probe_source']):
             self.assertIn('tools/android/gpu-runtime/a8xx/' + name, dockerfile)
-        self.assertIn('COPY tools/android/gpu-runtime/build.py /src/base_build.py', dockerfile)
+        self.assertNotIn('gpu-runtime/build.py', dockerfile.replace('gpu-runtime/a8xx/build.py', ''))   # the first recipe is not used
         build = (RECIPE / 'build.py').read_text()
         self.assertEqual(build.count("'-j2'"), 2)
         self.assertEqual(build.count("'--parallel', '2'"), 1)
         self.assertNotIn('-j4', build)
 
+    def test_the_mesa_pin_is_the_archive_the_discover_run_read(self):
+        # Run 51906855641 (2026-12-26): what https://archive.mesa3d.org/mesa-26.3.3.tar.xz served.
+        self.assertEqual(self.lock['mesa']['version'], '26.3.3')
+        self.assertEqual(self.lock['mesa']['bytes'], 91813132)
+        self.assertEqual(self.lock['mesa']['sha256'], '36d5dd6f96244ceb3ab27e93cd20da63c8c57800151d032955d4d7adc81df025')
+        self.assertTrue(package.pinned(self.lock))
+
     def test_the_build_gives_the_probe_the_locks_chips_and_version(self):
-        sys.modules.setdefault('base_build', SimpleNamespace())
         build = load('coh_a8xx_build', RECIPE / 'build.py')
         self.assertEqual(build.chip_ids(self.lock), package.chip_ids(self.lock))
         self.assertEqual(build.driver_version(self.lock), package.driver_version(self.lock))
@@ -180,6 +187,121 @@ class TheLockFile(unittest.TestCase):
         self.assertEqual(devices['lines'], ['2: GPUId(chip_id=0x44050001, name="FD830"),', '4: # A8XX gen8'])
         self.assertEqual(evidence['VERSION'], '26.3.3')
         self.assertEqual(evidence['src/freedreno/vulkan/tu_knl_kgsl.cc'], {'present': False})
+
+
+@unittest.skipUnless(HAVE_RECIPE, 'the recipe is not in this partial checkout')
+class TheSourceArchives(unittest.TestCase):
+    """build.py's download and unpack: what the container does with the two pinned archives."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.folder = Path(temporary.name)
+        self.build = load('coh_a8xx_build_archives', RECIPE / 'build.py')
+
+    def archive(self, entries):
+        path = self.folder / ('source-%d.tar.gz' % len(list(self.folder.iterdir())))
+        with tarfile.open(path, 'w:gz') as archive:
+            for entry in entries:
+                info = tarfile.TarInfo(entry['name'])
+                kind = entry.get('kind', 'file')
+                data = entry.get('data', b'')
+                info.mode = entry.get('mode', 0o644)
+                if kind == 'dir':
+                    info.type = tarfile.DIRTYPE
+                elif kind == 'link':
+                    info.type, info.linkname = tarfile.SYMTYPE, entry['target']
+                elif kind == 'hard':
+                    info.type, info.linkname = tarfile.LNKTYPE, entry['target']
+                elif kind == 'device':
+                    info.type = tarfile.CHRTYPE
+                else:
+                    info.size = len(data)
+                archive.addfile(info, io.BytesIO(data) if kind == 'file' else None)
+        return path
+
+    def test_an_ordinary_source_tree_is_extracted_with_its_links_and_modes(self):
+        path = self.archive([{'name': 'mesa-1', 'kind': 'dir'}, {'name': 'mesa-1/VERSION', 'data': b'1\n'},
+                             {'name': 'mesa-1/bin/tool.py', 'data': b'#!/usr/bin/env python3\n', 'mode': 0o755},
+                             {'name': 'mesa-1/bin/alias', 'kind': 'link', 'target': 'tool.py'},
+                             {'name': 'mesa-1/src/deep/file.c', 'data': b'int x;\n'}])
+        out = self.folder / 'out'
+        out.mkdir()
+        self.assertEqual(self.build.unpack(path, out, 'mesa-1'), {'members': 5, 'bytes': 32})
+        self.assertEqual((out / 'mesa-1/VERSION').read_bytes(), b'1\n')
+        self.assertEqual(stat.S_IMODE((out / 'mesa-1/bin/tool.py').stat().st_mode), 0o755)
+        self.assertEqual(stat.S_IMODE((out / 'mesa-1/src/deep/file.c').stat().st_mode), 0o644)
+        self.assertEqual(os.readlink(out / 'mesa-1/bin/alias'), 'tool.py')
+        with self.assertRaises(ValueError):          # never over an existing tree
+            self.build.unpack(path, out, 'mesa-1')
+
+    def test_a_member_that_could_leave_the_tree_or_is_not_a_plain_file_stops_everything(self):
+        good = {'name': 'mesa-1/ok', 'data': b'ok'}
+        cases = {
+            'another top folder': [{'name': 'other/x', 'data': b'x'}],
+            'a parent step': [{'name': 'mesa-1/../escape', 'data': b'x'}],
+            'an absolute path': [{'name': '/etc/passwd', 'data': b'x'}],
+            'a dot step': [{'name': 'mesa-1/./x', 'data': b'x'}],
+            'a backslash': [{'name': 'mesa-1/a\\b', 'data': b'x'}],
+            'the same name twice': [{'name': 'mesa-1/x', 'data': b'1'}, {'name': 'mesa-1/x', 'data': b'2'}],
+            'a hard link': [{'name': 'mesa-1/h', 'kind': 'hard', 'target': 'mesa-1/ok'}],
+            'a device': [{'name': 'mesa-1/dev', 'kind': 'device'}],
+            'a link out of the tree': [{'name': 'mesa-1/l', 'kind': 'link', 'target': '../../etc/passwd'}],
+            'an absolute link': [{'name': 'mesa-1/l', 'kind': 'link', 'target': '/etc/passwd'}],
+            'a link to nothing in the archive': [{'name': 'mesa-1/l', 'kind': 'link', 'target': 'missing'}],
+            'a file under a link': [{'name': 'mesa-1/l', 'kind': 'link', 'target': 'ok'}, {'name': 'mesa-1/l/x', 'data': b'x'}],
+            'a file under a file': [{'name': 'mesa-1/ok/x', 'data': b'x'}],
+        }
+        for index, (name, entries) in enumerate(cases.items()):
+            with self.subTest(name):
+                out = self.folder / ('out-%d' % index)
+                out.mkdir()
+                with self.assertRaises(ValueError):
+                    self.build.unpack(self.archive([good] + entries), out, 'mesa-1')
+                self.assertFalse(any(path.is_file() for path in out.rglob('*')), 'something was written before the refusal')
+        self.assertFalse((self.folder / 'escape').exists())
+
+    def test_the_bounds_on_count_and_size_hold(self):
+        out = self.folder / 'out'
+        out.mkdir()
+        with self.assertRaises(ValueError):
+            self.build.unpack(self.archive([]), out, 'mesa-1')
+        with mock.patch.object(self.build, 'UNPACK_MEMBERS', 2), self.assertRaisesRegex(ValueError, '3 members'):
+            self.build.unpack(self.archive([{'name': 'mesa-1/%d' % i, 'data': b'x'} for i in range(3)]), out, 'mesa-1')
+        with mock.patch.object(self.build, 'UNPACK_BYTES', 5), self.assertRaisesRegex(ValueError, '6 bytes'):
+            self.build.unpack(self.archive([{'name': 'mesa-1/a', 'data': b'123456'}]), out, 'mesa-1')
+        with mock.patch.object(self.build, 'UNPACK_MEMBER_BYTES', 5), self.assertRaises(ValueError):
+            self.build.unpack(self.archive([{'name': 'mesa-1/a', 'data': b'123456'}]), out, 'mesa-1')
+        # The pinned Mesa archive is inside the download bound; the first recipe's 96 MB would be close.
+        self.assertGreater(self.build.DOWNLOAD_LIMIT, 2 * package.load_lock()['mesa']['bytes'] - 1)
+
+    def test_a_download_is_kept_only_when_it_is_the_pinned_archive(self):
+        served = b'the archive' * 100
+
+        class Response(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *arguments):
+                return False
+        pin = {'url': 'https://archive.mesa3d.org/mesa-1.tar.xz', 'sha256': hashlib.sha256(served).hexdigest(), 'bytes': len(served)}
+        with mock.patch.object(self.build.urllib.request, 'urlopen', side_effect=lambda request, timeout: Response(served)) as opened:
+            self.assertEqual(self.build.download(pin, self.folder / 'a'), {'bytes': len(served), 'sha256': pin['sha256'], 'url': pin['url']})
+            self.assertEqual(opened.call_args.args[0].full_url, pin['url'])
+            self.assertEqual(self.build.download({key: pin[key] for key in ('url', 'sha256')}, self.folder / 'b')['bytes'], len(served))
+            for change in ({'sha256': 'e' * 64}, {'bytes': len(served) + 1}):
+                with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'Pinned source archive differs'):
+                    self.build.download(dict(pin, **change), self.folder / 'c')
+            with mock.patch.object(self.build, 'DOWNLOAD_LIMIT', 10), self.assertRaisesRegex(ValueError, 'Oversized'):
+                self.build.download(pin, self.folder / 'd')
+
+    def test_a_build_without_a_checksum_in_the_lock_does_not_start(self):
+        for name in ('mesa', 'glslang'):
+            lock = package.load_lock()
+            lock[name]['sha256'] = None
+            with self.subTest(name), mock.patch.object(self.build, 'download', side_effect=AssertionError('fetched without a pin')):
+                with self.assertRaisesRegex(ValueError, 'no checksum for ' + name):
+                    self.build.prepare(lock, self.folder)
 
 
 @unittest.skipUnless(HAVE_RECIPE, 'the recipe is not in this partial checkout')
@@ -362,7 +484,6 @@ class TheProbeRunForReal(unittest.TestCase):
         cls.temporary = tempfile.TemporaryDirectory()
         cls.binary = Path(cls.temporary.name) / 'probe'
         lock = package.load_lock()
-        sys.modules.setdefault('base_build', SimpleNamespace())
         build = load('coh_a8xx_build_for_probe', RECIPE / 'build.py')
         cls.version = package.driver_version(lock)
         command = ['cc', *lock['probe_compile_args'], '-U_FORTIFY_SOURCE', '-I', str(RECIPE / 'test'),

@@ -56,7 +56,7 @@ ZIP_DATE = (2026, 12, 26, 0, 0, 0)
 SOURCE_FILES = ('tools/android/gpu-runtime/a8xx/lock.json', 'tools/android/gpu-runtime/a8xx/Dockerfile',
                 'tools/android/gpu-runtime/a8xx/build.py', 'tools/android/gpu-runtime/a8xx/package.py',
                 'tools/android/gpu-runtime/a8xx/coh-vulkan-gpu-probe-v2.c',
-                'tools/android/gpu-runtime/build.py', 'tools/android/gpu-runtime/base-abi.json',
+                'tools/android/gpu-runtime/base-abi.json',
                 'android/runtime-lock.json')
 
 

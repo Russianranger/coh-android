@@ -2,7 +2,9 @@
 """Inside the pinned Bookworm image: build the KGSL Turnip named in lock.json and its probe.
 
 The Adreno 740 package was built by ../build.py from ../lock.json and is not touched by this
-file; `download` and `unpack` are taken from there unchanged. What is different here:
+file. `download` and `unpack` follow that file's, with wider bounds: the Mesa 26.3.3 archive
+is 92 MB, twice the 26.0.0 one, and that file stops at 96 MB and at 512 MB unpacked. What
+else is different here:
 
 - the Mesa version, the accepted KGSL chip ids and the build options come from this
   folder's lock.json;
@@ -17,14 +19,18 @@ import hashlib
 import json
 import pathlib
 import platform
+import posixpath
 import re
+import shutil
 import subprocess
-import sys
-
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import base_build  # ../build.py, copied beside this file by the Dockerfile
+import tarfile
+import urllib.request
 
 SRC = pathlib.Path(__file__).resolve().parent
+DOWNLOAD_LIMIT = 192 * 1024 * 1024
+UNPACK_MEMBERS = 60000
+UNPACK_BYTES = 1536 * 1024 * 1024
+UNPACK_MEMBER_BYTES = 128 * 1024 * 1024
 EVIDENCE_FILES = ('src/freedreno/common/freedreno_devices.py', 'src/freedreno/vulkan/tu_knl_kgsl.cc',
                   'src/freedreno/drm-shim/freedreno_noop.c')
 EVIDENCE_PATTERN = re.compile(r'0x4405|FD8[0-9]{2}|[Aa]8[0-9]{2}\b|[Aa]8[Xx]{2}|[Gg][Ee][Nn]_?8|UBWC|FD_GPU_ID|chip_id|gpu_id\s*=')
@@ -36,6 +42,76 @@ NOTICE_LIMIT = 256 * 1024
 def run(argv, cwd=None):
     print('+ ' + ' '.join(str(item) for item in argv), flush=True)
     subprocess.run([str(item) for item in argv], cwd=cwd, check=True)
+
+
+def download(pin, destination):
+    """One pinned source archive: its bytes are kept only when the checksum (and the size, when
+    the lock gives one) are the pinned ones."""
+    digest = hashlib.sha256()
+    total = 0
+    request = urllib.request.Request(pin['url'], headers={'User-Agent': 'coh-gpu-package-builder'})
+    with urllib.request.urlopen(request, timeout=120) as response, destination.open('wb') as output:
+        while data := response.read(1024 * 1024):
+            total += len(data)
+            if total > DOWNLOAD_LIMIT:
+                raise ValueError('Oversized source archive')
+            digest.update(data)
+            output.write(data)
+    if digest.hexdigest() != pin['sha256'] or ('bytes' in pin and total != pin['bytes']):
+        raise ValueError('Pinned source archive differs: %d bytes, sha256 %s' % (total, digest.hexdigest()))
+    return dict(bytes=total, sha256=digest.hexdigest(), url=pin['url'])
+
+
+def unpack(path, output, source_root):
+    """Extract an authenticated source archive member by member: regular files, folders and
+    links that stay inside the one top folder; links are made after every regular file."""
+    output = output.resolve()
+    root = output / source_root
+    if root.exists() or root.is_symlink():
+        raise ValueError('Fresh source directory required')
+    with tarfile.open(path) as archive:
+        members = archive.getmembers()
+        if not 0 < len(members) <= UNPACK_MEMBERS or sum(m.size for m in members) > UNPACK_BYTES:
+            raise ValueError('Excessive source archive expansion: %d members, %d bytes'
+                             % (len(members), sum(m.size for m in members)))
+        names = {}
+        for member in members:
+            name = member.name.rstrip('/')
+            parts = pathlib.PurePosixPath(name).parts
+            if (not parts or parts[0] != source_root or name.startswith('/') or
+                    '\\' in name or '\x00' in name or posixpath.normpath(name) != name or
+                    any(part in ('.', '..') for part in name.split('/')) or
+                    name in names or not (member.isreg() or member.isdir() or member.issym()) or
+                    member.size < 0 or member.size > UNPACK_MEMBER_BYTES):
+                raise ValueError('Unsafe source archive member: ' + repr(name)[:200])
+            names[name] = member
+        for name, member in names.items():
+            for parent in pathlib.PurePosixPath(name).parents:
+                if str(parent) in names and not names[str(parent)].isdir():
+                    raise ValueError('Source archive descends through a file or link')
+            if member.issym():
+                target = member.linkname
+                resolved = posixpath.normpath(posixpath.join(posixpath.dirname(name), target))
+                if (not target or target.startswith('/') or '\\' in target or '\x00' in target or
+                        resolved.split('/')[0] != source_root or resolved not in names):
+                    raise ValueError('Escaping or missing source archive link: ' + repr(name)[:200])
+        for name, member in names.items():
+            destination = output / name
+            if member.isdir():
+                destination.mkdir(parents=True, exist_ok=True)
+            elif member.isreg():
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                with archive.extractfile(member) as source, destination.open('xb') as target:
+                    shutil.copyfileobj(source, target, length=1024 * 1024)
+                if destination.stat().st_size != member.size:
+                    raise ValueError('Truncated source archive member')
+                destination.chmod(0o755 if member.mode & 0o111 else 0o644)
+        for name, member in names.items():
+            if member.issym():
+                destination = output / name
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.symlink_to(member.linkname)
+    return dict(members=len(names), bytes=sum(m.size for m in names.values()))
 
 
 def chip_ids(lock):
@@ -103,14 +179,15 @@ def notices(mesa, lock):
 def prepare(lock, work):
     """Sources downloaded against their pins and unpacked; glslang built and installed."""
     sources = {}
+    for name in ('glslang', 'mesa'):      # both pins before the first byte is fetched
+        if not re.fullmatch('[0-9a-f]{64}', str(lock[name].get('sha256'))):
+            raise ValueError('lock.json has no checksum for ' + name + '; run the workflow in discover mode first')
     for name in ('glslang', 'mesa'):
         pin = lock[name]
-        if not re.fullmatch('[0-9a-f]{64}', str(pin.get('sha256'))):
-            raise ValueError('lock.json has no checksum for ' + name + '; run the workflow in discover mode first')
         path = work / (name + ('.tar.gz' if name == 'glslang' else '.tar.xz'))
         wanted = {key: pin[key] for key in ('url', 'sha256', 'bytes') if pin.get(key) is not None}
-        sources[name] = base_build.download(wanted, path)
-        base_build.unpack(path, work, name + '-' + pin['version'])
+        sources[name] = download(wanted, path)
+        sources[name]['unpacked'] = unpack(path, work, name + '-' + pin['version'])
     glslang = work / ('glslang-' + lock['glslang']['version'])
     run(['cmake', '-S', glslang, '-B', work / 'glslang-build', '-G', 'Ninja',
          '-DCMAKE_BUILD_TYPE=Release', '-DENABLE_OPT=OFF', '-DBUILD_TESTING=OFF', '-DGLSLANG_TESTS=OFF'])

@@ -10,8 +10,8 @@
   "mesa": {
     "version": "26.3.3",
     "url": "https://archive.mesa3d.org/mesa-26.3.3.tar.xz",
-    "bytes": null,
-    "sha256": null
+    "bytes": 91813132,
+    "sha256": "36d5dd6f96244ceb3ab27e93cd20da63c8c57800151d032955d4d7adc81df025"
   },
   "glslang": {
     "version": "15.1.0",
