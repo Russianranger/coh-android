@@ -4,7 +4,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import VERSION, client, measure, options, report
+from . import VERSION, client, measure, options, primalist, report
 from .common import HOME, LOGS, RUN, OnlyOne, Problem, State, log_to, note, progress, require, say, seconds
 from .pg import Database
 from .servers import Servers
@@ -73,7 +73,7 @@ class Clock:
 
 def installed():
     steps = State().steps
-    return all(name in steps for name in ('wine', 'postgres', 'programs', 'data', 'paths', 'market', 'client', 'first start'))
+    return all(name in steps for name in ('wine', 'postgres', 'programs', 'data', 'primalist', 'paths', 'market', 'client', 'first start'))
 
 
 class Backstage:
@@ -170,6 +170,7 @@ def play(*, effects=False, fps_cap=0, vsync=False, windowed=False, screen=None, 
         rows = sampler.finish() if sampler else []
         try:
             heroes = [f'{name}, level {level}' for _, name, level in back.database.heroes()]
+            options.remember(back.database.has_class(primalist.CLASS))
         except Exception as error:
             note(f'reading the heroes: {error}')
         saved = back.stop()

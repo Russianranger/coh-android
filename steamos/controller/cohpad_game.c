@@ -11,7 +11,8 @@
 // Environment, set by the launcher (coh/client.py):
 //   COH_PAD=0            no controller layer
 //   COH_PAD_DIR          the folder of the layout files (as the Thor's: consoleport.json for all
-//                        heroes, consoleport-hero-ID.json for one). A changed file is taken at once
+//                        heroes, consoleport-hero-ID.json for one). A changed file is taken at once;
+//                        the button editor writes them
 //   COH_KEYBOARD_FILE    made when the player wants to type: the launcher opens Steam's keyboard
 //   COH_PAD_ALONE=1      Gaming Mode: no other window is there to have the player
 //   COH_PAD_TRACE        for tests: the log says where the controller's pointer is
@@ -180,6 +181,7 @@ static void look_at_pad(CpPad *pad)
 
 static CpInput s_input;
 static CpView s_view;
+static CpEdit s_edit;
 // The pointer as long as the controller is the last thing that was used: a place the game keeps and draws itself
 // (UI/uiCursor.c). Under Wayland and gamescope only the compositor moves the system's pointer.
 static struct {
@@ -232,12 +234,15 @@ static void want_keyboard(void)
 
 int cohPadPointer(int *x, int *y)
 {
+    int width = 1, height = 1;
     if (!s_pointer.on)
         return 0;
+    if (s_edit.open)            // the editor has no use for it: into the corner, where nothing of it is seen
+        windowClientSize(&width, &height);
     if (x)
-        *x = (int)s_pointer.x;
+        *x = s_edit.open ? width - 1 : (int)s_pointer.x;
     if (y)
-        *y = (int)s_pointer.y;
+        *y = s_edit.open ? height - 1 : (int)s_pointer.y;
     return 1;
 }
 
@@ -735,6 +740,13 @@ static FILETIME changed(const char *path)
     return GetFileAttributesExA(path, GetFileExInfoStandard, &data) ? data.ftLastWriteTime : never;
 }
 
+static void built_in(CpLayout *layout)
+{
+    cpLayoutDefault(layout);
+    layout->scale = 0.85f;      // the PC's windows stay around the buttons: the power tray is right below them
+    layout->y = -0.085f;
+}
+
 static int read_layout(const char *path, CpLayout *layout)
 {
     static char text[CP_LAYOUT_MAX];
@@ -778,12 +790,201 @@ static void look_at_layouts(int hero, unsigned now)
     s_layouts.own = own_time;
     if ((own_time.dwHighDateTime && read_layout(own, &layout)) || (all_time.dwHighDateTime && read_layout(all, &layout)))
         printf("COH_PAD_V1 layout for hero %d read\n", hero);
-    else {
-        cpLayoutDefault(&layout);
-        layout.scale = 0.85f;       // the PC's windows stay around the buttons: the power tray is right below them
-        layout.y = -0.085f;
-    }
+    else
+        built_in(&layout);
     cpInputLayout(&s_input, &layout);
+}
+
+// ---- the button editor (cohpad_edit.c) ---------------------------------------------------------
+
+// The layouts another hero can take over, as the Thor app lists them: the one for all, then those of single heroes with
+// the names kept in consoleport-heroes.txt ("ID name", a line each). Read when the editor opens.
+enum { OTHERS = 64 };
+static struct { int hero[OTHERS]; char name[OTHERS][48]; int count; } s_others;
+static int s_edit_hero;
+
+static void hero_names(char *text, int size)
+{
+    char path[MAX_PATH];
+    DWORD length = 0;
+    HANDLE file;
+    text[0] = 0;
+    if (snprintf(path, sizeof(path), "%s\\consoleport-heroes.txt", s_layouts.folder) >= (int)sizeof(path))
+        return;
+    file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE)
+        return;
+    if (!ReadFile(file, text, size - 1, &length, NULL))
+        length = 0;
+    CloseHandle(file);
+    text[length] = 0;
+}
+
+// The line "ID name" of a hero, without its end; NULL when there is none.
+static const char *line_of(const char *names, int hero, int *length)
+{
+    while (*names) {
+        const char *end = names + strcspn(names, "\r\n");
+        if (atoi(names) == hero) {
+            *length = (int)(end - names);
+            return names;
+        }
+        names = end + strspn(end, "\r\n");
+    }
+    return NULL;
+}
+
+static void look_for_others(int hero)
+{
+    static char names[8192];
+    char path[MAX_PATH];
+    WIN32_FIND_DATAA found;
+    HANDLE search;
+    int i, j;
+    s_others.count = 0;
+    if (layout_path(path, sizeof(path), 0) && changed(path).dwHighDateTime) {
+        s_others.hero[0] = 0;
+        snprintf(s_others.name[s_others.count++], sizeof(s_others.name[0]), "The buttons saved for all heroes");
+    }
+    if (snprintf(path, sizeof(path), "%s\\consoleport-hero-*.json", s_layouts.folder) >= (int)sizeof(path))
+        return;
+    hero_names(names, sizeof(names));
+    search = FindFirstFileA(path, &found);
+    if (search == INVALID_HANDLE_VALUE)
+        return;
+    do {
+        int number = atoi(found.cFileName + strlen("consoleport-hero-")), length = 0;
+        const char *line = line_of(names, number, &length), *name = line ? strchr(line, ' ') : NULL;
+        if (number <= 0 || number == hero || s_others.count == OTHERS)
+            continue;
+        for (i = s_others.count++; i > 0 && s_others.hero[i - 1] > number; i--) {   // by number, as they were made
+            s_others.hero[i] = s_others.hero[i - 1];
+            memcpy(s_others.name[i], s_others.name[i - 1], sizeof(s_others.name[0]));
+        }
+        j = name && name < line + length ? length - (int)(name + 1 - line) : 0;
+        s_others.hero[i] = number;
+        if (j > 0)
+            snprintf(s_others.name[i], sizeof(s_others.name[0]), "%.*s", j, name + 1);
+        else
+            snprintf(s_others.name[i], sizeof(s_others.name[0]), "Hero %d", number);
+    } while (FindNextFileA(search, &found));
+    FindClose(search);
+}
+
+static int edit_power(void *user, int index, char *set, char *name, int size)
+{
+    (void)user;
+    return cohPadHas(index, set, name, size);
+}
+
+static int edit_other(void *user, int index, char *name, int size, CpLayout *layout)
+{
+    char path[MAX_PATH];
+    (void)user;
+    if (index < 0 || index >= s_others.count)
+        return 0;
+    snprintf(name, size, "%s", s_others.name[index]);
+    return !layout || (layout_path(path, sizeof(path), s_others.hero[index]) && read_layout(path, layout));
+}
+
+static void edit_first(void *user, CpLayout *layout)
+{
+    (void)user;
+    built_in(layout);
+}
+
+// Beside its place and then moved there: a file is whole or it is the one from before.
+static int write_whole(const char *path, const char *text, int length)
+{
+    char beside[MAX_PATH + 8];
+    DWORD written = 0;
+    HANDLE file;
+    int good;
+    snprintf(beside, sizeof(beside), "%s.new", path);
+    file = CreateFileA(beside, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE)
+        return 0;
+    good = WriteFile(file, text, length, &written, NULL) && (int)written == length && FlushFileBuffers(file);
+    CloseHandle(file);
+    good = good && MoveFileExA(beside, path, MOVEFILE_REPLACE_EXISTING);
+    if (!good)
+        DeleteFileA(beside);
+    return good;
+}
+
+static void remember_name(int hero, const char *name)
+{
+    static char names[8192], text[8300];
+    char path[MAX_PATH], *old;
+    int length = 0;
+    hero_names(names, sizeof(names));
+    old = (char *)line_of(names, hero, &length);
+    if (old) {
+        const char *rest = old + length;
+        rest += strspn(rest, "\r\n");
+        memmove(old, rest, strlen(rest) + 1);
+    }
+    length = snprintf(text, sizeof(text), "%s%s%d %.40s\n", names, names[0] && names[strlen(names) - 1] != '\n' ? "\n" : "", hero, name);
+    if (length > 0 && length < (int)sizeof(text) && snprintf(path, sizeof(path), "%s\\consoleport-heroes.txt", s_layouts.folder) < (int)sizeof(path))
+        write_whole(path, text, length);
+}
+
+static int edit_save(void *user, const CpLayout *layout, int everyone)
+{
+    static char text[CP_LAYOUT_MAX];
+    char path[MAX_PATH];
+    int length = cpLayoutText(layout, text, sizeof(text)), good;
+    (void)user;
+    good = length && layout_path(path, sizeof(path), s_edit_hero) && write_whole(path, text, length)
+        && (!everyone || (layout_path(path, sizeof(path), 0) && write_whole(path, text, length)));
+    printf("COH_PAD_V1 layout for hero %d%s %s\n", s_edit_hero, everyone ? " and for all" : "", good ? "saved" : "could not be saved");
+    if (!good)
+        return 0;
+    remember_name(s_edit_hero, s_edit.hero);
+    s_layouts.looked = GetTickCount() - 1000;       // look_at_layouts reads it at once
+    cpInputHint(&s_input, "Saved");
+    return 1;
+}
+
+void cohPadEdit(void)
+{
+    static const CpEditHost host = { NULL, edit_power, edit_other, edit_first, edit_save };
+    Entity *e = playerPtr();
+    if (!s_input.in_world || !e || e->db_id <= 0 || !s_layouts.folder[0])
+        return;
+    s_edit_hero = e->db_id;
+    look_for_others(s_edit_hero);
+    cpEditOpen(&s_edit, &host, &s_input.layout, s_layouts.own.dwHighDateTime ? 2 : s_layouts.all.dwHighDateTime ? 1 : 0, e->name);
+}
+
+int cohPadEditing(void) { return s_edit.open; }
+
+// The editor takes everything the player does. What is left for the game: a controller nobody touches.
+static void edit_frame(CpPad *pad, unsigned now)
+{
+    int x, y, wheel, came = inpPadTake(&wheel);
+    cpEditFrame(&s_edit, pad, now);
+    if (came & 2 && s_edit.open)
+        cpEditBack(&s_edit);
+    if (came & 1 && s_edit.open && !s_pointer.on) {
+        inpMousePos(&x, &y);
+        cpEditClick(&s_edit, (float)x, (float)y);
+    }
+    if (wheel && s_edit.open)
+        cpEditWheel(&s_edit, wheel > 0);
+    if (s_trace) {
+        static int page = -1, row = -1;
+        if (page != (s_edit.open ? (int)s_edit.page : -1) || row != s_edit.row[s_edit.page]) {
+            page = s_edit.open ? (int)s_edit.page : -1;
+            row = s_edit.row[s_edit.page];
+            printf("COH_PAD_V1 editor page %d row %d group %d\n", page, row, s_edit.group);
+        }
+    }
+    if (s_edit.open) {
+        pad->buttons = 0;
+        pad->lx = pad->ly = pad->rx = pad->ry = pad->lt = pad->rt = 0;
+    } else
+        cpInputWait(&s_input, pad);     // the button that closed it is still down
 }
 
 // The first time a hero is played with a controller, and never again, whatever the player changes later:
@@ -896,8 +1097,10 @@ void cohPadFrame(int focus)
     world.in_world = e && e->pl && e->pchar && !shell_menu() && game_state.game_mode == SHOW_GAME;
     look_at_windows(world.in_world, GetTickCount(), &wanting, &world.windows);
     world.dialog = world.in_world && (wanting || windowUp(WDW_DIALOG) || contextMenu_IsActive());
-    world.answer = world.in_world ? world.dialog && (windowUp(WDW_DIALOG) || windowUp(WDW_DEATH))
-                                  : dialogInQueue(NULL, NULL, NULL);
+    if (question_up())
+        world.answer = dialogTakesYesNo() == 1 ? CP_ASKS : dialogTakesYesNo() ? CP_TELLS : CP_CHOICE;
+    else if (world.in_world && windowUp(WDW_DEATH))
+        world.answer = CP_ASKS;
     world.chat = world.in_world && chat_mode();
     windowClientSize(&width, &world.height);
     look_at_layouts(world.in_world && e->db_id > 0 ? e->db_id : 0, GetTickCount());
@@ -911,9 +1114,16 @@ void cohPadFrame(int focus)
             printf("COH_PAD_V1 first input\n");    // for the launcher's report: a layout for mouse and keyboard sends nothing here
         used = 1;
     }
+    if (s_edit.open && (!world.in_world || e->db_id != s_edit_hero))
+        s_edit.open = 0;        // the zone or the server is gone: the game needs its mouse and keys
+    if (s_edit.open) {
+        edit_frame(&pad, GetTickCount());
+        world.dialog = s_edit.open;     // no mouse look, and the pointer is free
+    }
     cpInputFrame(&s_input, &pad, &world, GetTickCount(), last.QuadPart ? (float)((double)(now.QuadPart - last.QuadPart) / frequency.QuadPart) : 0);
     last = now;
-    settle_pointer(GetTickCount());
+    if (!s_edit.open)
+        settle_pointer(GetTickCount());
     if (world.in_world)
         start_chat();
     for (i = 0; i < CP_BUTTONS; i++)
@@ -973,26 +1183,55 @@ int cohPadActive(void) { return s_on == 1 && s_input.connected; }
 
 // ---- drawing -----------------------------------------------------------------------------------
 
-enum { SHAPES = 400, DEEPEST = 8 };     // under every window of the game (those begin at 10)
+enum { SHAPES = 800, KEPT = 150, DEEPEST = 8 };     // under every window of the game (those begin at 10)
 static const float s_ring_depth = 19000;     // over every window (10 + 100 for each one below it, uiWindows.c), under the pointer
 
 typedef struct Shape { char kind; short a, b; int c; const char *name; AtlasTex *tex; } Shape;
-static struct { Shape list[SHAPES]; int count, made; float depth; } s_shapes;
+// frugal: the display is only shown to choose its size (the button editor): no new shapes for every step of it.
+static struct { Shape list[SHAPES]; int count, made, frugal; float depth; } s_shapes;
 
-// The sprite of a shape, made the first time it is needed. At most a few a frame: an icon takes a
-// millisecond, and the first frame needs sixty.
-static AtlasTex *shape(char kind, int a, int b, int c, const char *name)
+static float apart(float a, float b) { return fabsf(logf(fmaxf(a, 0.1f) / fmaxf(b, 0.1f))); }
+
+// How much a shape differs from another one that could stand in for it, stretched. Below 0: it cannot.
+static float differs(const Shape *s, char kind, int a, int b, int c, const char *name)
+{
+    if (s->kind != kind || s->name != name)
+        return -1;
+    switch (kind) {
+    case 'd': case 's': case 'i': return apart(s->a, (float)a);
+    case 'c': return !s->b != !b ? -1 : apart(s->a, (float)a) + apart((float)s->c / s->a, (float)c / a);
+    case 'p': return apart(s->a, (float)a) + abs(s->c - c) / 16.f;
+    case 'w': return s->b != b ? -1 : apart(s->a, (float)a) + abs(s->c - c) / 100.f;
+    default: return apart((float)(s->c & 0xffff), (float)(c & 0xffff)) + apart((float)(s->c >> 16), (float)(c >> 16));
+    }
+}
+
+// The sprite of a shape, made the first time it is needed. At most a few a frame: an icon takes a millisecond, and the
+// first frame needs sixty. The game never gives a sprite back, so of new sizes not every one is made: until then, and
+// when most of the places are taken, one of another size stands in.
+static const Shape *shape(char kind, int a, int b, int c, const char *name)
 {
     static unsigned char pixels[4 * 400 * 400];
     int i, w = a, h = kind == 'b' || kind == 'f' ? b : a;
+    const Shape *alike = NULL;
+    float least = 0;
     Shape *s;
     for (i = 0; i < s_shapes.count; i++) {
         s = &s_shapes.list[i];
         if (s->kind == kind && s->a == a && s->b == b && s->c == c && s->name == name)
-            return s->tex;
+            return s;
     }
+    for (i = 0; i < s_shapes.count; i++) {
+        float other = differs(&s_shapes.list[i], kind, a, b, c, name);
+        if (s_shapes.list[i].tex && other >= 0 && (!alike || other < least)) {
+            alike = &s_shapes.list[i];
+            least = other;
+        }
+    }
+    if (alike && (s_shapes.frugal || s_shapes.count >= SHAPES - KEPT))
+        return alike;
     if (s_shapes.count == SHAPES || s_shapes.made >= 12 || w < 1 || h < 1 || w > 400 || h > 400)
-        return NULL;
+        return alike;
     switch (kind) {
     case 'd': cpShapeDisc(pixels, a); break;
     case 'c': cpShapeCircle(pixels, a, c / 16.f, b); break;
@@ -1012,7 +1251,7 @@ static AtlasTex *shape(char kind, int a, int b, int c, const char *name)
     s->name = name;
     // Not PIX_NO_VFLIP: it turns only pictures of more than 30 pixels upside down (textureatlasPrivate.h).
     s->tex = atlasGenTexture(pixels, w, h, PIX_RGBA, "cohpad");
-    return s->tex;
+    return s;
 }
 
 static int rgba(unsigned argb) { return (int)(argb << 8 | argb >> 24); }
@@ -1024,9 +1263,11 @@ static void put(AtlasTex *tex, float x, float y, float scale_x, float scale_y, u
                           0, 0, 1, 1, angle, 0, NULL, SSO_SCALE_NONE, H_ALIGN_LEFT, V_ALIGN_TOP);
 }
 
-static void put_round(AtlasTex *tex, float x, float y, int side, unsigned color)
+static void put_round(const Shape *s, float x, float y, int side, unsigned color)
 {
-    put(tex, floorf(x - side / 2.f + 0.5f), floorf(y - side / 2.f + 0.5f), 1, 1, color, 0);
+    float scale = s ? (float)side / s->a : 1;
+    if (s)
+        put(s->tex, floorf(x - side / 2.f + 0.5f), floorf(y - side / 2.f + 0.5f), scale, scale, color, 0);
 }
 
 // An even number of pixels, but not 32, 64, 128 or 256: a picture of just that size stays black, because the
@@ -1067,10 +1308,11 @@ static void draw_pie(void *u, float x, float y, float radius, float part, unsign
 }
 
 // A box of any size from one small picture: its corners as they are, the rest stretched.
-static void nine(AtlasTex *tex, int side, float corner, float x, float y, float w, float h, unsigned color)
+static void nine(const Shape *s, int side, float corner, float x, float y, float w, float h, unsigned color)
 {
-    float cut = ceilf(corner) + 1, part = cut / side;
+    float cut = ceilf(corner) + 1, part = !s ? 0 : s->a == side ? cut / side : (ceilf((s->c & 0xffff) / 16.f) + 1) / s->a;
     float xs[4], ys[4], us[4] = { 0, part, 1 - part, 1 };
+    AtlasTex *tex = s ? s->tex : NULL;
     int i, j;
     if (!tex)
         return;
@@ -1109,14 +1351,10 @@ static void draw_frame(void *u, float x, float y, float w, float h, float corner
 static void draw_wedge(void *u, float x, float y, float inner, float outer, int eighth, int line, unsigned color)
 {
     int side = even(2 * outer + 2);
-    float scale = 1;
+    const Shape *s = shape('w', side < 400 ? side : 400, line ? 2 : 0, (int)(inner / outer * 1000), NULL);  // on a large screen one of 400, enlarged
     (void)u;
-    if (side > 400) {               // a large screen: one of 400, enlarged
-        scale = side / 400.f;
-        side = 400;
-    }
-    put(shape('w', side, line ? 2 : 0, (int)(inner / outer * 1000), NULL), x - side * scale / 2, y - side * scale / 2, scale, scale,
-        color, eighth * 3.14159265f / 4);
+    if (s)
+        put(s->tex, x - side / 2.f, y - side / 2.f, (float)side / s->a, (float)side / s->a, color, eighth * 3.14159265f / 4);
 }
 
 static void draw_icon(void *u, const char *name, float x, float y, float size, float width, unsigned color)
@@ -1153,15 +1391,17 @@ static void draw_text(void *u, const char *words, float x, float y, float size, 
 {
     float scale;
     TTDrawContext *before = font_get(), *context = letters(size, &scale);
-    int top = font_color_get_top(), bottom = font_color_get_bottom();
+    int top = font_color_get_top(), bottom = font_color_get_bottom(), center = CENTER_X;
     (void)u;
     font(context);
+    if (flags & CP_LEFT_ALIGN)
+        center = 0;
     if (flags & CP_SHADOW) {
         font_color(rgba((color & 0xff000000) >> 1 & 0xff000000), rgba((color & 0xff000000) >> 1 & 0xff000000));
-        cprntEx(floorf(x + 1.5f), floorf(y + 1.5f), s_shapes.depth, scale, scale, CENTER_X | NO_MSPRINT | NO_PREPEND, "%s", words);
+        cprntEx(floorf(x + 1.5f), floorf(y + 1.5f), s_shapes.depth, scale, scale, center | NO_MSPRINT | NO_PREPEND, "%s", words);
     }
     font_color(rgba(color), rgba(color));
-    cprntEx(floorf(x + 0.5f), floorf(y + 0.5f), s_shapes.depth, scale, scale, CENTER_X | NO_MSPRINT | NO_PREPEND, "%s", words);
+    cprntEx(floorf(x + 0.5f), floorf(y + 0.5f), s_shapes.depth, scale, scale, center | NO_MSPRINT | NO_PREPEND, "%s", words);
     font(before);
     font_color(top, bottom);
 }
@@ -1178,11 +1418,11 @@ void cohPadDraw(void)
     CpCanvas here = canvas;
     CpSpot edges;
     Entity *e = playerPtr();
-    int width = 0, height = 0, tray, slot, unscaled;
+    int width = 0, height = 0, tray, slot, unscaled, editing = s_edit.open && s_input.in_world;
     const char *message = s_message;
 
     s_message = NULL;
-    if ((!message && (s_on != 1 || !s_input.connected)) || loadingScreenVisible())
+    if ((!message && !editing && (s_on != 1 || !s_input.connected)) || loadingScreenVisible())
         return;
     windowClientSize(&width, &height);
     here.width = (float)width;
@@ -1197,15 +1437,19 @@ void cohPadDraw(void)
     }
     s_view.hero_list = isMenu(MENU_LOGIN);
     s_shapes.made = 0;
+    s_shapes.frugal = editing && s_edit.page == CP_EDIT_SHOWN;
     s_shapes.depth = s_input.ring >= 0 ? s_ring_depth : s_input.in_world ? DEEPEST : s_ring_depth;
     unscaled = is_scrn_scaling_disabled();
     set_scrn_scaling_disabled(1);
     if (message) {
         s_shapes.depth = s_ring_depth;
         cpHudMessage(&here, message, 66);
+    } else if (editing) {
+        s_shapes.depth = s_ring_depth;
+        cpEditDraw(&s_edit, &here, &s_view);
     } else
         cpHudDraw(&here, &s_input, &s_view);
-    if (!message && s_input.in_world && s_input.dialog && front_edges(front(), &edges)) {
+    if (!message && !editing && s_input.in_world && s_input.dialog && front_edges(front(), &edges)) {
         s_shapes.depth = s_ring_depth;
         cpHudHelp(&here, &s_input, edges.left, edges.top, edges.right, edges.bottom);
     }

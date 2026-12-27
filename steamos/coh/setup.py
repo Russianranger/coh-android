@@ -12,7 +12,7 @@ import time
 import zipfile
 from pathlib import Path
 
-from . import VERSION, fetch, hero, paths, servers, unpack
+from . import VERSION, fetch, hero, paths, primalist, servers, unpack
 from .common import (APP, CLIENT, HOME, LOGS, PGSQL, RUN, SERVER, WINE, OnlyOne, State, log_to, note, pins, progress,
                      remove_tree, require, say, seconds, size)
 from .session import Backstage, Clock, Interrupted, Signals, desktop_folder
@@ -231,6 +231,11 @@ def install_data(chosen):
         shutil.copyfileobj(io.BufferedReader(Raw(window), 1024 * 1024), out)
 
 
+def install_primalist(chosen):
+    count = primalist.install(fetch.path_of(chosen['app']))
+    progress(f'  the Primalist: {count} files', last=True)
+
+
 def install_paths(chosen):
     """Atlas Park's and Kings Row's path maps are in the game data, all others in packs of their own."""
     count = paths.build([fetch.path_of(chosen[name]) for name in ('base', 'zones', *PATH_PACKS)])
@@ -280,6 +285,7 @@ def first_start(state):
             else:
                 name = hero.make(back, logs)
                 clock.lap(f'Atlas Park, first time, and a ready-made hero, {name}')
+            require(primalist.compiled(), 'The zone server did not take the Primalist in. The log is in ' + str(logs))
         except Interrupted:
             raise KeyboardInterrupt from None
         finally:
@@ -349,7 +355,9 @@ def install():
     step(state, 'postgres', key(chosen['postgres']['sha256']), lambda: install_postgres(chosen['postgres']))
     step(state, 'programs', key(chosen['app']['sha256']), lambda: install_programs(chosen))
     if step(state, 'data', data_key, lambda: install_data(chosen)):
-        state.forget('client', 'first start')
+        state.forget('primalist', 'client', 'first start')
+    if step(state, 'primalist', key(chosen['app']['sha256']), lambda: install_primalist(chosen)):
+        state.forget('first start')     # the lists it is in are made there
     step(state, 'paths', paths_key, lambda: install_paths(chosen))
     step(state, 'market', key(chosen['app']['sha256']), lambda: install_market(chosen))
     step(state, 'client', key(chosen['client']['sha256']), lambda: install_client(chosen))

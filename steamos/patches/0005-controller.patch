@@ -1,8 +1,8 @@
 diff --git a/Game/CMakeLists.txt b/Game/CMakeLists.txt
-index 59efb3e..46cac51 100644
+index 59efb3e..f3207ba 100644
 --- a/Game/CMakeLists.txt
 +++ b/Game/CMakeLists.txt
-@@ -491,6 +491,12 @@ set(Game_SOURCES
+@@ -491,6 +491,13 @@ set(Game_SOURCES
  	src/UI/uiInvent.c
  	src/UI/uiInventory.c
  	src/UI/uiKeybind.c
@@ -10,6 +10,7 @@ index 59efb3e..46cac51 100644
 +	src/pad/cohpad_input.c
 +	src/pad/cohpad_spots.c
 +	src/pad/cohpad_hud.c
++	src/pad/cohpad_edit.c
 +	src/pad/cohpad_shapes.c
 +	src/pad/cohpad_game.c
  	src/UI/uiKeymapping.c
@@ -157,10 +158,29 @@ index 3c17dd2..3dbda69 100644
          int x, y;
          inpMousePos( &x, &y );
 diff --git a/Game/src/UI/uiDialog.c b/Game/src/UI/uiDialog.c
-index 559990f..fa45047 100644
+index 559990f..9dbe499 100644
 --- a/Game/src/UI/uiDialog.c
 +++ b/Game/src/UI/uiDialog.c
-@@ -1489,7 +1489,7 @@ void displayDialogQueue()
+@@ -433,6 +433,18 @@ void dialogYesNo( int yesno )
+     }
+ }
+ 
++// PC build (steamos/patches 0005): what dialogYesNo above would do to the question in front: 0 nothing, it has answers of
++// its own, only to be clicked; 1 say yes or no to it; 2 close it, it has only an "OK"
++int dialogTakesYesNo( void )
++{
++    int i;
++    for( i = 0; i < eaSize(&dialogQueue); i++ )
++        if( !(dialogQueue[i]->flags & DLGFLAG_GAME_ONLY) || !shell_menu() )
++            return dialogQueue[i]->type == DIALOG_YES_NO || dialogQueue[i]->type == DIALOG_ACCEPT_CANCEL ? 1
++                 : dialogQueue[i]->type == DIALOG_OK || dialogQueue[i]->type == DIALOG_SINGLE_RESPONSE ? 2 : 0;
++    return 1;
++}
++
+ //
+ //
+ void dialogAnswer( const char * text )
+@@ -1489,7 +1501,7 @@ void displayDialogQueue()
  
      BuildCBox( &box, wx, wy, winwd, winht );
  
@@ -169,6 +189,44 @@ index 559990f..fa45047 100644
          collisions_off_for_rest_of_frame = TRUE;
  }
  
+diff --git a/Game/src/UI/uiDock.c b/Game/src/UI/uiDock.c
+index 1613114..1eaef02 100644
+--- a/Game/src/UI/uiDock.c
++++ b/Game/src/UI/uiDock.c
+@@ -24,6 +24,7 @@
+ #include "cmdparse/cmdgame.h"
+ #include "account/AccountData.h"
+ #include "player/inventory_client.h"
++#include "pad/cohpad_game.h"
+ 
+ //------------------------------------------------------------------------------------------------------
+ // Init ////////////////////////////////////////////////////////////////////////////////////////////////
+@@ -93,6 +94,17 @@ static void dockRunCommand(void* command)
+     cmdParse((char*)command);
+ }
+ 
++// PC build (steamos/patches 0005): the button editor (pad/cohpad_edit.c), as long as there is a controller
++static int dock_hasController(void * data)
++{
++    return cohPadActive() ? CM_AVAILABLE : CM_HIDE;
++}
++
++static void dock_controllerButtons(void * data)
++{
++    cohPadEdit();
++}
++
+ void addChannelWindowToMenu(ContextMenu *menu)
+ {
+     contextMenu_addCode(menu, dockwindow_usingChatServer, NULL,    channelWindowOpen, NULL, "CMChannelWindow", NULL );    
+@@ -148,6 +160,7 @@ static void initDock()
+     contextMenu_addCode(     dockContext, dockwindow_usingChatServer,    0,                                    displayChatHandleDialog,    0,                                    "CMChatHandle",        0);    
+     contextMenu_addCode(     dockContext, alwaysAvailable,                &windowNums[WDW_LOYALTY_TREE],        dockwindow_open,            &windowNums[WDW_LOYALTY_TREE],        "CMLoyaltyTreeWindow",    0);
+     contextMenu_addCode(     dockContext, alwaysAvailable,                &windowNums[WDW_OPTIONS],            dockwindow_open,            &windowNums[WDW_OPTIONS],            "CMOptionsMenu",    0);
++    contextMenu_addCode(     dockContext, dock_hasController,            0,                                    dock_controllerButtons,        0,                                    "Controller Buttons",    0);
+     contextMenu_addCode(     dockContext, alwaysAvailable,                &windowNums[WDW_PETITION],            dockwindow_open,            &windowNums[WDW_PETITION],            "CMSupport",        0);
+     contextMenu_addCode(     dockContext, alwaysAvailable,                &windowNums[WDW_QUIT],                dockwindow_open,            &windowNums[WDW_QUIT],                "CMQuitWindow",        0);
+ }
 diff --git a/Game/src/UI/uiGame.c b/Game/src/UI/uiGame.c
 index 003c24c..8cbecf3 100644
 --- a/Game/src/UI/uiGame.c
@@ -213,7 +271,7 @@ index 003c24c..8cbecf3 100644
  
      handleCursor();
 diff --git a/Game/src/UI/uiInput.c b/Game/src/UI/uiInput.c
-index 97a97c8..6dc4917 100644
+index 97a97c8..aae2102 100644
 --- a/Game/src/UI/uiInput.c
 +++ b/Game/src/UI/uiInput.c
 @@ -5,6 +5,8 @@
@@ -225,7 +283,7 @@ index 97a97c8..6dc4917 100644
  #include "UI/uiGame.h"
  #include "UI/sprite/sprite_base.h"
  #include "cmdparse/cmdcommon.h"
-@@ -306,10 +308,25 @@ int mouseDoubleClickHit( CBox *box, int button )
+@@ -306,11 +308,26 @@ int mouseDoubleClickHit( CBox *box, int button )
  
  // returns true if the mouse did collide
  //
@@ -246,11 +304,13 @@ index 97a97c8..6dc4917 100644
  {
      float xp, yp;
  
+-      if( entDebugMenuVisible() || control_state.canlook ||
 +    if( !s_quiet )
 +        cohPadSpot( NULL, box->left, box->top, box->right, box->bottom );
-       if( entDebugMenuVisible() || control_state.canlook ||
++      if( entDebugMenuVisible() || control_state.canlook || cohPadEditing() ||
              collisions_off_for_rest_of_frame || gWindowDragging || gScrollBarDragging )
          return FALSE;
+ 
 diff --git a/Game/src/UI/uiInput.h b/Game/src/UI/uiInput.h
 index 8fbbc68..829fcb3 100644
 --- a/Game/src/UI/uiInput.h
@@ -301,10 +361,10 @@ index 6c5584d..f085011 100644
  
  //----------------------------------------------------------------------------------------------------
 diff --git a/Game/src/UI/uiTray.c b/Game/src/UI/uiTray.c
-index cfb6587..fa46259 100644
+index cfb6587..2c40846 100644
 --- a/Game/src/UI/uiTray.c
 +++ b/Game/src/UI/uiTray.c
-@@ -4345,5 +4345,113 @@ void armportHudStatePoll(void)
+@@ -4345,5 +4345,153 @@ void armportHudStatePoll(void)
  }
  #endif
  
@@ -416,6 +476,46 @@ index cfb6587..fa46259 100644
 +    return 0;
 +}
 +
++// For the list of the button editor (pad/cohpad_edit.c): the hero's powers a button can use, those of his archetype first,
++// one power set after the other; then the inspirations he has, with an empty `set`. 0 at the end. As the powers window has
++// it (uiPowerInventory.c), without what works by itself.
++int cohPadHas(int index, char *set, char *name, int size)
++{
++    Entity *e = playerPtr();
++    int part, i, j;
++
++    if (!e || !e->pchar || !e->pchar->pclass)
++        return 0;
++    for (part = 0; part < 3; part++) {
++        for (i = 0; i < eaSize(&e->pchar->ppPowerSets); i++) {
++            PowerSet *powers = e->pchar->ppPowerSets[i];
++            const PowerCategory *category = powers && powers->psetBase ? powers->psetBase->pcatParent : NULL;
++            int belongs = category == e->pchar->pclass->pcat[kCategory_Primary] ? 0 : category == e->pchar->pclass->pcat[kCategory_Secondary] ? 1 : 2;
++            if (!category || belongs != part || !powerset_ShowInInventory(powers))
++                continue;
++            for (j = 0; j < eaSize(&powers->ppPowers); j++) {
++                const BasePower *power = powers->ppPowers[j] ? powers->ppPowers[j]->ppowBase : NULL;
++                if (!power || !power->pchDisplayName || power->eType == kPowerType_Auto || power->eType == kPowerType_GlobalBoost
++                    || !basepower_ShowInInventory(e->pchar, power) || index--)
++                    continue;
++                strncpyt(set, powers->psetBase->pchDisplayName ? textStd(powers->psetBase->pchDisplayName) : "Powers", size);
++                strncpyt(name, textStd(power->pchDisplayName), size);
++                return 1;
++            }
++        }
++    }
++    for (i = 0; i < e->pchar->iNumInspirationCols && i < CHAR_INSP_MAX_COLS; i++)
++        for (j = 0; j < e->pchar->iNumInspirationRows && j < CHAR_INSP_MAX_ROWS; j++) {
++            const BasePower *inspiration = e->pchar->aInspirations[i][j];
++            if (!inspiration || !inspiration->pchDisplayName || index--)
++                continue;
++            set[0] = 0;
++            strncpyt(name, textStd(inspiration->pchDisplayName), size);
++            return 1;
++        }
++    return 0;
++}
++
  /* End of File */
  
 diff --git a/Game/src/UI/uiUtilMenu.c b/Game/src/UI/uiUtilMenu.c
@@ -519,7 +619,7 @@ index ed97a07..5fd85c6 100644
  
  // This holds what text was selected last frame. We know this is the complete
 diff --git a/Game/src/win/input.c b/Game/src/win/input.c
-index 5f4574a..39cb145 100644
+index 5f4574a..1746807 100644
 --- a/Game/src/win/input.c
 +++ b/Game/src/win/input.c
 @@ -1,5 +1,6 @@
@@ -591,7 +691,18 @@ index 5f4574a..39cb145 100644
      // Study each of the buffer elements and process them.
      for( i = 0; i < dwElements && i < MOUSE_INPUT_SIZE; i++ ) 
      {
-@@ -1676,6 +1707,80 @@ static void armportStickLookFrame(void)
+@@ -1470,7 +1501,9 @@ void inpUpdateKeyEx(int keyIndex, int keyState, int timeStamp, int x, int y )
+             // Mouse bindings always work.
+             // -AB/CW: can't just pass key exec's on. will cause a crash when exiting to login screen :2005 Feb 04 04:37 PM
+             // Pass on mouse, unless we're on menu, or are doing keybinding.
+-            if(okToInput(keyIndex) || (keyIndex >= INP_MOUSE_BUTTONS && isMenu(MENU_GAME) && !g_isBindingKey))
++            if(cohPadEditing())
++                ;   // PC build (steamos/patches 0005): the button editor is open
++            else if(okToInput(keyIndex) || (keyIndex >= INP_MOUSE_BUTTONS && isMenu(MENU_GAME) && !g_isBindingKey))
+                 bindKeyExecEx(keyIndex, keyState, timeStamp, x, y );
+ 
+             if( !isMenu(MENU_GAME) && keyState && isGameReturnKeybind(keyIndex) )
+@@ -1676,6 +1709,100 @@ static void armportStickLookFrame(void)
      }
  }
  
@@ -669,10 +780,30 @@ index 5f4574a..39cb145 100644
 +    inpUpdateKey(key, down, GetTickCount());
 +}
 +
++// While the button editor is open (pad/cohpad_edit.c) the mouse and the keyboard are its own: what came in this frame is
++// handed to it, and nothing of it is left for the game. Returns 1 for a press of the left button, 2 for Escape, 3 for both.
++int inpPadTake(int *wheel)
++{
++    int i, came = 0;
++
++    for (i = 0; i < gInpBufferSize; i++)
++        if (gMouseInpBuf[i].left == MS_DOWN)
++            came |= 1;
++    if (inp_edges[INP_ESCAPE])
++        came |= 2;
++    *wheel = gMouseInpCur.z - gMouseInpLast.z;
++    gMouseInpCur.z = gMouseInpLast.z;
++    mouseFlush();
++    lmbstate = mmbstate = rmbstate = MS_NONE;       // or a button that is let go later would count as a drag until the next click
++    lmbdrag = mmbdrag = rmbdrag = false;
++    memset(inp_edges, 0, sizeof(inp_edges));
++    return came;
++}
++
  void inpUpdate()
  {
  int        j=0;
-@@ -1703,6 +1808,7 @@ static DWORD lastInpTime = 0;
+@@ -1703,6 +1830,7 @@ static DWORD lastInpTime = 0;
          mouse_oldx = point.x;
          mouse_oldy = point.y;
          inpClear();
@@ -680,7 +811,7 @@ index 5f4574a..39cb145 100644
          return;
      }
      else if ( lost_focus )
-@@ -1738,11 +1844,14 @@ static DWORD lastInpTime = 0;
+@@ -1738,11 +1866,14 @@ static DWORD lastInpTime = 0;
      lastInpTime = GetTickCount();
  
      memset(inp_edges, 0, sizeof(inp_edges));

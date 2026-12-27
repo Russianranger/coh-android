@@ -16,6 +16,7 @@
 //  - Without a hero in the world (login, list of heroes, creator, level-up) both sticks move the
 //    cursor: A clicks, B is Escape, X or Menu is Enter, Y and L3 open the keyboard, LB and RB turn
 //    the wheel, the D-pad goes from button to button. A question there: X says yes, B says no.
+//  - A question with answers of its own ("Hero" or "Villain") has no yes and no: A clicks one.
 #include "cohpad.h"
 
 #include <math.h>
@@ -61,7 +62,7 @@ int cpInputPointerAction(const CpInput *in, int button)
     case CP_A: return CP_MOUSE_LEFT;
     case CP_X: return CP_MOUSE_RIGHT;
     case CP_B: return in->dialog ? CP_CLOSE : CP_ESCAPE;
-    case CP_Y: return in->dialog && in->answer ? CP_YES : -1;
+    case CP_Y: return in->dialog && in->answer == CP_ASKS ? CP_YES : -1;
     case CP_LB: return in->dialog ? CP_WHEEL_UP : -1;
     case CP_RB: return in->dialog ? CP_WHEEL_DOWN : -1;
     case CP_DUP: return in->dialog ? CP_UP : -1;
@@ -201,6 +202,8 @@ static void ring_let_go(CpInput *in)
 
 static void menu_button(CpInput *in, int button)
 {
+    if (in->answer == CP_CHOICE && (button == CP_B || button == CP_X || button == CP_START))
+        return;
     switch (button) {
     case CP_A: native(in, button, CP_MOUSE_LEFT); break;
     case CP_B: native(in, button, in->answer ? CP_CLOSE : CP_ESCAPE); break;
@@ -245,7 +248,7 @@ static void press(CpInput *in, int button)
     action = &in->layout.button[button][set];
     switch (action->kind) {
     case CP_NOTHING:
-        snprintf(text, sizeof(text), "Nothing on %s%s%s yet", set ? cpSetLabel(set) : "", set ? " + " : "", cpButtonLabel(button));
+        snprintf(text, sizeof(text), "Nothing on %s%s%s yet (Menu: Controller Buttons)", set ? cpSetLabel(set) : "", set ? " + " : "", cpButtonLabel(button));
         cpInputHint(in, text);
         break;
     case CP_RING:
@@ -337,6 +340,14 @@ void cpInputStart(CpInput *in, const CpOutput *output)
     in->look_mode = in->layout.look;
 }
 
+void cpInputWait(CpInput *in, const CpPad *pad)
+{
+    int i;
+    let_go(in);
+    for (i = 0; i < CP_BUTTONS; i++)
+        in->held[i] = pad->connected && i != CP_LT && i != CP_RT && (pad->buttons & 1u << i);
+}
+
 void cpInputLayout(CpInput *in, const CpLayout *layout)
 {
     let_go(in);
@@ -359,13 +370,11 @@ void cpInputFrame(CpInput *in, const CpPad *pad, const CpWorld *world, unsigned 
     if (!before(now, in->hint_until))
         in->hint_until = 0;
     if (in->connected != !!pad->connected || in->in_world != !!world->in_world) {
-        let_go(in);
         in->connected = !!pad->connected;
         in->in_world = !!world->in_world;
         // A button that is down while the world changes means nothing in the new one: it counts again
         // when it was let go.
-        for (i = 0; i < CP_BUTTONS; i++)
-            in->held[i] = in->connected && i != CP_LT && i != CP_RT && (pad->buttons & 1u << i);
+        cpInputWait(in, pad);
         in->pointer_until = in->hint_until = 0;
     }
     if (!in->connected)

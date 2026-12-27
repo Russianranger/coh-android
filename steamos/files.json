@@ -7,23 +7,23 @@
   },
   "pins.json": {
    "bytes": 3596,
-   "sha256": "aa2cb4db87ce6b5ef8435af4823b86049e0a1fd3acf0306a24f4161dbec8a018"
+   "sha256": "1f447bfef81b88bdd470dd4960cb25f76c73adec026b075d51f960675ae790bf"
   },
   "README.md": {
-   "bytes": 6637,
-   "sha256": "666d86377720efee1913ab7dd053f60f6fc0da62a23b495b078fe4c523dc5d1d"
+   "bytes": 7818,
+   "sha256": "88fde54f79f8e56b78f2ca3b59ad8adae856b1057a094b3a3840c6e7d6d63fcf"
   },
   "client/coh-client-x86_64.tar.xz": {
-   "bytes": 7312260,
-   "sha256": "841e4cf083d0892d1bb4a2e127ec5b27d4aef433a360f0289db1fe90a875446a"
+   "bytes": 7339752,
+   "sha256": "aeec10c4b6d634beb4b8366c695aac30690d835ceaf6f841165300253ef42e7c"
   },
   "server/doors.db.xz": {
    "bytes": 92144,
    "sha256": "9c60a70d1e838376a252047d781aeac1e41ccf12a908420475ec77bcdbfd98e5"
   },
   "coh/__init__.py": {
-   "bytes": 139,
-   "sha256": "de800a18ab9f37c50ff272258a21d9b81aef21523e6616ddfbabf10ad114a4b4"
+   "bytes": 113,
+   "sha256": "1bdff8a3e5088c109c576851877f3e226869b26fa9aa708eb846b05955a6ed6b"
   },
   "coh/client.py": {
    "bytes": 8724,
@@ -46,16 +46,20 @@
    "sha256": "ca134ea9e75d30eb05ad2a1ec5369e5a676f01fb9aedca10779dfdb30f032047"
   },
   "coh/options.py": {
-   "bytes": 6488,
-   "sha256": "b76f9f29ccdd1955379e0d91f3c178f082c51564a4134265079243be4a26091c"
+   "bytes": 7360,
+   "sha256": "e6469c1aecd2e90fe4bd29d67ac88cef5f7d7113bdbdb8aa0508f2f2d86cfcbb"
   },
   "coh/paths.py": {
    "bytes": 3643,
    "sha256": "0e9d768b70e86ce6609990cbd2122e0f0b1f0529ea0c99356539bc6bac67e7b7"
   },
   "coh/pg.py": {
-   "bytes": 9316,
-   "sha256": "fc59689a66cf4e2ebb482be3947f44dbe501b962ab0a34638b61743b972d88ed"
+   "bytes": 9693,
+   "sha256": "cfc5dba69ea65bd0f00dfece46e8a693e49daebebacc5fd2b52f5beef0e7bc64"
+  },
+  "coh/primalist.py": {
+   "bytes": 2966,
+   "sha256": "8e01e6ce50201a52221af9b0d1330f718dae068648a25606e8536c0f272cacbf"
   },
   "coh/process.py": {
    "bytes": 3470,
@@ -70,12 +74,12 @@
    "sha256": "1b82f8a75a8826fcd8042f885a55d07ea1e0b35b4802a44823b91b6a327baea4"
   },
   "coh/session.py": {
-   "bytes": 9186,
-   "sha256": "a7d426d24f0bef8716d77b3205de9205499fc201203f87cb76bebe2383cc60e7"
+   "bytes": 9281,
+   "sha256": "a45de59562bd8b3e324e50e87a9fa72039d1e1a2fe6158b218718c1bd3468b5f"
   },
   "coh/setup.py": {
-   "bytes": 19158,
-   "sha256": "12a18019d28066dc40aaa3d3fde3a80ce6d831627a816115c1f72fdd952372bb"
+   "bytes": 19627,
+   "sha256": "1595fd6ea15828ff3a5101d4d748e5f10d992934d89b1e904097d2cf2f6a9b43"
   },
   "coh/status.py": {
    "bytes": 871,

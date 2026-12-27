@@ -10,6 +10,7 @@
 //   cohpad_input.c    buttons and sticks to commands
 //   cohpad_spots.c    the D-pad in menus and windows: from one thing to click to the next
 //   cohpad_hud.c      the buttons on the screen, on an abstract canvas
+//   cohpad_edit.c     the button editor, on the same canvas
 //   cohpad_shapes.c   circles, boxes and icons as pixels
 //   cohpad_game.c     the game's side: the controller, the powers, the sprites
 //
@@ -106,10 +107,12 @@ typedef struct CpPad {          // one look at the controller
     float lt, rt;               // 0 to 1
 } CpPad;
 
+enum { CP_ASKS = 1, CP_CHOICE, CP_TELLS };  // a yes and a no; answers of its own, only to be clicked; just an "OK"
+
 typedef struct CpWorld {        // what the game is doing
     int in_world;               // a hero is in a zone and no full-screen menu is up
     int dialog;                 // a window that wants the cursor is open
-    int answer;                 // it is a question: there is a "yes"
+    int answer;                 // it is a question: CP_ASKS, or one of the others below
     int windows;                // how many windows are open that the player opened to use them by hand
     int chat;                   // the chat line has the keyboard
     int height;                 // of the screen, in pixels
@@ -152,6 +155,7 @@ void cpInputFrame(CpInput *input, const CpPad *pad, const CpWorld *world, unsign
 int cpInputSet(const CpInput *input);                               // the set the triggers choose
 int cpInputPointer(const CpInput *input);                           // some buttons belong to the cursor now ...
 int cpInputPointerAction(const CpInput *input, int button);         // ... or to the chat line: what one of them does, a CpNative, or -1
+void cpInputWait(CpInput *input, const CpPad *pad);                 // what is down now counts only after it was let go
 void cpInputHint(CpInput *input, const char *text);
 
 // ---- the D-pad in menus and windows ------------------------------------------------------------
@@ -215,6 +219,59 @@ void cpHudMessage(const CpCanvas *canvas, const char *words, float from_below); 
 // What the buttons do in a window: below it, or above it where there is no room. The window's edges, in pixels.
 void cpHudHelp(const CpCanvas *canvas, const CpInput *input, float left, float top, float right, float bottom);
 void cpHudAbbreviation(const char *name, char *letters);            // at most two capitals and a zero
+// The parts of it for the button editor. `scale`: pixels for one of the design's.
+void cpHudSign(const CpCanvas *canvas, int button, float x, float y, float size);
+void cpHudAction(const CpCanvas *canvas, const CpView *view, const CpAction *action, float x, float y, float radius);
+void cpHudRing(const CpCanvas *canvas, const CpView *view, const CpLayout *layout, int ring, int slice, const char *below, float x, float y, float scale);
+
+// ---- the button editor -------------------------------------------------------------------------
+
+typedef struct CpEditHost {     // what the editor asks the game for
+    void *user;
+    // The hero's powers, one power set after the other, then what inspirations he has (`set` is empty). 0 at the end.
+    int (*power)(void *user, int index, char *set, char *name, int size);
+    // The layouts that can be taken over: the one for all heroes and those of other heroes. `layout` NULL: only the name.
+    int (*other)(void *user, int index, char *name, int size, CpLayout *layout);
+    void (*first)(void *user, CpLayout *layout);                        // as it is before anything was saved
+    int (*save)(void *user, const CpLayout *layout, int everyone);      // for this hero, and for all without one of their own; 0: it failed
+} CpEditHost;
+
+typedef enum CpEditPage { CP_EDIT_BUTTONS, CP_EDIT_LIST, CP_EDIT_MENU, CP_EDIT_SHOWN, CP_EDIT_RING, CP_EDIT_OTHERS } CpEditPage;
+enum { CP_EDIT_THINGS = 640, CP_EDIT_GROUPS = 64, CP_EDIT_PLACES = 80 };
+
+typedef struct CpEdit {
+    const CpEditHost *host;
+    int open;
+    CpEditPage page;
+    CpLayout next, before;      // what is being changed, and what the hero had when the editor opened
+    int own;                    // the hero's layout was: 2 his own, 1 the one for all, 0 none of the two
+    char hero[48];
+    unsigned held, now;         // the buttons that are down, by CpButton
+    int trigger, set;           // the triggers that are down; the set the page of the buttons shows
+    int tapped;                 // a finger chose that set: it stays without a trigger
+    unsigned show_until;        // ... or it is the one of the button that was just changed, for a moment
+    int stick_busy;             // a stick is still where it was on the page before: it does nothing until it was let go
+    int again;                  // the D-pad's direction that repeats + 1, else 0
+    unsigned again_at;
+    int row[6], first[6];       // of each page: the chosen row, and the first one that is seen
+    int button, button_set;     // what was changed last or is being changed: a button of a set ...
+    int ring, slice;            // ... or a place in a ring ...
+    int in_ring;                // ... when this says so
+    int groups, group, first_group, things;
+    struct { char label[48]; int from, count; } list[CP_EDIT_GROUPS];
+    char thing[CP_EDIT_THINGS][56];                 // ids
+    struct { float left, top, right, bottom; short what, which; } place[CP_EDIT_PLACES];    // for a finger or the mouse
+    int places;
+    const char *trouble;
+    CpInput shown;              // for the page that shows the display as it will be
+} CpEdit;
+
+void cpEditOpen(CpEdit *edit, const CpEditHost *host, const CpLayout *layout, int own, const char *hero);
+void cpEditFrame(CpEdit *edit, const CpPad *pad, unsigned now_ms);
+void cpEditBack(CpEdit *edit);                                          // the Escape key
+void cpEditClick(CpEdit *edit, float x, float y);                       // on what was drawn last
+void cpEditWheel(CpEdit *edit, int up);
+void cpEditDraw(CpEdit *edit, const CpCanvas *canvas, const CpView *view);
 
 // ---- pixels ------------------------------------------------------------------------------------
 

@@ -21,7 +21,7 @@ SCRATCH = tempfile.TemporaryDirectory(prefix='coh-tests-')
 os.environ['COH_HOME'] = SCRATCH.name
 sys.path.insert(0, str(HERE))
 
-from coh import client, common, fetch, options, paths, report, servers, setup, steam, unpack, wine, zones  # noqa: E402
+from coh import client, common, fetch, options, paths, primalist, report, servers, setup, steam, unpack, wine, zones  # noqa: E402
 
 
 def pin(raw, name='pack.bin', port=0):
@@ -564,7 +564,8 @@ class Options(unittest.TestCase):
 
     def test_by_words(self):
         options.change(['teammates=off', 'effects=on'])
-        self.assertEqual({name for name, on in options.load().items() if on}, {'unlock', 'market', 'taskforces', 'effects'})
+        self.assertEqual({name for name, on in options.load().items() if on},
+                         {'unlock', 'primalist', 'market', 'taskforces', 'effects'})
         with self.assertRaises(common.Problem):
             options.change(['teammates'])
         with self.assertRaises(common.Problem):
@@ -587,6 +588,21 @@ class Options(unittest.TestCase):
         self.assertEqual(options.for_zone_servers(dict(off, taskforces=True, unlock=True)),
                          {'ARMPORT_UNLOCK_ALL': 1, 'ARMPORT_SOLO_TASK_FORCES': 1})
         self.assertEqual(options.for_client(dict(off, unlock=True)), {'ARMPORT_UNLOCK_ALL': 1})
+        for values in (options.for_client, options.for_zone_servers):       # who may be one is asked on both sides
+            self.assertEqual(values(dict(off, primalist=True)), {'ARMPORT_PRIMALIST': 1})
+
+    def test_a_saved_primalist_stays_playable(self):
+        self.addCleanup(lambda: options.PRIMALIST.unlink(missing_ok=True))
+        options.change(['primalist=off'])
+        self.assertFalse(options.load()['primalist'])
+        self.assertNotIn('stays', self.said.getvalue())
+        options.remember(True)
+        self.assertTrue(options.load()['primalist'])
+        options.change(['primalist=off'])
+        self.assertIn('stays as long as one of your heroes is one', self.said.getvalue())
+        self.assertTrue(options.load()['primalist'])
+        options.remember(False)         # deleted: the answer from before counts again
+        self.assertFalse(options.load()['primalist'])
 
     def test_the_auction_house_needs_its_prices(self):
         there = servers.Servers(None, None, None)
@@ -599,6 +615,70 @@ class Options(unittest.TestCase):
         self.assertTrue(switches['COH_WINE_DB_LOCAL_MARKET_STATE'].endswith('saves\\local-market.txt'))
         there.options['market'] = False
         self.assertEqual(there.market(), {})
+
+
+class Primalist(unittest.TestCase):
+    """The archetype the Thor app finished, put into the servers' data (coh/primalist.py)."""
+
+    NAMES = b'1 "TRUE"\r\n2 "Class_Blaster"\r\n'
+
+    def setUp(self):
+        self.addCleanup(common.remove_tree, common.SERVER)
+        for name, raw in (('data/Defs/classes.def', b'old'), (primalist.NAMES, self.NAMES),
+                          *((f'{primalist.LISTS}/{name}', b'old list') for name in (*primalist.COMPILED, 'badges.bin'))):
+            path = common.SERVER / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(raw)
+        self.shared = common.SERVER / 'client-has-it-too'
+        os.link(common.SERVER / 'data/Defs/classes.def', self.shared)
+
+    def app(self, **texts):
+        texts = texts or {'defs/classes.def': (b'new', True), 'defs/classes/pc_primalist.def': (b'the class', False)}
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, 'w') as archive:
+            files = {}
+            for name, (raw, replaces) in texts.items():
+                files[name] = dict({'sha256': hashlib.sha256(raw).hexdigest()}, **({'replaces': 'x'} if replaces else {}))
+                archive.writestr('data/' + name, raw)
+            archive.writestr('manifest.json', json.dumps({'files': files}))
+        app = common.HOME / 'app.zip'
+        with zipfile.ZipFile(app, 'w') as archive:
+            archive.writestr(primalist.ARCHIVE, packed.getvalue())
+        self.addCleanup(app.unlink)
+        return app
+
+    def test_the_servers_get_their_own_copies(self):
+        self.assertEqual(primalist.install(self.app()), 2)
+        data = common.SERVER / 'data'
+        self.assertEqual((data / 'Defs/classes.def').read_bytes(), b'new')      # in the spelling that was there
+        self.assertEqual(self.shared.read_bytes(), b'old')                      # the game's own is another file now
+        self.assertEqual((data / 'Defs/classes/pc_primalist.def').read_bytes(), b'the class')
+        self.assertEqual(sorted(path.name for path in (common.SERVER / primalist.LISTS).iterdir()), ['badges.bin'])
+        self.assertFalse(primalist.compiled())
+
+    def test_the_database_knows_the_class_by_the_next_number(self):
+        app = self.app()
+        primalist.install(app)
+        names = (common.SERVER / primalist.NAMES).read_bytes()
+        self.assertEqual(names, self.NAMES + b'3 "Class_Primalist"\r\n')
+        primalist.install(app)          # again: nothing new
+        self.assertEqual((common.SERVER / primalist.NAMES).read_bytes(), names)
+        with self.assertRaises(common.Problem):
+            primalist.with_class(b'1 "TRUE"\n')
+
+    def test_a_text_it_changes_must_be_there(self):
+        with self.assertRaises(common.Problem):
+            primalist.install(self.app(**{'defs/other.def': (b'new', True)}))
+
+    def test_compiled_means_both_lists_and_the_class_in_them(self):
+        primalist.install(self.app())
+        folder = common.SERVER / primalist.LISTS
+        (folder / 'classes.bin').write_bytes(b'Parse6 Class_Primalist')
+        self.assertFalse(primalist.compiled())
+        (folder / 'powers.bin').write_bytes(b'Parse6')
+        self.assertTrue(primalist.compiled())
+        (folder / 'classes.bin').write_bytes(b'Parse6 Class_Blaster')
+        self.assertFalse(primalist.compiled())
 
 
 class FromSteam(unittest.TestCase):

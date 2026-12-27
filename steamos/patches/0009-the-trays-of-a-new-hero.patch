@@ -1,5 +1,5 @@
 diff --git a/Game/src/UI/uiTray.c b/Game/src/UI/uiTray.c
-index fa46259..2405f76 100644
+index 2c40846..37a188d 100644
 --- a/Game/src/UI/uiTray.c
 +++ b/Game/src/UI/uiTray.c
 @@ -3219,6 +3219,61 @@ void serverTray_Rebuild()

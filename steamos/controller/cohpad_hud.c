@@ -124,7 +124,7 @@ static void face(const Hud *h, const CpAction *action, const CpSlot *slot, float
         return;
     }
     h->canvas->icon(h->canvas->user,
-                    action->kind == CP_NATIVE && action->target == CP_LOOK_TOGGLE ? (h->input->look_mode ? "look" : "cursor") : action->icon,
+                    action->kind == CP_NATIVE && action->target == CP_LOOK_TOGGLE && h->input && !h->input->look_mode ? "cursor" : action->icon,
                     x, y, icon, line, paint(h, 0xffffff, alpha));
 }
 
@@ -259,17 +259,16 @@ static void say(const Hud *h, int set)
 // "Long Range Teleport" does not fit into the middle of the ring on one line.
 static void shorten(char *words, const char *whole, int most)
 {
-    snprintf(words, (size_t)most + 1, "%s", whole);
+    snprintf(words, (size_t)most + 1, "%.*s", most, whole);
     if ((int)strlen(whole) > most)
         memcpy(words + most - 2, "..", 3);
 }
 
-static void ring(const Hud *h)
+static void ring(const Hud *h, int which, int slice, const char *below, float x, float y)
 {
-    const CpInput *in = h->input;
     const CpCanvas *c = h->canvas;
-    const CpAction *slices = h->layout->slice[in->ring], *chosen = in->ring_slice >= 0 ? &slices[in->ring_slice] : NULL;
-    float s = h->s, x = c->width / 2, y = c->height * 0.42f;
+    const CpAction *slices = h->layout->slice[which], *chosen = slice >= 0 ? &slices[slice] : NULL;
+    float s = h->s;
     char words[32];
     int i;
 
@@ -277,12 +276,12 @@ static void ring(const Hud *h)
     circle(h, x, y, 174 * s, 2 * s, paint(h, 0x8a7440, 1));
     disc(h, x, y, 60 * s, paint(h, 0x080a10, 0.6f));
     for (i = 0; i < CP_SLICES; i++) {
-        int on = i == in->ring_slice;
+        int on = i == slice;
         c->wedge(c->user, x, y, 64 * s, 172 * s, i, 0, on ? paint(h, 0xc9a24a, 0.42f) : paint(h, 0xffffff, 0.035f));
         c->wedge(c->user, x, y, 64 * s, 172 * s, i, 1, on ? paint(h, GOLD, 1) : paint(h, 0xffffff, 0.08f));
     }
     for (i = 0; i < CP_SLICES; i++) {
-        int on = i == in->ring_slice;
+        int on = i == slice;
         float angle = (i * 45 - 90) * PI / 180, r = 25 * (on ? 1.18f : 1), bx = x + 118 * s * cosf(angle), by = y + 118 * s * sinf(angle);
         CpSlot room;
         const CpSlot *slot = slices[i].kind == CP_NOTHING ? NULL : known(h, &slices[i], &room);
@@ -299,10 +298,35 @@ static void ring(const Hud *h)
         }
         circle(h, bx, by, r * s, (on ? 3 : 2) * s, on ? paint(h, 0xffd56b, 1) : paint(h, 0xffffff, 0.35f));
     }
-    text(h, cpRingLabel(in->ring), x, y - 20 * s, 14 * s, 0, paint(h, 0xc9b27a, 1));
+    text(h, cpRingLabel(which), x, y - 20 * s, 14 * s, 0, paint(h, 0xc9b27a, 1));
     shorten(words, !chosen ? "Point to choose" : chosen->kind == CP_NOTHING ? "Empty" : chosen->label, 18);
     text(h, words, x, y + 6 * s, (strlen(words) > 12 ? 14 : 18) * s, 0, paint(h, 0xffffff, 1));
-    text(h, in->ring_stays ? "A uses, B closes" : "let go to use", x, y + 28 * s, 11 * s, 0, paint(h, 0x9aa5b4, 1));
+    text(h, below, x, y + 28 * s, 11 * s, 0, paint(h, 0x9aa5b4, 1));
+}
+
+// ---- parts for the button editor ---------------------------------------------------------------
+
+void cpHudSign(const CpCanvas *canvas, int which, float x, float y, float size)
+{
+    Hud hud = { canvas, NULL, NULL, NULL, size / 24, 0, 0, HERO, 255 };
+    sign(&hud, which, x, y, 24);
+}
+
+void cpHudAction(const CpCanvas *canvas, const CpView *view, const CpAction *action, float x, float y, float radius)
+{
+    Hud hud = { canvas, NULL, view, NULL, radius / 30, 0, 0, HERO, 255 };
+    CpSlot room;
+    const CpSlot *slot = action->kind == CP_NOTHING ? NULL : known(&hud, action, &room);
+    disc(&hud, x, y, radius, 0xff12151b);
+    if (action->kind != CP_NOTHING)
+        face(&hud, action, slot, x, y, radius, radius, 2, action->named && !(slot && slot->filled) ? 0.5f : 1);
+    circle(&hud, x, y, radius - radius / 24, radius / 12, 0xff5f6b7c);
+}
+
+void cpHudRing(const CpCanvas *canvas, const CpView *view, const CpLayout *layout, int which, int slice, const char *below, float x, float y, float scale)
+{
+    Hud hud = { canvas, NULL, view, layout, scale, 0, 0, HERO, 255 };
+    ring(&hud, which, slice, below, x, y);
 }
 
 void cpHudMessage(const CpCanvas *canvas, const char *words, float from_below)
@@ -314,7 +338,8 @@ void cpHudMessage(const CpCanvas *canvas, const char *words, float from_below)
 void cpHudHelp(const CpCanvas *canvas, const CpInput *input, float left, float top, float right, float bottom)
 {
     Hud hud = { canvas, input, NULL, NULL, fminf(canvas->width / 1280, canvas->height / 720), 0, 0, HERO, 255 };
-    const char *words = input->answer ? "D-pad or stick: cursor    A: click    Y: yes    B: no"
+    const char *words = input->answer == CP_ASKS ? "D-pad or stick: cursor    A: click    Y: yes    B: no"
+        : input->answer == CP_CHOICE ? "D-pad or stick: cursor    A: click"
         : input->windows ? "D-pad or stick: cursor    A: click    B: close    LB, RB: scroll    R3: play on"
         : "D-pad or stick: cursor    A: click    B: close    LB, RB: scroll";
     float s = hud.s, half = canvas->text_width(canvas->user, words, 15 * s) / 2 + 18 * s, x = (left + right) / 2, y = bottom + 5 * s;
@@ -346,7 +371,9 @@ void cpHudDraw(const CpCanvas *canvas, const CpInput *input, const CpView *view)
     h->alpha = (int)(layout->opacity * 255 + 0.5f);
     if (!input->in_world) {
         // The list of heroes has the map's name at the lower edge, the creator its name field just above.
-        cpHudMessage(canvas, input->answer ? "D-pad or stick: cursor    A: click    X: yes    B: no"
+        cpHudMessage(canvas, input->answer == CP_ASKS ? "D-pad or stick: cursor    A: click    X: yes    B: no"
+                             : input->answer == CP_CHOICE ? "D-pad or stick: cursor    A: click"
+                             : input->answer ? "D-pad or stick: cursor    A: click    B: close"
                              : view->hero_list ? "D-pad or stick: cursor    A: click    X: play    Y: keyboard    LB, RB: scroll"
                              : "D-pad or stick: cursor    A: click    X: next    B: back    Y: keyboard    LB, RB: scroll", view->hero_list ? 66 : 28);
         return;
@@ -370,5 +397,5 @@ void cpHudDraw(const CpCanvas *canvas, const CpInput *input, const CpView *view)
         say(h, set);
     }
     if (input->ring >= 0)
-        ring(h);
+        ring(h, input->ring, input->ring_slice, input->ring_stays ? "A uses, B closes" : "let go to use", canvas->width / 2, canvas->height * 0.42f);
 }

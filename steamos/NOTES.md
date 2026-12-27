@@ -16,6 +16,7 @@ can be merged in at any time.
 | Path maps | the three public packs `coh-navigation-maps-v1.2.0`, unchanged; they stay packed |
 | Door list | `server/doors.db.xz`, made here with `tests/tour.py` |
 | Prices of the auction house | `market-prices.txt` out of the same APK |
+| The Primalist | `single-player-content.zip` out of the same APK (`armport/content/single-player`), put in by `coh/primalist.py` |
 | Wine | 11.0, 64-bit only (`wine-11.0-amd64-wow64`, Kron4ek); runs the 32-bit servers without 32-bit system libraries |
 | PostgreSQL | 18.7 from npm (`@embedded-postgres/linux-x64`); brings its own libraries |
 
@@ -43,7 +44,7 @@ can be merged in at any time.
   - *Login again.* Quick login runs once more after a hero has played, so a lost
     connection and "Quit to Login" lead to the hero list without a keyboard.
 
-- `0005`: the controller layer's hooks (below), a few lines in each of 18 files, mostly the user interface.
+- `0005`: the controller layer's hooks (below), a few lines in each of 19 files, mostly the user interface.
 - `0006`: the login waits until the file `COH_SERVERS_FILE` is there and says so on the screen.
   The launcher starts the game and the servers at the same time; that saves about five seconds.
 - `0007`: a screen that has the wanted size already is not switched, and how often it draws is its own
@@ -118,10 +119,33 @@ The rules, the default layout and the layout file (`consoleport.json`) are the s
 - Sprites: a generated picture up to 30 pixels goes into a shared sheet, a larger one becomes its own
   texture. `PIX_NO_VFLIP` turns only the second kind upside down. A picture whose sides are exactly
   32, 64, 128 or 256 is never uploaded.
+- A question of the game can have answers of its own ("Hero" or "Villain"). No button says yes or no to it,
+  and the help line does not claim so (`dialogTakesYesNo`).
 - `COH_PAD=0` in the environment switches it off, `COH_PAD_TRACE=1` logs where the pointer is and what
   it chose from. A changed layout file is taken within half a second.
 - Tests without a controller: `tests/fake_steam_pad.c` is Steam's pad as the kernel shows it, so the whole way
   is played; `tests/fake_xinput.c`, built as `xinput1_4.dll`, is the short cut. `tests/pad.py` plays both.
+
+### The button editor (`cohpad_edit.c`)
+
+What the Thor app has on its second screen (`CpHudEditor.java`, `CpBindingsDialog.java`, `CpHeroSchemes.java`),
+over the game's picture. *Controller Buttons* in the game's own menu opens it (`UI/uiDock.c`), as long as there is
+a controller.
+
+- It knows no game: pages, rows and drawing on the same canvas as the display, with a layout of its own that
+  replaces the hero's only when it is saved. `CpEditHost` is what it asks the game for: the hero's powers
+  (`cohPadHas` in `UI/uiTray.c`, what the powers window lists, without what works by itself), other heroes'
+  layouts, saving. `tests/test_controller.py` plays it, and checks that no page runs over.
+- The files are the Thor's: `consoleport-hero-ID.json`, `consoleport.json` for all heroes without one,
+  `consoleport-heroes.txt` with the names. No new kinds of actions, so a file goes both ways. A power whose name
+  a layout file cannot carry (brackets) is not offered.
+- While it is open the game gets nothing: the controller layer sees a pad nobody touches, `inpPadTake` empties the
+  mouse's and the keyboard's queue for the editor, key binds and `mouseCollision` are closed (`cohPadEditing`). The
+  button that closes it counts for the game only after it was let go (`cpInputWait`). It closes by itself when the
+  hero's world is gone.
+- Every line and box also notes where it is, for a finger or the mouse (`place`).
+- The game never gives a generated sprite back, and every size of the display needs a hundred of them. On the page
+  that changes the size none are made; one of another size stands in, stretched (`shape` in `cohpad_game.c`).
 
 ## Gaming Mode (`coh/steam.py`)
 
@@ -145,8 +169,27 @@ The rules, the default layout and the layout file (`consoleport.json`) are the s
 `saves/options.json`, changed by `coh options`. On at first, as the owner had them on the Thor
 (THOR-TEST-14.0.21): *unlock* (`ARMPORT_UNLOCK_ALL` for client and zone servers, the account rights
 as `OverrideAuthBit` lines), *market* (`COH_WINE_DB_LOCAL_MARKET`; offers in `saves/local-market.txt`),
-*teammates* and *taskforces*. Off: *accolades*, *effects*. The Primalist is not there: it
-needs changed game data and a class name in the database (`android/guest/single_player_content.py`).
+*teammates*, *taskforces* and *primalist*. Off: *accolades*, *effects*.
+
+### The Primalist (`coh/primalist.py`)
+
+As the Thor app does it (`android/guest/single_player_content.py`, HANDOFF-X86.md 0.13.85 to 0.13.89), but always
+and at installation, not when it is switched on:
+
+- 39 texts (the class, its powers, effects, words) go into the servers' data. Some replace a file the client
+  shares through a hard link; the servers get a file of their own, the client keeps its own. The PC client has all
+  of it compiled in, as the Thor's.
+- `classes.bin` and `powers.bin` are the only lists of the servers made from those texts. They are removed; the
+  zone server of the *first start* makes them again (45 s here).
+- The database knows classes by a number, from the names in `server/db/templates/vars.attribute`. The class comes
+  after the last one, so no saved number changes. Without that line (test 3 on the same database) DbServer says
+  that the name is missing and goes on: a saved Primalist shows as "OfflineString", all others play as before,
+  and he is whole again once the line is back.
+- The switch only decides who may be one: `ARMPORT_PRIMALIST` for client and zone servers, the ownership of the
+  product `ctatprim`. Without it the list of heroes puts a padlock on a saved Primalist, so with one saved it stays
+  on (`saves/primalist`, looked up at the end of every session).
+- The headless player cannot choose it for the ready-made hero: it asks the same question and has no such variable.
+- "Upheaval ... links to no valid powers" in the zone server's log is an old flaw of the data, on the Thor too.
 
 ## A session (`coh/session.py`)
 
@@ -307,6 +350,17 @@ Independence Port, Founders' Falls, Perez Park and Neutropolis lie between these
 work for the graphics chip: about 1,900 draws and 129,000 triangles a frame. What the Deck's chip makes of
 that is the question only the Deck can answer.
 
+Test 4, the same way:
+
+- a Primalist made with the controller: creator, Atlas Park, the wolf's shape at level 20, a Hellion defeated in it,
+  saved, there again after a restart; the switch off with him saved, before and after a session noticed it;
+- the button editor by controller alone: a button alone and with triggers, an empty one, a power by name, a ring's
+  place, size and place of the display, saved for one hero and for all, a new hero who then has them, another
+  hero's buttons taken over, left without saving; and by mouse, as a finger would, out with Escape;
+- a zone server killed while the editor was open: it closes, the hero list takes mouse and controller again;
+- the update from test 3 with its heroes (2 min 31 s), and an installation from nothing with the packs already
+  there (5 min 2 s beside a build on both cores).
+
 Not tested: a real Deck or any graphics chip, Gaming Mode itself, a real sleep, a real controller, Steam's
 keyboard, long sessions, a whole task force, trials, seamless Praetorian zone borders.
 
@@ -337,5 +391,4 @@ keyboard, long sessions, a whole task force, trials, seamless Praetorian zone bo
 
 1. The Deck's report: frame rate zone by zone, load, heat.
 2. What the report says about the controller, the keyboard and *Exit game*.
-3. An editor for the buttons, as the Thor app has; until then trays and the layout file.
-4. The Primalist.
+3. The Thor app's second screen shows a map, the powers and the bags; what of that is worth having here.

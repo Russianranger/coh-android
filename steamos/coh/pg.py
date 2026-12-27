@@ -209,6 +209,12 @@ class Database:
             return [(int(number), name, int(level or 0) + 1) for number, name, level in
                     sql.query('SELECT containerid, name, level FROM dbo.ents ORDER BY containerid')]
 
+    def has_class(self, name):
+        """Whether a saved hero is of this archetype. The game writes the names it saves in small letters."""
+        with self.admin() as sql:
+            return bool(sql.query('SELECT 1 FROM dbo.ents JOIN dbo.attributes ON attributes.id=ents.class '
+                                  f"WHERE lower(attributes.name)='{name.lower()}' LIMIT 1"))
+
     def stop(self):
         if self.server is None:
             return True

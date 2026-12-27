@@ -1,3 +1,3 @@
-"""City of Heroes for SteamOS: the second test package (all zones and missions, offline, with a frame-rate report)."""
+"""City of Heroes for SteamOS: all zones and missions, offline, with a frame-rate report."""
 
-VERSION = 'test-3'
+VERSION = 'test-4'

@@ -11,8 +11,10 @@ import sys
 from .common import SAVES, Problem, clean_environment, note, read_json, require, say, write_private
 
 FILE = SAVES / 'options.json'
+PRIMALIST = SAVES / 'primalist'  # there while a saved hero is one (written by remember)
 KNOWN = (  # name, as it is until the player changes it, what it does
     ('unlock', True, 'Unlock all power sets and costume pieces (the auction house needs this)'),
+    ('primalist', True, 'The Primalist, an archetype the original game never released'),
     ('market', True, 'Auction house, with two traders in place of other players'),
     ('teammates', True, 'Teammates to recruit at the VIP Vendor in Atlas Park and Mercy Island'),
     ('taskforces', True, 'Task forces for one hero alone'),
@@ -48,7 +50,10 @@ def load():
     except Problem:         # damaged: a setting is no reason not to play
         kept = {}
     kept = kept if isinstance(kept, dict) else {}
-    return {name: kept[name] if isinstance(kept.get(name), bool) else value for name, value, _ in KNOWN}
+    values = {name: kept[name] if isinstance(kept.get(name), bool) else value for name, value, _ in KNOWN}
+    # The game locks a hero in its list whose archetype is not there for new ones: with one saved it stays.
+    values['primalist'] = values['primalist'] or PRIMALIST.exists()
+    return values
 
 
 def save(values):
@@ -56,15 +61,24 @@ def save(values):
     write_private(FILE, json.dumps({name: values[name] for name, _, _ in KNOWN}, indent=1) + '\n')
 
 
-def for_zone_servers(values):
-    """The zone servers' switches (patches/mapserver-single-player). All of them belong to the VIP Vendor's."""
-    names = {'unlock': 'ARMPORT_UNLOCK_ALL', 'teammates': 'ARMPORT_TEAMMATES', 'taskforces': 'ARMPORT_SOLO_TASK_FORCES',
-             'accolades': 'ARMPORT_ACCOLADE_POWERS'}
-    return {variable: 1 for name, variable in names.items() if values[name]}
+def remember(primalist_saved):
+    """At the end of a session: whether one of the heroes is a Primalist."""
+    if primalist_saved:
+        PRIMALIST.touch()
+    else:
+        PRIMALIST.unlink(missing_ok=True)
 
 
 def for_client(values):
-    return {'ARMPORT_UNLOCK_ALL': 1} if values['unlock'] else {}
+    names = {'unlock': 'ARMPORT_UNLOCK_ALL', 'primalist': 'ARMPORT_PRIMALIST'}
+    return {variable: 1 for name, variable in names.items() if values[name]}
+
+
+def for_zone_servers(values):
+    """The zone servers' switches (patches/mapserver-single-player). All of them belong to the VIP Vendor's."""
+    names = {'teammates': 'ARMPORT_TEAMMATES', 'taskforces': 'ARMPORT_SOLO_TASK_FORCES',
+             'accolades': 'ARMPORT_ACCOLADE_POWERS'}
+    return for_client(values) | {variable: 1 for name, variable in names.items() if values[name]}
 
 
 def in_words(values):
@@ -129,6 +143,9 @@ def change(words):
             return
         values = answer
     save(values)
+    asked, values = values, load()
     for name, _, text in KNOWN:
         say(f'  [{"x" if values[name] else " "}]  {text}')
+    if values['primalist'] and not asked['primalist']:
+        say('The Primalist stays as long as one of your heroes is one: the game would not let you play that hero.')
     say('This counts from the next start of the game.')

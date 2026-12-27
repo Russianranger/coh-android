@@ -24,6 +24,8 @@ enum { COHPAD_SCREEN = -1, COHPAD_POPUP = -2, COHPAD_WINDOWS = -9 };
 void cohPadSpotsOf(int group);      // what is drawn from now on: one of these, or a window's number; _WINDOWS: gCurrentWindefIndex's
 int cohPadTurns(int next);          // from a full-screen menu's Next and Back buttons: 1 when the controller asks for it
 void cohPadMessage(const char *words);      // a line in a box in this frame, with or without a controller
+void cohPadEdit(void);              // open the button editor
+int cohPadEditing(void);            // it is open: the mouse and the keyboard are not the game's
 
 // In win/input.c: clicks, keys and the wheel, as if the devices had sent them.
 void inpPadUsed(void);              // the player did something in this frame
@@ -32,10 +34,15 @@ void inpPadMouseMoved(int dx, int dy);
 void inpPadMouseHeld(void);
 void inpPadWheel(int up);
 void inpPadKey(int key, int down);
+int inpPadTake(int *wheel);         // for the button editor: what the mouse and the keyboard did goes there, not to the game
+
+// In UI/uiDialog.c.
+int dialogTakesYesNo(void);
 
 // In UI/uiTray.c, beside the functions the trays are drawn with.
 void cohPadTraySlot(int tray, int slot, struct CpSlot *out);        // tray 0 to 2 (powexec_slot, _altslot, _alt2slot), slot from 0
 int cohPadNamed(void *user, const struct CpAction *action, struct CpSlot *out);     // 0: this hero does not have it
+int cohPadHas(int index, char *set, char *name, int size);          // the powers and inspirations of the hero, one by one; 0 at the end
 
 #ifdef __cplusplus
 }
