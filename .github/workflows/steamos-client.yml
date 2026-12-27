@@ -1,8 +1,9 @@
 name: SteamOS PC client and package
 # Branch steamos only. Runs the test package's own tests, then builds the 64-bit
-# PC client from upstream/ + armport/patches + steamos/patches and compares it with
-# the one committed in steamos/client/, which the package installs. The build keeps
-# machine names out of the program, so the two must be the same file.
+# PC client and the Mission Architect's server from upstream/ + armport/patches +
+# steamos/patches and compares them with the ones committed in steamos/client/ and
+# steamos/server/, which the package installs. The build keeps machine names out of
+# the programs, so they must be the same files.
 # Makes no release and touches nothing of the Android builds.
 on:
   push:
@@ -51,27 +52,33 @@ jobs:
           lfs: false
       - name: Tools
         run: sudo apt-get update -q && sudo apt-get install -y -q ninja-build
-      - name: Build the client
-        run: steamos/build_client.sh "$RUNNER_TEMP/pc" "$RUNNER_TEMP/coh-client-x86_64.tar.xz"
-      - name: Compare it with the committed one
+      - name: Build the client and the Architect's server
+        run: >
+          steamos/build_client.sh "$RUNNER_TEMP/pc" "$RUNNER_TEMP/coh-client-x86_64.tar.xz"
+          "$RUNNER_TEMP/mission-server-i686.tar.xz"
+      - name: Compare them with the committed ones
         run: |
           mkdir -p "$RUNNER_TEMP/committed"
           tar -xJf steamos/client/coh-client-x86_64.tar.xz -C "$RUNNER_TEMP/committed"
-          for name in CityOfHeroes.exe libc++.dll libunwind.dll; do
-            built=$(sha256sum "$RUNNER_TEMP/pc/client/$name" | cut -d' ' -f1)
+          tar -xJf steamos/server/mission-server-i686.tar.xz -C "$RUNNER_TEMP/committed"
+          for file in client/CityOfHeroes.exe client/libc++.dll client/libunwind.dll server/MissionServer.exe; do
+            name=$(basename "$file")
+            built=$(sha256sum "$RUNNER_TEMP/pc/$file" | cut -d' ' -f1)
             kept=$(sha256sum "$RUNNER_TEMP/committed/$name" | cut -d' ' -f1)
             echo "$name built $built committed $kept"
             if [ "$built" != "$kept" ]; then
-              echo "::error title=The committed client is not this source::$name differs; commit the artifact of this run"
+              echo "::error title=The committed program is not this source::$name differs; commit the artifact of this run"
               different=1
             fi
           done
           exit ${different:-0}
-      - name: Keep the built client
+      - name: Keep what was built
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: coh-client-x86_64
-          path: ${{ runner.temp }}/coh-client-x86_64.tar.xz
+          path: |
+            ${{ runner.temp }}/coh-client-x86_64.tar.xz
+            ${{ runner.temp }}/mission-server-i686.tar.xz
           if-no-files-found: ignore
           retention-days: 30

@@ -249,7 +249,7 @@ static void say(const Hud *h, int set)
         snprintf(words, sizeof(words), "Cursor: A clicks, X right-clicks, B is Escape");
         color = 0xe9edf3;
     } else if (set) {
-        snprintf(words, sizeof(words), "%s set", cpSetLabel(set));
+        snprintf(words, sizeof(words), "%s set    Menu: places, commands", cpSetLabel(set));
         color = s_set_colors[set];
     } else
         snprintf(words, sizeof(words), "%s: hold LT or RT for more", in->look_mode ? "Mouse look" : "Free cursor");
@@ -345,6 +345,8 @@ void cpHudHelp(const CpCanvas *canvas, const CpInput *input, float left, float t
     float s = hud.s, half = canvas->text_width(canvas->user, words, 15 * s) / 2 + 18 * s, x = (left + right) / 2, y = bottom + 5 * s;
     if (!input->connected || !input->in_world || !input->dialog || !input->layout.hud || input->chat || input->ring >= 0 || cpInputSet(input))
         return;
+    if (input->building && !input->answer && !input->hint_until)
+        return;                 // cpHudDraw says it
     if (y + 28 * s > 0.9f * canvas->height)     // the power tray is there
         y = top - 33 * s;
     if (y < 0)
@@ -380,7 +382,13 @@ void cpHudDraw(const CpCanvas *canvas, const CpInput *input, const CpView *view)
     }
     if (input->dialog && !set && !input->hint_until)
         h->alpha = h->alpha * 2 / 5;        // the window is what counts now
-    if (layout->hud) {
+    if (input->building && !set && !input->answer && !input->hint_until) {   // the list of rooms is where the buttons would be
+        h->s = fminf(canvas->width / 1280, canvas->height / 720);
+        h->alpha = 255;
+        if (layout->hud && input->ring < 0)
+            banner(h, input->dialog ? "A: choose, place    X: turn it    LB, RB: view    D-pad, stick: cursor    R3: look around    B: back"
+                                    : "Right stick: look around    Left stick: move    R3: back to the cursor", canvas->width / 2, 34 * h->s, 0xe9edf3);     // below the frame counter
+    } else if (layout->hud) {
         box(h, X(h, 186), Y(h, 468), 908 * h->s, 250 * h->s, 24 * h->s, paint(h, mix(h->theme, 0, 0.86f), 0.59f), 2 * h->s, paint(h, h->theme, 0.84f));
         box(h, X(h, 190), Y(h, 472), 900 * h->s, 242 * h->s, 20 * h->s, 0, 1 * h->s, paint(h, mix(h->theme, 0xffffff, 0.45f), 0.27f));
         for (i = 0; i < (int)(sizeof(s_clusters) / sizeof(s_clusters[0])); i++)

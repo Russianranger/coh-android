@@ -47,6 +47,7 @@ typedef enum CpNative {
     CP_CHAT_CLOSE,                                          // not in a layout: used by the chat line, menus and windows
     CP_UP, CP_DOWN, CP_LEFT, CP_RIGHT,                      // the cursor goes to the next thing to click there
     CP_CLOSE, CP_YES,                                       // close the window in front, say yes to it
+    CP_PLACES,                                              // the page of places and commands
     CP_NATIVES
 } CpNative;
 
@@ -115,6 +116,7 @@ typedef struct CpWorld {        // what the game is doing
     int answer;                 // it is a question: CP_ASKS, or one of the others below
     int windows;                // how many windows are open that the player opened to use them by hand
     int chat;                   // the chat line has the keyboard
+    int building;               // a base is being built: its windows, and the ground between them to click on
     int height;                 // of the screen, in pixels
 } CpWorld;
 
@@ -129,7 +131,7 @@ typedef struct CpInput {
     CpOutput out;
     CpLayout layout;
     unsigned now;
-    int connected, in_world, dialog, answer, windows, chat;
+    int connected, in_world, dialog, answer, windows, chat, building;
     int held[CP_BUTTONS];
     unsigned flash[CP_BUTTONS];         // the press shows until then
     int walking[4];                     // forward, back, left, right
@@ -226,6 +228,12 @@ void cpHudRing(const CpCanvas *canvas, const CpView *view, const CpLayout *layou
 
 // ---- the button editor -------------------------------------------------------------------------
 
+typedef struct CpEntry {        // a row of the page of places and commands
+    char name[64], note[100];
+    char value[24];             // what left and right change; empty: nothing
+    int off;                    // not now; the note says why or when
+} CpEntry;
+
 typedef struct CpEditHost {     // what the editor asks the game for
     void *user;
     // The hero's powers, one power set after the other, then what inspirations he has (`set` is empty). 0 at the end.
@@ -234,9 +242,14 @@ typedef struct CpEditHost {     // what the editor asks the game for
     int (*other)(void *user, int index, char *name, int size, CpLayout *layout);
     void (*first)(void *user, CpLayout *layout);                        // as it is before anything was saved
     int (*save)(void *user, const CpLayout *layout, int everyone);      // for this hero, and for all without one of their own; 0: it failed
+    // The page of places and commands: its groups, their rows (0 at the end), A on a row (1: the page closes), left and right.
+    int (*group)(void *user, int index, char *label, int size);
+    int (*entry)(void *user, int group, int index, CpEntry *entry);
+    int (*use)(void *user, int group, int index);
+    void (*turn)(void *user, int group, int index, int way);
 } CpEditHost;
 
-typedef enum CpEditPage { CP_EDIT_BUTTONS, CP_EDIT_LIST, CP_EDIT_MENU, CP_EDIT_SHOWN, CP_EDIT_RING, CP_EDIT_OTHERS } CpEditPage;
+typedef enum CpEditPage { CP_EDIT_BUTTONS, CP_EDIT_LIST, CP_EDIT_MENU, CP_EDIT_SHOWN, CP_EDIT_RING, CP_EDIT_OTHERS, CP_EDIT_GO, CP_EDIT_PAGES } CpEditPage;
 enum { CP_EDIT_THINGS = 640, CP_EDIT_GROUPS = 64, CP_EDIT_PLACES = 80 };
 
 typedef struct CpEdit {
@@ -253,7 +266,7 @@ typedef struct CpEdit {
     int stick_busy;             // a stick is still where it was on the page before: it does nothing until it was let go
     int again;                  // the D-pad's direction that repeats + 1, else 0
     unsigned again_at;
-    int row[6], first[6];       // of each page: the chosen row, and the first one that is seen
+    int row[CP_EDIT_PAGES], first[CP_EDIT_PAGES];       // of each page: the chosen row, and the first one that is seen
     int button, button_set;     // what was changed last or is being changed: a button of a set ...
     int ring, slice;            // ... or a place in a ring ...
     int in_ring;                // ... when this says so
@@ -267,6 +280,7 @@ typedef struct CpEdit {
 } CpEdit;
 
 void cpEditOpen(CpEdit *edit, const CpEditHost *host, const CpLayout *layout, int own, const char *hero);
+void cpEditGo(CpEdit *edit, const CpEditHost *host, const char *hero);     // the page of places and commands, where it was left
 void cpEditFrame(CpEdit *edit, const CpPad *pad, unsigned now_ms);
 void cpEditBack(CpEdit *edit);                                          // the Escape key
 void cpEditClick(CpEdit *edit, float x, float y);                       // on what was drawn last

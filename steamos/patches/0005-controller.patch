@@ -1,8 +1,8 @@
 diff --git a/Game/CMakeLists.txt b/Game/CMakeLists.txt
-index 59efb3e..f3207ba 100644
+index 59efb3e..3c83c7f 100644
 --- a/Game/CMakeLists.txt
 +++ b/Game/CMakeLists.txt
-@@ -491,6 +491,13 @@ set(Game_SOURCES
+@@ -491,6 +491,14 @@ set(Game_SOURCES
  	src/UI/uiInvent.c
  	src/UI/uiInventory.c
  	src/UI/uiKeybind.c
@@ -11,13 +11,14 @@ index 59efb3e..f3207ba 100644
 +	src/pad/cohpad_spots.c
 +	src/pad/cohpad_hud.c
 +	src/pad/cohpad_edit.c
++	src/pad/cohpad_places.c
 +	src/pad/cohpad_shapes.c
 +	src/pad/cohpad_game.c
  	src/UI/uiKeymapping.c
  	src/UI/uiLeague.c
  	src/UI/uiLevelPower.c
 diff --git a/Game/src/UI/Hybrid/uiHybridMenu.c b/Game/src/UI/Hybrid/uiHybridMenu.c
-index e682ad8..ad541fd 100644
+index e682ad8..7126de6 100644
 --- a/Game/src/UI/Hybrid/uiHybridMenu.c
 +++ b/Game/src/UI/Hybrid/uiHybridMenu.c
 @@ -53,6 +53,7 @@
@@ -43,7 +44,7 @@ index e682ad8..ad541fd 100644
          cy = y + ht*yposSc/2.f;
  
 +        cohPadScrolls(mouseScrollArea->left, mouseScrollArea->top, mouseScrollArea->right, mouseScrollArea->bottom,
-+                      *yOffset > 1.f, *yOffset < maxOffset - 1.f);  // PC build (steamos/patches 0005)
++                      *yOffset > 1.f, *yOffset < maxOffset - 1.f, 0);   // PC build (steamos/patches 0005)
          if ( mouseCollision(mouseScrollArea) )
          {
              F32 mouseScroll = mouseScrollingScaled();
@@ -108,7 +109,7 @@ index 8499dbd..2df31e4 100644
              // close other submenus mouse is over a different one
              if( !element->cm )
 diff --git a/Game/src/UI/uiCursor.c b/Game/src/UI/uiCursor.c
-index 3c17dd2..3dbda69 100644
+index 3c17dd2..0cd8220 100644
 --- a/Game/src/UI/uiCursor.c
 +++ b/Game/src/UI/uiCursor.c
 @@ -3,6 +3,7 @@
@@ -119,7 +120,16 @@ index 3c17dd2..3dbda69 100644
  #include "win/input.h"
  #include "UI/uiStoredSalvage.h"
  #include "player/player.h"
-@@ -449,8 +450,36 @@ void handleCursorInternal()
+@@ -18,6 +19,8 @@
+ #include "entity/entclient.h"
+ #include "UI/uiConsole.h"
+ #include "UI/uiCursor.h"
++#include "UI/uiCompass.h"
++#include "UI/uiAutomap.h"
+ #include "UI/uiChat.h"
+ #include "UI/uiInput.h"
+ #include "UI/uiTarget.h"
+@@ -449,8 +452,36 @@ void handleCursorInternal()
      }
  
      PERFINFO_AUTO_START("change cursor", 1);
@@ -157,11 +167,177 @@ index 3c17dd2..3dbda69 100644
      {
          int x, y;
          inpMousePos( &x, &y );
+@@ -1117,12 +1148,96 @@ static int armportInteractWanted( Entity *e, int kind )
+     return kind == 2 || e->contactOrPnpc || ENTTYPE(e) == ENTTYPE_MISSION_ITEM || baseedit_IsClickableDetailEnt(e);
+ }
+ 
++// PC build (steamos/patches 0005): a place in the scenery that a left click would use, for the controller's X: a plaque,
++// a console of the Architect, the light its missions begin in, a store room. They are no entities, only pieces of the map
++// with a property. Lines go out from the hero in all directions and back again, because a surface is met from its front
++// alone and one can stand in that light; what they meet is such a place, or is not. The nearest within reach.
++static DefTracker *placeOnLine( Entity *player, Vec3 from, Vec3 to )
++{
++    Mat4 hit;
++    bool world = false;
++    DefTracker *place = groupFindOnLine( from, to, hit, &world, 0 );    // `to` is then where the line met something
++
++    if( place && place->def && place->ent_id <= 0 && isInteractLocation( place->def ) && !visitLocationIgnored( place->def )
++        && distance3Squared( ENTPOS(player), place->mat[3] ) < SQR(INTERACT_DISTANCE) )
++        return place;
++    return NULL;
++}
++
++static DefTracker *placeInReach( Entity *player )
++{
++    DefTracker *best = NULL;
++    F32 bestDistance = 0;
++    Vec3 chest;
++    int row, column;
++
++    copyVec3( ENTPOS(player), chest );
++    chest[1] += 5.f;
++    for( row = -6; row <= 5; row++ )                // from 60 degrees down to 50 up, every 10
++    {
++        F32 up = RAD( row * 10.f );
++        int columns = (int)( 36 * cosf( up ) ) + 1; // and all around as densely
++
++        for( column = 0; column < columns; column++ )
++        {
++            F32 turn = RAD( column * 360.f / columns ), distance;
++            Vec3 way, out, back;
++            DefTracker *place;
++
++            setVec3( way, sinf( turn ) * cosf( up ), sinf( up ), cosf( turn ) * cosf( up ) );
++            scaleAddVec3( way, INTERACT_DISTANCE + 5, chest, out );
++            place = placeOnLine( player, chest, out );
++            if( !place )
++            {
++                scaleAddVec3( way, -0.1f, out, out );
++                copyVec3( chest, back );
++                place = placeOnLine( player, out, back );
++                copyVec3( back, out );
++            }
++            if( !place )
++                continue;
++            distance = distance3Squared( chest, out );
++            if( !best || distance < bestDistance )
++            {
++                best = place;
++                bestDistance = distance;
++            }
++        }
++    }
++    return best;
++}
++
++// The mission that waits for the hero begins right here, and not at a door that is an entity. The contacts around have
++// nothing new to say then. A mission of the Architect begins in his light: the game names the studio of the zone the hero
++// was in when he took it, but the light of every studio leads into it.
++static DefTracker *missionInReach( Entity *player )
++{
++    const Destination *ways[2];
++    DefTracker *place;
++    int i;
++
++    if( game_state.mission_map )
++        return NULL;
++    if( cohStoryMission() )
++    {
++        place = placeInReach( player );
++        return place && strStartsWith( place->def->name, "ArchEnt_Door_Reactor" ) ? place : NULL;
++    }
++    ways[0] = &activeTaskDest;
++    ways[1] = &waypointDest;
++    for( i = 0; i < 2; i++ )
++        if( ways[i]->navOn && ways[i]->type == ICON_MISSION
++            && distance3Squared( ENTPOS(player), ways[i]->world_location[3] ) < SQR(INTERACT_DISTANCE + 5) )
++            return placeInReach( player );
++    return NULL;
++}
++
+ // ArmPort (patch 0139): the controller's Interact button (ConsolePort controller layer). Talk
+ // to, use or enter what a left click would: the selected target when it qualifies, else the
+ // nearest contact or other persistent NPC, mission item, clickable base detail or door entity
+ // in reach, else the nearest other NPC or friendly critter in reach (a passer-by nearer than
+ // the contact does not take the button). Doors that are world geometry rather than entities
+-// still need the cursor.
++// still need the cursor. (PC build: no longer, see placeInReach.)
+ void interactNearest(void)
+ {
+     static char nothing[] = "Nothing to talk to, use or enter within reach.";
+@@ -1131,16 +1246,18 @@ void interactNearest(void)
+     F32 bestDistance = 0;
+     int bestKind = 0, bestWanted = 0;
+     int i;
++    DefTracker *place;
+ 
+     if( !player || entMode( player, ENT_DEAD ) )
+         return;
+-    if( current_target )
++    place = missionInReach( player );
++    if( !place && current_target )
+     {
+         bestKind = armportInteractKind( player, current_target );
+         if( bestKind )
+             best = current_target;
+     }
+-    if( !best )
++    if( !best && !place )
+     {
+         for( i = 1; i < entities_max; i++ )
+         {
+@@ -1165,6 +1282,17 @@ void interactNearest(void)
+             }
+         }
+     }
++    if( !best || !bestWanted )      // PC build: a place before a passer-by
++    {
++        if( !place && !(best && best == current_target) )
++            place = placeInReach( player );
++        if( place )
++        {
++            printf( "ARMPORT_INTERACT_V1 found=1 place=%s\n", place->def->name );
++            interactWithInterestingGroupDef( player, place->def, place->mat[3], place );
++            return;
++        }
++    }
+     if( !best )
+     {
+         addSystemChatMsg( nothing, INFO_USER_ERROR, 0 );
 diff --git a/Game/src/UI/uiDialog.c b/Game/src/UI/uiDialog.c
-index 559990f..9dbe499 100644
+index 559990f..eca75d0 100644
 --- a/Game/src/UI/uiDialog.c
 +++ b/Game/src/UI/uiDialog.c
-@@ -433,6 +433,18 @@ void dialogYesNo( int yesno )
+@@ -42,6 +42,7 @@
+ #include <utilitieslib/language/AppLocale.h>
+ #include <utilitieslib/language/MessageStoreUtil.h>
+ #include "sound/sound.h"
++#include "win/input.h"
+ 
+ 
+ static TextAttribs gTextAttr =
+@@ -392,6 +393,8 @@ bool dialogInQueue(const char *pch, void (*code1)(void *data), void (*code2)(voi
+ 
+ //
+ //
++static int s_typedAnswer;      // PC build (steamos/patches 0005): the same to a question with a text field: 1 yes, -1 no
++
+ void dialogYesNo( int yesno )
+ {
+     int i, count = eaSize(&dialogQueue);
+@@ -425,6 +428,11 @@ void dialogYesNo( int yesno )
+ 
+                 }break;
+ 
++                case DIALOG_OK_CANCEL_TEXT_ENTRY:   // PC build (steamos/patches 0005)
++                case DIALOG_NAME_TEXT_ENTRY:
++                    s_typedAnswer = yesno ? 1 : -1;
++                    break;
++
+                 default:
+                     break;
+             }
+@@ -433,6 +441,19 @@ void dialogYesNo( int yesno )
      }
  }
  
@@ -172,7 +348,8 @@ index 559990f..9dbe499 100644
 +    int i;
 +    for( i = 0; i < eaSize(&dialogQueue); i++ )
 +        if( !(dialogQueue[i]->flags & DLGFLAG_GAME_ONLY) || !shell_menu() )
-+            return dialogQueue[i]->type == DIALOG_YES_NO || dialogQueue[i]->type == DIALOG_ACCEPT_CANCEL ? 1
++            return dialogQueue[i]->type == DIALOG_YES_NO || dialogQueue[i]->type == DIALOG_ACCEPT_CANCEL
++                || dialogQueue[i]->type == DIALOG_OK_CANCEL_TEXT_ENTRY || dialogQueue[i]->type == DIALOG_NAME_TEXT_ENTRY ? 1
 +                 : dialogQueue[i]->type == DIALOG_OK || dialogQueue[i]->type == DIALOG_SINGLE_RESPONSE ? 2 : 0;
 +    return 1;
 +}
@@ -180,7 +357,19 @@ index 559990f..9dbe499 100644
  //
  //
  void dialogAnswer( const char * text )
-@@ -1489,7 +1501,7 @@ void displayDialogQueue()
+@@ -1222,6 +1243,11 @@ void displayDialogQueue()
+                     else
+                         hit2 |= (D_MOUSEHIT == drawStdButton(wx + 2*winwd/3, ty, wz, 50*wsc, BUTTON_HEIGHT*wsc, color, "CancelString", wsc, 0));
+ 
++                    // PC build (steamos/patches 0005): what dialogYesNo above was told; and Enter, which Steam's keyboard has too
++                    hit |= (s_typedAnswer > 0 || inpEdge(INP_RETURN)) && !locked;
++                    hit2 |= s_typedAnswer < 0;
++                    s_typedAnswer = 0;
++
+                     if( hit )
+                     {
+                         if( dlog->code1 )
+@@ -1489,7 +1515,7 @@ void displayDialogQueue()
  
      BuildCBox( &box, wx, wy, winwd, winht );
  
@@ -190,7 +379,7 @@ index 559990f..9dbe499 100644
  }
  
 diff --git a/Game/src/UI/uiDock.c b/Game/src/UI/uiDock.c
-index 1613114..1eaef02 100644
+index 1613114..c9cbba5 100644
 --- a/Game/src/UI/uiDock.c
 +++ b/Game/src/UI/uiDock.c
 @@ -24,6 +24,7 @@
@@ -201,7 +390,7 @@ index 1613114..1eaef02 100644
  
  //------------------------------------------------------------------------------------------------------
  // Init ////////////////////////////////////////////////////////////////////////////////////////////////
-@@ -93,6 +94,17 @@ static void dockRunCommand(void* command)
+@@ -93,6 +94,28 @@ static void dockRunCommand(void* command)
      cmdParse((char*)command);
  }
  
@@ -216,14 +405,26 @@ index 1613114..1eaef02 100644
 +    cohPadEdit();
 +}
 +
++// ... and the page of places and commands (pad/cohpad_places.c), for everyone
++static int dock_hasPlaces(void * data)
++{
++    return cohPadWanted() ? CM_AVAILABLE : CM_HIDE;
++}
++
++static void dock_places(void * data)
++{
++    cohPadGo();
++}
++
  void addChannelWindowToMenu(ContextMenu *menu)
  {
      contextMenu_addCode(menu, dockwindow_usingChatServer, NULL,    channelWindowOpen, NULL, "CMChannelWindow", NULL );    
-@@ -148,6 +160,7 @@ static void initDock()
+@@ -148,6 +171,8 @@ static void initDock()
      contextMenu_addCode(     dockContext, dockwindow_usingChatServer,    0,                                    displayChatHandleDialog,    0,                                    "CMChatHandle",        0);    
      contextMenu_addCode(     dockContext, alwaysAvailable,                &windowNums[WDW_LOYALTY_TREE],        dockwindow_open,            &windowNums[WDW_LOYALTY_TREE],        "CMLoyaltyTreeWindow",    0);
      contextMenu_addCode(     dockContext, alwaysAvailable,                &windowNums[WDW_OPTIONS],            dockwindow_open,            &windowNums[WDW_OPTIONS],            "CMOptionsMenu",    0);
 +    contextMenu_addCode(     dockContext, dock_hasController,            0,                                    dock_controllerButtons,        0,                                    "Controller Buttons",    0);
++    contextMenu_addCode(     dockContext, dock_hasPlaces,                0,                                    dock_places,                0,                                    "Places and Commands",    0);
      contextMenu_addCode(     dockContext, alwaysAvailable,                &windowNums[WDW_PETITION],            dockwindow_open,            &windowNums[WDW_PETITION],            "CMSupport",        0);
      contextMenu_addCode(     dockContext, alwaysAvailable,                &windowNums[WDW_QUIT],                dockwindow_open,            &windowNums[WDW_QUIT],                "CMQuitWindow",        0);
  }
@@ -323,8 +524,36 @@ index 8fbbc68..829fcb3 100644
  
  int mouseDownHitNoCol( int button );
  int mouseUpHitNoCol( int button );
+diff --git a/Game/src/UI/uiNet.c b/Game/src/UI/uiNet.c
+index 5395073..948decd 100644
+--- a/Game/src/UI/uiNet.c
++++ b/Game/src/UI/uiNet.c
+@@ -4,6 +4,7 @@
+  *     All Rights Reserved
+  *     Confidential Property of Cryptic Studios
+  ***************************************************************************/
++#include "pad/cohpad_game.h"
+ #include <stdio.h>
+ #include "entity/RewardToken.h"
+ #include "bases/baseupkeep.h"
+@@ -3858,6 +3859,7 @@ void missionserver_game_requestArcData_playArc(int arcid, int test, int dev_choi
+     pktSendBits(pak, 1, test);
+     pktSendBits(pak, 1, dev_choice);
+     END_INPUT_PACKET;
++    cohStoryBegins();   // PC build (steamos/patches 0005)
+ }
+ 
+ void missionserver_game_requestArcData_viewArc(int arcid)
+@@ -4385,6 +4387,7 @@ void sendTestStoryArc(PlayerCreatedStoryArc *pArc)
+     START_INPUT_PACKET(pak, CLIENTINP_STORYARC_CREATE );
+     playerCreatedStoryArc_Send(pak, pArc );
+     END_INPUT_PACKET
++    cohStoryBegins();   // PC build (steamos/patches 0005)
+ }
+ 
+ 
 diff --git a/Game/src/UI/uiScrollBar.c b/Game/src/UI/uiScrollBar.c
-index 1545ecd..0ef1fec 100644
+index 1545ecd..5ed1956 100644
 --- a/Game/src/UI/uiScrollBar.c
 +++ b/Game/src/UI/uiScrollBar.c
 @@ -24,6 +24,9 @@
@@ -337,13 +566,18 @@ index 1545ecd..0ef1fec 100644
  int gScrollBarDragging = 0;
  int gScrollBarDraggingLastFrame = 0;
  
-@@ -322,6 +325,9 @@ int doScrollBarEx( ScrollBar *sb, int view_ht, int doc_ht, int xp, int yp, int z
+@@ -322,6 +325,14 @@ int doScrollBarEx( ScrollBar *sb, int view_ht, int doc_ht, int xp, int yp, int z
          else if( sb->wdw && window_getDims( sb->wdw, &wheelx, &wheely, 0, &wheelwd, &wheelht, 0, 0, 0 ))
              BuildCBox(&box, wheelx, wheely, wheelwd, wheelht );
  
-+        if( !sb->horizontal && (cbox || uibox || sb->wdw) )
-+            cohPadScrolls( box.left, MAX(box.top, columnBox.top), box.right, MIN(box.bottom, columnBox.bottom),
-+                           sb->offset > 1, sb->offset < extraSpace - 1 );
++        if( cbox || uibox || sb->wdw )
++        {
++            if( sb->horizontal )
++                cohPadScrolls( box.left, box.top, box.right, box.bottom, sb->offset > 1, sb->offset < extraSpace - 1, 1 );
++            else
++                cohPadScrolls( box.left, MAX(box.top, columnBox.top), box.right, MIN(box.bottom, columnBox.bottom),
++                               sb->offset > 1, sb->offset < extraSpace - 1, 0 );
++        }
          if( mouseCollision(&box) )
              scrollable = 1;
      }
@@ -559,7 +793,7 @@ index 5654536..31269e8 100644
          result |= ACBR_ACCEPT;
      }
 diff --git a/Game/src/UI/uiWindows.c b/Game/src/UI/uiWindows.c
-index a71b617..0823258 100644
+index a71b617..f552f44 100644
 --- a/Game/src/UI/uiWindows.c
 +++ b/Game/src/UI/uiWindows.c
 @@ -67,6 +67,8 @@
@@ -571,6 +805,15 @@ index a71b617..0823258 100644
  
  #define WINDOW_SHRINK_TIME  ( 5 )
  #define WINDOW_GROW_TIME    ( 5 )
+@@ -1136,7 +1138,7 @@ int window_getDimsEx( int wdw, float *xp, float *yp, float *zp, float* wd, float
+         if(wd)
+             *wd = MAX(*wd, w);
+         if(ht)
+-            *ht = MAX(*ht, h - JELLY_HT*(loc->sc));
++            *ht = h - JELLY_HT*(loc->sc);   // PC build (steamos/patches 0005): was at least its own height, 18 more than the Deck's screen has
+         if(back_color)
+             *back_color = 0x000000ff;
+     }
 diff --git a/Game/src/formatter/smf_interact.c b/Game/src/formatter/smf_interact.c
 index 9cee5fd..bdbe3de 100644
 --- a/Game/src/formatter/smf_interact.c

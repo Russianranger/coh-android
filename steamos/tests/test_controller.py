@@ -4,6 +4,8 @@ Compiles steamos/controller (all but the game's side) with this system's C compi
 through tests/controller_probe.c. Skipped where there is no compiler.
 """
 import json
+import lzma
+import math
 import re
 import shutil
 import subprocess
@@ -19,7 +21,7 @@ COMPILER = shutil.which('cc') or shutil.which('gcc') or shutil.which('clang')
 UP, DOWN, LEFT, RIGHT, MENU, VIEW, L3, R3, LB, RB = 'DUP', 'DDOWN', 'DLEFT', 'DRIGHT', 'START', 'VIEW', 'L3', 'R3', 'LB', 'RB'
 ORDER = ['DUP', 'DLEFT', 'DRIGHT', 'DDOWN', 'A', 'B', 'X', 'Y', 'LB', 'RB', 'L3', 'R3', 'VIEW', 'START']
 NATIVES = ['MOUSE_LEFT', 'MOUSE_RIGHT', 'ESCAPE', 'TAB', 'ENTER', 'CHAT', 'KEYBOARD', 'MENU', 'WHEEL_UP', 'WHEEL_DOWN',
-           'LOOK_TOGGLE', 'CHAT_CLOSE', 'UP', 'DOWN', 'LEFT', 'RIGHT', 'CLOSE', 'YES']
+           'LOOK_TOGGLE', 'CHAT_CLOSE', 'UP', 'DOWN', 'LEFT', 'RIGHT', 'CLOSE', 'YES', 'PLACES']
 
 
 @unittest.skipUnless(COMPILER, 'no C compiler here')
@@ -230,6 +232,17 @@ class Controller(unittest.TestCase):
 
     def test_the_menu_button(self):
         self.assertEqual(self.play('START'), ['MENU down'])
+        self.assertEqual(self.play('LT+START', 'RT+START'), ['PLACES down'] * 2)
+        self.assertEqual(self.play('world 0 0 0', 'LT+START'), ['ENTER down'])      # no hero, no places
+
+    def test_a_base_is_built_with_the_pointer(self):
+        # Its windows free the pointer; the display makes room for the list of rooms and says what the buttons do.
+        out = self.play('world 1 0 0 0 3 1', 'run 32', 'A', 'X', LB, 'hud')
+        self.assertEqual(out[:5], ['MOUSE_LEFT down', 'MOUSE_LEFT up', 'MOUSE_RIGHT down', 'MOUSE_RIGHT up', 'WHEEL_UP down'])
+        self.assertEqual(len(self.texts(out)), 1)
+        self.assertIn('A: choose, place', self.texts(out)[0])
+        self.assertIn('Right stick: look around', self.texts(self.play('world 1 0 0 0 3 1', 'run 32', R3, 'run 2000', 'hud'))[0])
+        self.assertGreater(len(self.texts(self.play('world 1 0 0 0 3', 'run 32', 'hud'))), 10)      # other windows: the buttons stay
 
     def test_a_question_with_answers_of_its_own(self):
         self.assertEqual(self.play('world 0 0 0 1', 'run 32', 'X', 'B'), ['YES down', 'CLOSE down'])
@@ -260,6 +273,22 @@ class Controller(unittest.TestCase):
         cross = 'spot -1 450 85 470 105'
         self.assertEqual(self.play(*self.ROWS, cross, 'pointer 288 96', 'next -1 1 0', 'next -1 0 1', 'pointer 460 95', 'next -1 -1 0'),
                          ['8 at 460 95', '1 at 460 148', '0 at 288 96'])
+
+    def test_to_the_side_the_buttons_of_a_row_come_first(self):
+        # The Architect's list: an open row with its four buttons, and the tabs above it, which are nearer.
+        row = ['spot 0 277 329 1002 508', *(f'spot 0 848 {333 + 40 * i} 988 {362 + 40 * i}' for i in range(4)),
+               'spot 0 281 214 422 234', 'spot 0 430 214 606 234', 'spot 0 612 214 749 234']
+        self.assertEqual(self.play(*row, 'pointer 376 359', 'next 0 1 0', 'next 0 0 1', 'next 0 -1 0'),
+                         ['1 at 918 348', '2 at 918 388', '0 at 640 418'])
+
+    def test_a_small_link_on_a_row_does_not_lead_astray(self):
+        # What is published: rows with Play and the author's name, which is a link; the lower one with a mark beside it.
+        page = [f'spot 0 {box}' for box in ('277 232 1002 290', '277 295 1002 353', '296 252 346 266', '296 315 346 329',
+                                            '848 237 988 267', '848 300 988 330', '400 297 418 315', '288 180 455 200')]
+        self.assertEqual(self.play(*page, 'pointer 347 190', 'next 0 0 1', 'next 0 1 0', 'next 0 -1 0', 'next 0 -1 0', 'next 0 1 0'),
+                         ['0 at 347 261', '4 at 918 252', '0 at 640 261', '2 at 321 259', '4 at 918 252'])
+        self.assertEqual(self.play(*page, 'pointer 375 325', 'next 0 1 0', 'next 0 1 0', 'next 0 -1 0'),
+                         ['6 at 409 306', '5 at 918 315', '1 at 640 324'])
 
     def test_steps_stay_in_their_window(self):
         spots = ['spot 26 340 480 500 495', 'spot 26 340 500 500 515', 'spot 26 340 565 380 580', 'spot 7 300 770 330 790']
@@ -412,9 +441,11 @@ class Controller(unittest.TestCase):
 
     def test_no_page_runs_over(self):
         many = [f'power Set {i // 12}|A Power With A Rather Long Name {i:02}' for i in range(150)]
+        wide = [f'entry City|{"Name " * 11}|{"Note " * 19}|{value}|0' for value in ['-'] * 11 + ['1000']]
         for name, steps in (('buttons', ()), ('list', ('LT+X',)), ('long list', (*many, 'LT+X', *[RB] * 7, DOWN)), ('menu', (MENU,)),
                             ('display', (MENU, DOWN, DOWN, DOWN, 'A')), ('rings', (MENU, DOWN, DOWN, 'A')),
-                            ('others', (*(f'hero Hero{i} /x' for i in range(20)), MENU, *[DOWN] * 4, 'A', *[DOWN] * 15))):
+                            ('others', (*(f'hero Hero{i} /x' for i in range(20)), MENU, *[DOWN] * 4, 'A', *[DOWN] * 15)),
+                            ('places', (*wide, 'go Ember', 'run 16', UP))):
             state, lines, _ = self.edited(*steps)
             boxes = []
             for line in lines:
@@ -431,6 +462,90 @@ class Controller(unittest.TestCase):
                     self.assertFalse(x < x2 + width2 and x2 < x + width and y < y2 + size2 and y2 < y + size, (name, words, other))
             if name == 'long list':
                 self.assertEqual((state['group'], state['row']), ('Set 2', '1'))
+
+    # ---- the page of places and commands ----
+
+    ENTRIES = (*(f'entry City|Zone {i}|From level {i}|-|0' for i in range(14)), 'entry Base|Closed|Not now|-|1', 'entry Base|Stay|-|-|0',
+               'entry Hero|Level|A note|7|0', 'entry Hero|Train|-|-|0')
+
+    def went(self, *steps):
+        out = self.play(*self.ENTRIES, 'go Ember', 'run 16', *steps, 'run 16', 'page')
+        at = max(i for i, line in enumerate(out) if line.startswith('page '))
+        found = re.fullmatch(r'page (\d) row (\d+) first (\d+) group (.*) set (\d) open (\d)', out[at]).groups()
+        return dict(zip(('page', 'row', 'first', 'group', 'set', 'open'), found)), out[at + 1:], out[:at]
+
+    def test_a_place_is_chosen(self):
+        state, lines, out = self.went(DOWN, DOWN, 'A')
+        self.assertEqual((state['open'], out), ('0', ['use Zone 2']))
+        state, lines, out = self.went('page')
+        self.assertEqual([text for text in self.texts(lines) if text.startswith('Zone')], [f'Zone {i}' for i in range(10)])
+        self.assertEqual((state['page'], state['group'], state['open']), ('6', 'City', '1'))
+        state, lines, _ = self.went(UP)     # round to the last one
+        self.assertEqual((state['row'], state['first']), ('13', '4'))
+        self.assertEqual(self.went('B')[0]['open'], '0')
+        self.assertEqual(self.went(MENU)[0]['open'], '0')
+        self.assertEqual(self.went('escape')[0]['open'], '0')
+
+    def test_what_cannot_be_done_now_does_nothing(self):
+        state, _, out = self.went(RIGHT, 'A')
+        self.assertEqual((state['group'], state['open'], out), ('Base', '1', []))
+        state, _, out = self.went(RB, DOWN, 'A')
+        self.assertEqual((state['open'], out), ('1', ['use Stay']))
+
+    def test_left_and_right_change_a_value(self):
+        state, lines, _ = self.went(LB, RIGHT, RIGHT, LEFT)
+        self.assertEqual(state['group'], 'Hero')
+        self.assertIn('8', self.texts(lines))
+        self.assertEqual(self.went(LB, RIGHT, LB)[0]['group'], 'Base')      # the shoulder buttons always turn the group
+        self.assertEqual(self.went(LB, DOWN, LEFT)[0]['group'], 'Base')     # and a row without a value leaves it to the D-pad too
+        state, lines, _ = self.went(LB, self.held(RIGHT), 'run 1000', self.held())
+        self.assertGreater(int(next(text for text in self.texts(lines) if text.isdigit())), 12)
+
+    def test_the_page_opens_where_it_was_left(self):
+        state, _, _ = self.went(LB, DOWN, 'B', 'go Ember', 'run 16')
+        self.assertEqual((state['group'], state['row'], state['open']), ('Hero', '1', '1'))
+
+    def test_a_finger_on_the_places(self):
+        state, _, out = self.went('page', 'click 200 180', 'page', 'click 700 210')     # the second group, its second row
+        self.assertEqual((state['group'], out[-1]), ('Base', 'use Stay'))
+        state, lines, _ = self.went(LB, 'page', 'click 1180 150')
+        self.assertIn('8', self.texts(lines))
+        self.assertEqual(self.went('page', 'wheel 0', 'wheel 0', 'page')[0]['first'], '4')
+
+    def test_the_games_own_list_of_places(self):
+        # Each zone once in a group, numbers that a map has, and names that the game's command can carry.
+        source = (SOURCES / 'cohpad_places.c').read_text(encoding='utf-8')
+        rows = re.findall(r'\{ "([^"]+)", ([A-Z]+), (\d+), (\d+), (\d+)(?:, (\d+))?(?:, "([^"]+)")?(?:, "([^"]+)")? \}', source)
+        self.assertEqual(len(rows), source.count('", PARAGON, ') + source.count('", TRIALS, ') + source.count('", ISLES, ')
+                         + source.count('", BOTH, ') + source.count('", PRAETORIA, '))
+        self.assertGreater(len(rows), 50)
+        self.assertEqual(len({row[2] for row in rows}), len(rows))
+        for name, _, number, least, most, gate, place, other in rows:
+            self.assertTrue(0 < int(number) < 1000 and int(least) <= 50 and (int(most) == 0 or int(least) < int(most) <= 50), name)
+            self.assertLessEqual(len(name), 40)
+            for word in (place, other):
+                self.assertRegex(word, r'^\w*$')
+
+    def test_the_architects_studios(self):
+        # One light in each zone that has a studio, where the package's list of doors says.
+        source = (SOURCES / 'cohpad_places.c').read_text(encoding='utf-8')
+        number = r'(-?[\d.]+)f?'
+        rows = re.findall(rf'\{{ (\d+), {number}, {number}, {number}, {number} \}}', source)
+        table = {int(row[0]): [float(value) for value in row[1:]] for row in rows}
+        zones = {int(zone) for zone in re.findall(r'\{ "[^"]+", [A-Z]+, (\d+), ', source)}
+        doors = lzma.decompress((HERE.parent / 'server' / 'doors.db.xz').read_bytes()).decode('latin-1')
+        lights = {}
+        for entry in doors.split('ContainerEnd'):
+            said = dict(re.findall(r'^(\w+) (.*)$', entry, re.M))
+            if said.get('DoorType') == 'MissionLocation' and said.get('Name') == '"Architect"':
+                lights[int(said['MapId'])] = [float(said[name]) for name in ('PosX', 'PosY', 'PosZ', 'RotY')]
+        self.assertEqual(set(table), set(lights) & zones)
+        self.assertEqual(len(table), 17)
+        for zone, place in table.items():
+            for ours, theirs in zip(place[:3], lights[zone]):
+                self.assertAlmostEqual(ours, theirs, delta=0.02, msg=zone)
+            turned = (place[3] - lights[zone][3]) % math.tau
+            self.assertLess(min(turned, math.tau - turned), 0.001, zone)
 
     def test_the_icons_are_the_thors(self):
         if not JAVA.is_dir():

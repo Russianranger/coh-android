@@ -1,0 +1,194 @@
+diff --git a/Game/CMakeLists.txt b/Game/CMakeLists.txt
+index 3c83c7f..15689d2 100644
+--- a/Game/CMakeLists.txt
++++ b/Game/CMakeLists.txt
+@@ -242,6 +242,7 @@ set(Game_SOURCES
+ 	src/entity/entDebug.c
+ 	src/entity/entity_power_client.c
+ 	src/entity/entrecv.c
++	src/entity/ragdollClient.c
+ 	src/entity/PCC_Critter_Client.c
+ 	src/entity/power_customization_client.c
+ 	src/entity/scriptDebugClient.c
+diff --git a/Game/src/entity/entclient.c b/Game/src/entity/entclient.c
+index a4bc9ca..69863bf 100644
+--- a/Game/src/entity/entclient.c
++++ b/Game/src/entity/entclient.c
+@@ -77,6 +77,7 @@
+ #include "graphics/zOcclusion.h"
+ #include <utilitieslib/utils/strings_opt.h>
+ #include "NovodeX/NwRagdoll.h"
++#include "entity/ragdollClient.h"
+ #include <utilitieslib/components/StashTable.h>
+ #include <utilitieslib/components/mailbox.h>
+ #include "fxinfo.h"
+@@ -2089,7 +2090,7 @@ static void doEntityRagdollFrames( Entity * e, Mat4 mOldSeqRoot )
+             scaleMat3Vec3(e->seq->gfx_root->mat, vScale);
+         }
+         interpolateNonRagdollSkeleton(fRatio, e->seq, e->seq->gfx_root->child, e->nonRagdollBoneRecord);
+-        if(interpBetweenTwoRagdolls(e->ragdoll, pTargetRagdoll, e->ragdoll, fRatio))
++        if(pTargetRagdoll && interpBetweenTwoRagdolls(e->ragdoll, pTargetRagdoll, e->ragdoll, fRatio))
+         {
+             copyVec3(e->seq->gfx_root->child->mat[3], vObjectSpaceHipsPos);
+             setSkeletonFromRagdoll(e->ragdoll, e->seq, e->seq->gfx_root->child);
+@@ -3683,6 +3684,7 @@ void entFree(Entity *ent)
+     playerVarFree(ent);
+     
+     demoFreeEntityRecordInfo(ent);
++    entForgetRagdoll(ent);      // PC build (steamos/patches 0010): a vanished body kept its bones, 15 KB, for ever
+ 
+ #if NOVODEX
+     entFreeNovodexCapsule(ent);
+diff --git a/Game/src/entity/entrecv.c b/Game/src/entity/entrecv.c
+index 3b2d71b..b242647 100644
+--- a/Game/src/entity/entrecv.c
++++ b/Game/src/entity/entrecv.c
+@@ -75,6 +75,7 @@
+ #include "gameComm/itemselect.h"
+ #include "entity/Invention.h"
+ #include "NovodeX/NwRagdoll.h"
++#include "entity/ragdollClient.h"
+ #include "entity/character_net.h"
+ #include "entity/powers.h"
+ #include "UI/uiPet.h"
+@@ -998,12 +999,18 @@ static int entGetRagdoll(Packet *pak,Entity *e)
+         bool bCreatedRagdoll = false;
+ 
+         assert( e->seq );
+-        if (!e->ragdoll)
++        // PC build (steamos/patches 0010): the turns come in the order of the server's bones. Another number of
++        // them is another body than the one drawn here; it keeps to its animation.
++        if (e->ragdoll && e->ragdoll->numBones != num_bones)
++            entForgetRagdoll(e);
++        if (!e->ragdoll && e->seq->gfx_root && e->seq->gfx_root->child)
+         {
+             Mat4 mWorldSpaceMat;
+             mulMat4(ENTMAT(e), e->seq->gfx_root->child->mat, mWorldSpaceMat);
+ 
+             e->ragdoll = nwCreateRagdollNoPhysics(e);
++            if (e->ragdoll && e->ragdoll->numBones != num_bones)
++                entForgetRagdoll(e);
+ 
+             // ArmPort: the no-physics creator may return NULL (ARM64 stand-in).
+             if (e->ragdoll)
+@@ -1020,7 +1027,7 @@ static int entGetRagdoll(Packet *pak,Entity *e)
+             int j;
+ 
+             if (!e->ragdollCompressed)
+-                e->ragdollCompressed = malloc(sizeof(int) * num_bones * 3);
++                e->ragdollCompressed = malloc(sizeof(int) * 31 * 3);    // as many as five bits can say
+ 
+             // First, stamp the current state of the ragdoll (corresponding to the anim state)
+             // To our ragdoll history, so we interp from where we are to the first real ragdoll
+@@ -3281,7 +3288,7 @@ static int entReceive(Packet *pak,int idx,int odd_send)
+     // Note that the ragdoll update must happen after the costume is received
+     // since we need the sequencer to exist.
+     START_BIT_COUNT(pak, "entGetRagdoll");
+-#if defined(RAGDOLL) && !(defined(__aarch64__) || defined(__x86_64__))
++#if defined(RAGDOLL) && !defined(__aarch64__)      // PC build (steamos/patches 0010): it has a creator without PhysX
+     if ( e->seq ) // we might be an out of order packet, just throw away ragdoll info in case
+         entGetRagdoll(pak,e);
+     else
+diff --git b/Game/src/entity/ragdollClient.c b/Game/src/entity/ragdollClient.c
+new file mode 100644
+index 0000000..ad5db96
+--- /dev/null
++++ b/Game/src/entity/ragdollClient.c
+@@ -0,0 +1,86 @@
++// PC build (steamos/patches 0010): ragdolls without PhysX.
++//
++// The zone server throws a defeated or knocked back body through its physics and sends the turns of eleven bones, many
++// times a second. The game only has to follow them, and needs a tree of those bones for it. That tree was made in
++// NovodeX/NwRagdoll.cpp (walkSkeletonAndCreateRagdoll), which needs the PhysX libraries for everything else in it.
++// This is the part without them.
++#include <utilitieslib/utils/mathutil.h>
++#include <utilitieslib/utils/Quat.h>
++#include "NovodeX/NwRagdoll.h"
++#include "entity/entity.h"
++#include "entity/ragdoll.h"
++#include "entity/ragdollClient.h"
++#include "seq/gfxtree.h"
++#include "seq/seq.h"
++
++#include <stdlib.h>
++
++// Hangs the bones of `node`, its brothers and all below them under `parent`. Returns how many there are.
++static int hangBones( GfxNode *node, SeqInst *seq, Ragdoll *parent, Ragdoll **root )
++{
++    int bones = 0;
++
++    for( ; node; node = node->next )
++    {
++        Ragdoll *bone, **place;
++
++        if( node->seqHandle != seq->handle )
++            continue;           // a weapon or an effect: another skeleton
++        if( !isRagdollBone(node->anim_id) )
++        {
++            if( node->child )   // the waist is none, but the chest hangs on it
++                bones += hangBones(node->child, seq, parent, root);
++            continue;
++        }
++        bone = calloc(1, sizeof(*bone));
++        bone->boneId = node->anim_id;
++        bone->iSceneNum = -1;
++        bone->parent = parent;
++        mat3ToQuat(node->mat, bone->qCurrentRot);
++        quatNormalize(bone->qCurrentRot);
++        for( place = parent ? &parent->child : root; *place; place = &(*place)->next )
++            ;
++        *place = bone;
++        bones++;
++        if( node->child )
++            bones += hangBones(node->child, seq, bone, root);
++    }
++    if( parent )
++        parent->numBones = bones + 1;
++    return bones;
++}
++
++Ragdoll *nwCreateRagdollNoPhysics( Entity *e )
++{
++    Vec3 offset;
++    Ragdoll *root = NULL;
++
++    if( !e || !e->seq || !e->seq->gfx_root || !e->seq->gfx_root->child )
++        return NULL;
++    // The body's place was its feet and is its hips from here on.
++    copyVec3(e->seq->gfx_root->child->mat[3], offset);
++    offset[2] -= 0.8f;
++    mulVecMat3(offset, ENTMAT(e), e->ragdoll_offset_pos);
++    hangBones(e->seq->gfx_root->child, e->seq, NULL, &root);
++    return root;
++}
++
++void nwDeleteRagdoll( Ragdoll *ragdoll )
++{
++    while( ragdoll && ragdoll->child )
++    {
++        Ragdoll *child = ragdoll->child;
++        ragdoll->child = child->next;
++        nwDeleteRagdoll(child);
++    }
++    free(ragdoll);
++}
++
++void entForgetRagdoll( Entity *e )
++{
++    nwDeleteRagdoll(e->ragdoll);
++    e->ragdoll = NULL;
++    e->ragdollFramesLeft = 0;
++    SAFE_FREE(e->ragdollCompressed);
++    SAFE_FREE(e->nonRagdollBoneRecord);
++}
+diff --git b/Game/src/entity/ragdollClient.h b/Game/src/entity/ragdollClient.h
+new file mode 100644
+index 0000000..5356e2d
+--- /dev/null
++++ b/Game/src/entity/ragdollClient.h
+@@ -0,0 +1,5 @@
++#pragma once
++// PC build (steamos/patches 0010), see ragdollClient.c.
++typedef struct Entity Entity;
++
++void entForgetRagdoll( Entity *e );                 // a body's bones and what it was blending from

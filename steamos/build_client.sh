@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Build the 64-bit PC client from this branch: upstream/ + armport/patches +
 # steamos/patches + steamos/controller, with the llvm-mingw release the ARM64
-# client uses.
+# client uses. And, from the same source, the one server the released app does
+# not have: the Mission Architect's, 32-bit like the others.
 #
-#   steamos/build_client.sh <work folder> [output.tar.xz]
+#   steamos/build_client.sh <work folder> [client.tar.xz [mission-server.tar.xz]]
 #
 # Needs Linux on x86-64 with git, python3, cmake, ninja, a C++ compiler, curl
 # and xz. Everything it downloads comes from GitHub. Nothing under upstream/ or
@@ -14,10 +15,11 @@ LLVM_MINGW=20250910
 LLVM_MINGW_SHA256=f83556c9ffa4d4291fadea1a0776c1383332dacdf4d7fbdf974c2928cb32c6f7
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-[ $# -ge 1 ] || { sed -n '2,13p' "${BASH_SOURCE[0]}"; exit 2; }
+[ $# -ge 1 ] || { sed -n '2,15p' "${BASH_SOURCE[0]}"; exit 2; }
 mkdir -p "$1"
 work=$(cd "$1" && pwd)
 output=${2:-$work/coh-client-x86_64.tar.xz}
+output_server=${3:-$work/mission-server-i686.tar.xz}
 
 if [ -z "${COH_LLVM_MINGW:-}" ]; then
     COH_LLVM_MINGW=$work/llvm-mingw
@@ -67,7 +69,29 @@ cp "$work/build/bin/CityOfHeroes.exe" \
    "$COH_LLVM_MINGW/x86_64-w64-mingw32/bin/libc++.dll" \
    "$COH_LLVM_MINGW/x86_64-w64-mingw32/bin/libunwind.dll" "$work/client/"
 python3 "$root/steamos/check_client.py" "$work/client" "$work" "$root"
-tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=u=rw,go=r \
-    -C "$work/client" -cf - CityOfHeroes.exe libc++.dll libunwind.dll | xz -9e -T1 > "$output"
-(cd "$work/client" && sha256sum CityOfHeroes.exe libc++.dll libunwind.dll)
-sha256sum "$output"
+pack() { # folder output file ...
+    local folder=$1 target=$2; shift 2
+    tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=u=rw,go=r \
+        -C "$folder" -cf - "$@" | xz -9e -T1 > "$target"
+    (cd "$folder" && sha256sum "$@")
+    sha256sum "$target"
+}
+pack "$work/client" "$output" CityOfHeroes.exe libc++.dll libunwind.dll
+
+# The Architect's server. The same configuration the released servers have (OptDebug); without its symbols, which
+# are five times its size. A build of the same source has them.
+rm -rf "$work/build-server"
+cmake -S "$work/src" -B "$work/build-server" -G Ninja \
+    -DCMAKE_BUILD_TYPE=OptDebug \
+    -DCMAKE_C_FLAGS="$map" -DCMAKE_CXX_FLAGS="$map" \
+    -DCMAKE_EXE_LINKER_FLAGS="-Wl,--no-insert-timestamp" \
+    -DCMAKE_TOOLCHAIN_FILE="$root/armport/cmake/i686-w64-mingw32.cmake" \
+    -DCOX_BUILD_COMMON=ON -DCOX_BUILD_SERVERLIB=ON -DCOX_BUILD_MISSIONSERVER=ON \
+    -DCOX_ARMPORT_COMPILE_ONLY=ON > "$work/configure-server.log" 2>&1 || {
+    tail -40 "$work/configure-server.log"; exit 1; }
+cmake --build "$work/build-server" --target MissionServer > "$work/build-server.log" 2>&1 || {
+    grep -n "error:" "$work/build-server.log" | head -20; tail -5 "$work/build-server.log"; exit 1; }
+rm -rf "$work/server" && mkdir -p "$work/server"
+"$COH_LLVM_MINGW/bin/llvm-strip" -o "$work/server/MissionServer.exe" "$work/build-server/bin/MissionServer.exe"
+python3 "$root/steamos/check_client.py" "$work/server" "$work" "$root"
+pack "$work/server" "$output_server" MissionServer.exe

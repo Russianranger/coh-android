@@ -20,12 +20,14 @@
 #include <utilitieslib/utils/timing.h>
 #include <utilitieslib/utils/utils.h>
 
+#include "UI/uiBaseInput.h"
 #include "UI/uiTray.h"
 #include "UI/uiChat.h"
 #include "UI/uiContactDialog.h"
 #include "UI/uiContextMenu.h"
 #include "UI/uiCursor.h"
 #include "UI/uiDialog.h"
+#include "UI/uiFocus.h"
 #include "UI/uiGame.h"
 #include "UI/uiMapSelect.h"
 #include "UI/uiStore.h"
@@ -34,7 +36,10 @@
 #include "UI/sprite/sprite_base.h"
 #include "UI/sprite/sprite_font.h"
 #include "UI/sprite/sprite_text.h"
+#include "bases/baseedit.h"
+#include "bases/bases.h"
 #include "cmdparse/cmdgame.h"
+#include "entity/character_base.h"
 #include "entity/entPlayer.h"
 #include "entity/entity.h"
 #include "entity/entVarUpdate.h"
@@ -222,8 +227,12 @@ static void send_key(int key, WORD windows_key, int down)
 
 static void want_keyboard(void)
 {
+    static DWORD last;
     const char *path = getenv("COH_KEYBOARD_FILE");
     HANDLE file;
+    if (last && COHPAD_SINCE(last) < 1500)
+        return;                 // it is on its way
+    last = COHPAD_NOW();
     printf("COH_PAD_V1 keyboard wanted\n");
     if (!path || !path[0])
         return;
@@ -276,12 +285,13 @@ static void move_cursor(void *user, float dx, float dy)
 }
 
 // Everything to click that the game drew in the last frame, and in this one so far; and the places the wheel scrolls.
-enum { SPOTS = 1024, AREAS = 32 };
-typedef struct Area { CpSpot box; int up, down; } Area;     // up, down: there is more that way
+enum { SPOTS = 1024, AREAS = 32, FIELDS = 64 };
+typedef struct Area { CpSpot box; int up, down, sideways; } Area;   // up, down: there is more that way; or left and right
 typedef struct Drawn {
     CpSpot spot[SPOTS];
     Area area[AREAS];
-    int spots, areas;
+    CpSpot field[FIELDS];       // text fields
+    int spots, areas, fields;
     int next;                   // the "Next" button of a full-screen menu is the spot before this one; 0: there is none
     const void *link;
 } Drawn;
@@ -314,10 +324,10 @@ void cohPadSpot(const void *link, float left, float top, float right, float bott
     if (!s_input.connected || !(s_input.dialog || !s_input.in_world) || drawn->spots == SPOTS || !in_pixels(&spot, left, top, right, bottom))
         return;
     windowClientSize(&width, &height);
-    // Not the frame of a window (a costume's picture is 135 x 260 of 1280 x 800), nothing too small to be meant, nothing
-    // that is scrolled out of sight.
+    // Not the frame of a window (a costume's picture is 135 x 260 of 1280 x 800, an open story in the Architect's list
+    // 730 x 188), nothing too small to be meant, nothing that is scrolled out of sight.
     if (spot.right - spot.left < 6 || spot.line < 6 || spot.right - spot.left > 0.7f * width || spot.line > 0.4f * height
-        || (spot.right - spot.left) * spot.line > (spot.group == WDW_DIALOG ? 0.3f : 0.06f) * width * height     // a choice of two pages
+        || (spot.right - spot.left) * spot.line > (spot.group == WDW_DIALOG ? 0.3f : spot.group == WDW_MISSIONSEARCH ? 0.2f : 0.06f) * width * height     // a choice of two pages
         || spot.left < -4 || spot.top < -4 || spot.right > width + 4 || spot.bottom > height + 4
         || outside_scissor((spot.left + spot.right) / 2, (spot.top + spot.bottom) / 2))
         return;
@@ -337,6 +347,8 @@ void cohPadField(float left, float top, float right, float bottom)
     Drawn *drawn = &s_drawn.frame[s_drawn.now];
     int before = drawn->spots, i;
     const CpSpot *field;
+    if (s_input.connected && drawn->fields < FIELDS && in_pixels(&drawn->field[drawn->fields], left, top, right, bottom))
+        drawn->fields++;
     cohPadSpot(NULL, left, top, right, bottom);
     if (drawn->spots == before)
         return;
@@ -349,13 +361,49 @@ void cohPadField(float left, float top, float right, float bottom)
     }
 }
 
-void cohPadScrolls(float left, float top, float right, float bottom, int up, int down)
+void cohPadScrolls(float left, float top, float right, float bottom, int up, int down, int sideways)
 {
     Drawn *drawn = &s_drawn.frame[s_drawn.now];
     if (!s_input.connected || drawn->areas == AREAS || !in_pixels(&drawn->area[drawn->areas].box, left, top, right, bottom))
         return;
+    drawn->area[drawn->areas].sideways = sideways;
     drawn->area[drawn->areas].up = up;
     drawn->area[drawn->areas++].down = down;
+}
+
+// ---- typing ------------------------------------------------------------------------------------
+
+// The keyboard comes up by itself when the controller clicks into a text field, and when a question has one. `since`: the
+// click, until it has had its effect.
+static struct { int before, in_field, asked; unsigned since; } s_typing;
+
+static int typing(void) { return !uiNoOneHasFocus() && uiFocusIsEditable(); }
+
+static void typing_click(int down)
+{
+    const Drawn *drawn = &s_drawn.frame[s_drawn.now ^ 1];
+    int i;
+    if (!down) {
+        s_typing.since = COHPAD_NOW();
+        return;
+    }
+    s_typing.before = typing();
+    s_typing.in_field = 0;
+    for (i = 0; i < drawn->fields; i++)
+        s_typing.in_field |= s_pointer.x >= drawn->field[i].left && s_pointer.x <= drawn->field[i].right
+            && s_pointer.y >= drawn->field[i].top && s_pointer.y <= drawn->field[i].bottom;
+}
+
+static void look_at_typing(int in_question)
+{
+    int now = typing();
+    if (s_typing.since && COHPAD_SINCE(s_typing.since) > 100) {
+        s_typing.since = 0;
+        if (now && (s_typing.in_field || !s_typing.before))
+            want_keyboard();
+    } else if (now && in_question && !s_typing.asked && s_pointer.on)
+        want_keyboard();
+    s_typing.asked = now && in_question;
 }
 
 // ---- the window in front -----------------------------------------------------------------------
@@ -363,6 +411,20 @@ void cohPadScrolls(float left, float top, float right, float bottom, int up, int
 static void close_map(void) { mapSelectClose(); }
 
 static void no_close(void) { }      // the game waits for an answer there
+
+// Out of the base editor, as its own "Exit" does it; but what is stuck to the pointer is put away first.
+static void leave_editor(void)
+{
+    const BaseEditState *stuck = &baseEdit_state;
+    int carries = stuck->surface_dragging || stuck->detail_dragging || stuck->room_dragging || stuck->door_dragging
+        || stuck->plot_dragging || stuck->room_moving;
+    baseedit_CancelDrags();
+    if (carries)
+        return;
+    baseedit_CancelSelects();
+    baseedit_SetCamDistAngle(10.f, 5 * 3.14159265f / 180);
+    baseEditToggle(kBaseEdit_None);
+}
 
 // Windows that want the cursor as long as they are open, and those the player opens to use them by hand.
 static const struct { short window, by_hand; void (*close)(void); } s_windows[] = {
@@ -378,14 +440,24 @@ static const struct { short window, by_hand; void (*close)(void); } s_windows[] 
     { WDW_MISSIONSEARCH, 1 }, { WDW_MISSIONREVIEW, 1 }, { WDW_CUSTOMVILLAINGROUP, 1 }, { WDW_ARENA_LIST, 1 }, { WDW_ARENA_CREATE, 1 },
     { WDW_ARENA_OPTIONS, 1 }, { WDW_ARENA_RESULT, 1 }, { WDW_ARENA_JOIN, 1 }, { WDW_ARENA_GLADIATOR_PICKER, 1 }, { WDW_BASE_STORAGE, 1 },
     { WDW_BASE_STORAGE_PERMISSIONS, 1 }, { WDW_BASE_LOG, 1 }, { WDW_LOYALTY_TREE, 1 }, { WDW_MISSIONCOMMENT, 1 }, { WDW_PETITION, 1 },
+    { WDW_BASE_PROPS, 1, leave_editor }, { WDW_BASE_ROOM, 1, leave_editor }, { WDW_BASE_INVENTORY, 1, leave_editor },  // see is_open
 };
 enum { WINDOWS = sizeof(s_windows) / sizeof(s_windows[0]) };
 static unsigned s_opened[WINDOWS];      // 0: closed, 1: it was open when the hero came into the world, else in the order of opening
 static unsigned s_last_opened;
 
+// The list of rooms and things is there in every base of one's own, with three buttons in it; it is in the way when the
+// base is being built.
+static int is_open(int window)
+{
+    if (!windowUp(window) || !winDefs[window].code)     // without code: this game has no such window
+        return 0;
+    return game_state.edit_base || (window != WDW_BASE_PROPS && window != WDW_BASE_ROOM && window != WDW_BASE_INVENTORY);
+}
+
 // Counts the open ones of both kinds. One for the player's hand that was open from the start is not in the way, or it
 // would not be open.
-static void look_at_windows(int in_world, unsigned now, int *wanting, int *by_hand)
+static void look_at_windows(int in_world, int *wanting, int *by_hand)
 {
     static unsigned since;
     static int frames;
@@ -401,10 +473,10 @@ static void look_at_windows(int in_world, unsigned now, int *wanting, int *by_ha
         return;
     }
     if (!since)
-        since = now | 1;
-    begins = now - since < 3000 || ++frames < 10;
+        since = COHPAD_NOW();
+    begins = COHPAD_SINCE(since) < 3000 || ++frames < 10;
     for (i = 0; i < WINDOWS; i++) {
-        if (!windowUp(s_windows[i].window) || !winDefs[s_windows[i].window].code)   // without code: this game has no such window
+        if (!is_open(s_windows[i].window))
             s_opened[i] = 0;
         else if (!s_opened[i])
             s_opened[i] = s_windows[i].by_hand && begins ? 1 : ++s_last_opened + 1;
@@ -508,14 +580,14 @@ static void point_at(const CpSpot *spot, int dy)
     s_pointer.steps = 1;
 }
 
-// The part that scrolls and has the pointer, if there is more of it up (-1), down (1) or either way (0). Its last row
-// reaches over the edge a little.
-static const CpSpot *scrolls(const Drawn *drawn, int group, int dy)
+// The part that scrolls and has the pointer, if there is more of it up or left (-1), down or right (1) or either way (0).
+// Its last row reaches over the edge a little.
+static const CpSpot *scrolls(const Drawn *drawn, int group, int way, int sideways)
 {
     int i;
     for (i = 0; i < drawn->areas; i++) {
         const Area *area = &drawn->area[i];
-        if (area->box.group == group && ((dy <= 0 && area->up) || (dy >= 0 && area->down)) && s_pointer.x >= area->box.left
+        if (area->box.group == group && area->sideways == sideways && ((way <= 0 && area->up) || (way >= 0 && area->down)) && s_pointer.x >= area->box.left
             && s_pointer.x <= area->box.right && s_pointer.y >= area->box.top - 12 && s_pointer.y <= area->box.bottom + 12)
             return &area->box;
     }
@@ -582,10 +654,10 @@ static void go(int dx, int dy)
     if (out && group == window && s_input.held[CP_A] && cursor.dragging)
         to = beyond(drawn, group, dx, dy);
     if (!to) {
-        within = dy ? scrolls(drawn, group, dy) : NULL;
+        within = scrolls(drawn, group, dx + dy, dx != 0);
         i = cpSpotNext(drawn->spot, drawn->spots, group, within, x, y, dx, dy);
         if (i < 0 && within) {
-            inpPadWheel(dy < 0);
+            inpPadWheel(dx + dy < 0);
             return;
         }
         if (i < 0 && cpSpotAt(drawn->spot, drawn->spots, group, x, y) < 0)
@@ -601,7 +673,7 @@ static void go(int dx, int dy)
 
 // A window that opens gets the pointer on the first thing in it. And as long as the D-pad moves it, the pointer is
 // always on something: also when a page is turned under it.
-static void settle_pointer(unsigned now)
+static void settle_pointer(unsigned now, int height)
 {
     const Drawn *drawn = &s_drawn.frame[s_drawn.now ^ 1];
     int window = s_input.dialog || !s_input.in_world ? front() : CP_HIDDEN, to = -1;
@@ -614,12 +686,12 @@ static void settle_pointer(unsigned now)
         s_front.fresh = window != CP_HIDDEN && window != CP_SCREEN && window != WDW_DEATH;
     }
     if (isMenu(MENU_LOGIN) && drawn->next) {
-        if (!s_front.list_seen || now - s_front.list_seen > 500) {      // the list of heroes appears
+        if (!s_front.list_seen || COHPAD_SINCE(s_front.list_seen) > 500) {    // the list of heroes appears
             s_pointer.mouse = 0;
             if (s_pointer.on)
                 point_at(&drawn->spot[drawn->next - 1], 0);
         }
-        s_front.list_seen = now | 1;
+        s_front.list_seen = COHPAD_NOW();
     }
     if (!s_pointer.on || window == CP_HIDDEN || s_input.ring >= 0 || s_input.held[CP_A] || s_input.held[CP_X]
         || (window >= 0 && s_input.in_world && window != WDW_DIALOG && window_getMode(window) != WINDOW_DISPLAYING)) {
@@ -635,9 +707,18 @@ static void settle_pointer(unsigned now)
                || (by_hand(window) && cpSpotAt(drawn->spot, drawn->spots, CP_ANYWHERE, s_pointer.x, s_pointer.y) >= 0))
         s_front.lost = 0;
     else if (!s_front.lost)
-        s_front.lost = now | 1;
-    else if (now - s_front.lost > (window == CP_SCREEN ? 700u : 250u)) {    // a new page fades in
-        to = cpSpotNearest(drawn->spot, drawn->spots, window, scrolls(drawn, window, 0), s_pointer.x, s_pointer.y);
+        s_front.lost = COHPAD_NOW();
+    else if (COHPAD_SINCE(s_front.lost) > (window == CP_SCREEN ? 700 : 250)) {    // a new page fades in
+        // What is near is most likely what was meant. Nothing near: it does not jump to some button far away, that could
+        // be "Delete", but to where reading begins.
+        to = cpSpotNearest(drawn->spot, drawn->spots, window, scrolls(drawn, window, 0, 0), s_pointer.x, s_pointer.y);
+        if (to >= 0) {
+            const CpSpot *found = &drawn->spot[to];
+            float beside = fmaxf(found->left - s_pointer.x, s_pointer.x - found->right);
+            float above = fmaxf(found->top - s_pointer.y, s_pointer.y - found->bottom);
+            if (fmaxf(beside, above) > 0.2f * height)
+                to = cpSpotFirst(drawn->spot, drawn->spots, window);
+        }
         s_front.lost = 0;
     }
     if (s_trace && to >= 0) {
@@ -669,7 +750,7 @@ static void native(void *user, int what, int down)
         return;
     }
     switch (what) {
-    case CP_MOUSE_LEFT: inpPadMouseButton(0, down); break;
+    case CP_MOUSE_LEFT: inpPadMouseButton(0, down); typing_click(down); break;
     case CP_MOUSE_RIGHT: inpPadMouseButton(1, down); break;
     case CP_WHEEL_UP: inpPadWheel(1); break;
     case CP_WHEEL_DOWN: inpPadWheel(0); break;
@@ -681,7 +762,8 @@ static void native(void *user, int what, int down)
     case CP_RIGHT: go(1, 0); break;
     case CP_ENTER: send_key(INP_RETURN, VK_RETURN, 1); send_key(INP_RETURN, VK_RETURN, 0); break;
     case CP_MENU: cmdParse("menu"); break;
-    case CP_CHAT: s_chat_due = GetTickCount() | 1; break;
+    case CP_PLACES: cohPadGo(); break;
+    case CP_CHAT: s_chat_due = COHPAD_NOW(); break;
     case CP_CHAT_CLOSE: chat_exit(); break;
     case CP_CLOSE:
         if (!close_front()) {
@@ -708,7 +790,7 @@ static void start_chat(void)
     if (window_getMode(WDW_CHAT_BOX) == WINDOW_DISPLAYING) {
         uiChatStartChatting("", false);
         want_keyboard();
-    } else if (GetTickCount() - s_chat_due < 2000) {
+    } else if (COHPAD_SINCE(s_chat_due) < 2000) {
         if (!windowUp(WDW_CHAT_BOX))
             window_setMode(WDW_CHAT_BOX, WINDOW_GROWING);
         return;
@@ -946,15 +1028,29 @@ static int edit_save(void *user, const CpLayout *layout, int everyone)
     return 1;
 }
 
+static const CpEditHost s_page_host = {
+    NULL, edit_power, edit_other, edit_first, edit_save, cohPlacesGroup, cohPlacesEntry, cohPlacesUse, cohPlacesTurn,
+};
+
 void cohPadEdit(void)
 {
-    static const CpEditHost host = { NULL, edit_power, edit_other, edit_first, edit_save };
     Entity *e = playerPtr();
     if (!s_input.in_world || !e || e->db_id <= 0 || !s_layouts.folder[0])
         return;
     s_edit_hero = e->db_id;
     look_for_others(s_edit_hero);
-    cpEditOpen(&s_edit, &host, &s_input.layout, s_layouts.own.dwHighDateTime ? 2 : s_layouts.all.dwHighDateTime ? 1 : 0, e->name);
+    cpEditOpen(&s_edit, &s_page_host, &s_input.layout, s_layouts.own.dwHighDateTime ? 2 : s_layouts.all.dwHighDateTime ? 1 : 0, e->name);
+}
+
+void cohPadGo(void)
+{
+    Entity *e = playerPtr();
+    char hero[48];
+    if (!s_input.in_world || !e || e->db_id <= 0 || !e->pchar)
+        return;
+    s_edit_hero = e->db_id;
+    snprintf(hero, sizeof(hero), "%.30s, level %d", e->name, e->pchar->iLevel + 1);
+    cpEditGo(&s_edit, &s_page_host, hero);
 }
 
 int cohPadEditing(void) { return s_edit.open; }
@@ -1087,7 +1183,7 @@ void cohPadFrame(int focus)
         send_key(next ? INP_RETURN : INP_ESCAPE, next ? VK_RETURN : VK_ESCAPE, 0);
     }
     s_drawn.now ^= 1;
-    s_drawn.frame[s_drawn.now].spots = s_drawn.frame[s_drawn.now].areas = s_drawn.frame[s_drawn.now].next = 0;
+    s_drawn.frame[s_drawn.now].spots = s_drawn.frame[s_drawn.now].areas = s_drawn.frame[s_drawn.now].fields = s_drawn.frame[s_drawn.now].next = 0;
     s_drawn.frame[s_drawn.now].link = NULL;
     look_at_pad(&pad);
     if (!focus) {
@@ -1095,13 +1191,14 @@ void cohPadFrame(int focus)
         ask_for_focus();
     }
     world.in_world = e && e->pl && e->pchar && !shell_menu() && game_state.game_mode == SHOW_GAME;
-    look_at_windows(world.in_world, GetTickCount(), &wanting, &world.windows);
+    look_at_windows(world.in_world, &wanting, &world.windows);
     world.dialog = world.in_world && (wanting || windowUp(WDW_DIALOG) || contextMenu_IsActive());
     if (question_up())
         world.answer = dialogTakesYesNo() == 1 ? CP_ASKS : dialogTakesYesNo() ? CP_TELLS : CP_CHOICE;
     else if (world.in_world && windowUp(WDW_DEATH))
         world.answer = CP_ASKS;
     world.chat = world.in_world && chat_mode();
+    world.building = world.in_world && game_state.edit_base;
     windowClientSize(&width, &world.height);
     look_at_layouts(world.in_world && e->db_id > 0 ? e->db_id : 0, GetTickCount());
     if (world.in_world && s_input.connected && s_input.layout.hud)
@@ -1123,9 +1220,12 @@ void cohPadFrame(int focus)
     cpInputFrame(&s_input, &pad, &world, GetTickCount(), last.QuadPart ? (float)((double)(now.QuadPart - last.QuadPart) / frequency.QuadPart) : 0);
     last = now;
     if (!s_edit.open)
-        settle_pointer(GetTickCount());
+        settle_pointer(GetTickCount(), world.height);
     if (world.in_world)
         start_chat();
+    cohPlacesFrame(world.in_world);
+    if (s_input.connected)
+        look_at_typing(world.in_world && question_up());
     for (i = 0; i < CP_BUTTONS; i++)
         if (s_input.native_of[i] == CP_MOUSE_LEFT + 1 || s_input.native_of[i] == CP_MOUSE_RIGHT + 1)
             inpPadMouseHeld();

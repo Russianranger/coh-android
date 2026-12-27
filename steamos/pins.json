@@ -12,8 +12,14 @@
   "client": {
    "label": "PC client",
    "path": "client/coh-client-x86_64.tar.xz",
-   "bytes": 7339752,
-   "sha256": "aeec10c4b6d634beb4b8366c695aac30690d835ceaf6f841165300253ef42e7c"
+   "bytes": 7356344,
+   "sha256": "ce87a33c390d88d8bbb47855e631c755cc82ab3ca4a05656547f0624dbec0074"
+  },
+  "architect": {
+   "label": "Mission Architect server",
+   "path": "server/mission-server-i686.tar.xz",
+   "bytes": 1080820,
+   "sha256": "87aac4e9df2855f95a32816dd1807e7342e679020073b3db4d0df10c77059c30"
   },
   "wine": {
    "label": "Wine 11.0",

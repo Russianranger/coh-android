@@ -18,6 +18,7 @@ KNOWN = (  # name, as it is until the player changes it, what it does
     ('market', True, 'Auction house, with two traders in place of other players'),
     ('teammates', True, 'Teammates to recruit at the VIP Vendor in Atlas Park and Mercy Island'),
     ('taskforces', True, 'Task forces for one hero alone'),
+    ('architect', True, 'Mission Architect: publish stories of your own and play them'),
     ('accolades', False, 'Accolade and veteran powers for every hero, without earning them'),
     ('effects', False, 'Water, shadows, bloom and the other graphics effects'),
 )

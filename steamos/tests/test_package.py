@@ -6,6 +6,7 @@ import json
 import lzma
 import os
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -21,7 +22,8 @@ SCRATCH = tempfile.TemporaryDirectory(prefix='coh-tests-')
 os.environ['COH_HOME'] = SCRATCH.name
 sys.path.insert(0, str(HERE))
 
-from coh import client, common, fetch, options, paths, primalist, report, servers, setup, steam, unpack, wine, zones  # noqa: E402
+from coh import (architect, client, common, fetch, files, options, paths, primalist, report, servers, setup, steam, unpack, wine,  # noqa: E402
+                 zones)
 
 
 def pin(raw, name='pack.bin', port=0):
@@ -565,7 +567,7 @@ class Options(unittest.TestCase):
     def test_by_words(self):
         options.change(['teammates=off', 'effects=on'])
         self.assertEqual({name for name, on in options.load().items() if on},
-                         {'unlock', 'primalist', 'market', 'taskforces', 'effects'})
+                         {'unlock', 'primalist', 'market', 'architect', 'taskforces', 'effects'})
         with self.assertRaises(common.Problem):
             options.change(['teammates'])
         with self.assertRaises(common.Problem):
@@ -617,6 +619,135 @@ class Options(unittest.TestCase):
         self.assertEqual(there.market(), {})
 
 
+class TheArchitect(InAFolder):
+    """The server the published stories live with, without a real one."""
+
+    def setUp(self):
+        super().setUp()
+        self.started, self.now = [], 0.0
+        self.servers = mock.Mock(options={'architect': True}, logs=self.folder)
+        self.servers.command = lambda *words: list(words)
+        self.servers.environment = lambda **more: more
+
+        def child(label, arguments, env, cwd, log):
+            self.started.append(FakeChild(label, log, arguments, env))
+            return self.started[-1]
+        patch = mock.patch.object(architect, 'Child', side_effect=child)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.addCleanup(lambda: architect.END.unlink(missing_ok=True))
+        architect.END.parent.mkdir(parents=True, exist_ok=True)
+        self.one = architect.Architect(self.servers)
+
+    def test_its_files_are_among_the_saved_heroes(self):
+        architect.END.touch()       # left by the last session
+        self.one.start()
+        self.assertFalse(architect.END.exists())
+        self.assertTrue((common.SAVES / 'architect').is_dir())
+        self.assertTrue(self.started[0].extra['COH_MISSION_SERVER_DIR'].endswith('saves\\architect'))
+
+    def test_switched_off_there_is_none(self):
+        self.servers.options['architect'] = False
+        self.one.start()
+        self.one.look()
+        self.assertTrue(self.one.stop())
+        self.assertEqual(self.started, [])
+
+    def test_when_it_ends_by_itself_it_is_started_again_but_not_for_ever(self):
+        self.one.start()
+        for _ in range(9):
+            self.started[-1].process.returncode = 1
+            self.one.look()
+        self.assertEqual(len(self.started), 1 + architect.AGAIN)
+        self.assertEqual(len(self.one.trouble), 1)
+        self.assertTrue(self.one.stop())
+
+    def test_it_ends_when_it_is_told_and_is_stopped_when_it_does_not(self):
+        self.one.start()
+        self.started[0].process.wait = lambda timeout: self.assertTrue(architect.END.exists())
+        self.assertTrue(self.one.stop())
+        self.one.start()
+        self.started[1].process.wait = mock.Mock(side_effect=subprocess.TimeoutExpired('x', 10))
+        self.assertFalse(self.one.stop())
+        self.assertFalse(self.started[1].alive())
+
+    def test_what_is_installed(self):
+        template = unpack.spelled(common.SERVER, architect.TEMPLATE)
+        template.parent.mkdir(parents=True, exist_ok=True)
+        template.write_text('the template')
+        (self.folder / 'new.exe').write_bytes(b'program')
+        architect.install(self.folder / 'new.exe')
+        architect.install(self.folder / 'new.exe')
+        self.assertEqual((common.SERVER / architect.PROGRAM).read_bytes(), b'program')
+        self.assertEqual(unpack.spelled(common.SERVER, architect.WANTED).read_text(), 'the template')
+        self.assertIn('Mirror_Match.storyarc', [path.name for path in architect.READY_MADE.iterdir()])
+
+
+class WhatThePlayerMakes(InAFolder):
+    """Stories, costumes and pictures survive that the game's folder is made anew (coh/files.py)."""
+
+    def setUp(self):
+        super().setUp()
+        self.game, self.mine = self.folder / 'client', self.folder / 'saves/files'
+        self.game.mkdir()
+        for patch in (mock.patch.object(files, 'CLIENT', self.game), mock.patch.object(files, 'MINE', self.mine)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_the_folders_move_to_the_saved_heroes(self):
+        (self.game / 'missions').mkdir()        # the game's own spelling of it
+        (self.game / 'missions/one.storyarc').write_text('one')
+        (self.game / 'costumes/male').mkdir(parents=True)
+        (self.game / 'costumes/male/cape.costume').write_text('cape')
+        files.gather()
+        self.assertEqual((self.mine / 'Missions/one.storyarc').read_text(), 'one')
+        self.assertEqual((self.game / 'Missions/one.storyarc').read_text(), 'one')
+        self.assertFalse((self.game / 'missions').exists())
+        (self.game / 'Missions/two.storyarc').write_text('two')     # what the game writes from now on
+        self.assertEqual((self.mine / 'Missions/two.storyarc').read_text(), 'two')
+        common.remove_tree(self.game)           # the game's data are made anew
+        self.game.mkdir()
+        files.gather()
+        files.gather()
+        self.assertEqual(sorted(entry.name for entry in (self.game / 'Missions').iterdir()), ['one.storyarc', 'two.storyarc'])
+        self.assertEqual((self.game / 'costumes/male/cape.costume').read_text(), 'cape')
+
+    def test_two_of_the_same_name_are_both_kept(self):
+        for folder, text in ((self.mine, 'mine'), (self.game, 'new')):
+            (folder / 'Missions').mkdir(parents=True)
+            (folder / 'Missions/a.storyarc').write_text(text)
+            (folder / 'Missions/same.storyarc').write_text('same')
+        files.gather()
+        self.assertEqual({entry.name: entry.read_text() for entry in (self.mine / 'Missions').iterdir()},
+                         {'a.storyarc': 'mine', 'a (2).storyarc': 'new', 'same.storyarc': 'same'})
+
+    def test_the_saved_settings_come_back(self):
+        (self.game / 'Options.txt').write_text('first')
+        files.keep()
+        (self.game / 'Options.txt').write_text('second')
+        files.keep()
+        (self.game / 'Options.txt').unlink()
+        files.gather()
+        self.assertEqual((self.game / 'options.txt').read_text(), 'second')
+        (self.game / 'options.txt').write_text('third')
+        files.gather()                          # what is there is newer
+        self.assertEqual((self.game / 'options.txt').read_text(), 'third')
+
+    def test_a_ready_made_story_is_given_once(self):
+        ours = self.folder / 'stories'
+        ours.mkdir()
+        (ours / 'duel.storyarc').write_text('a duel')
+        files.give(ours)
+        story = self.mine / 'Missions/duel.storyarc'
+        story.write_text('changed by the player')
+        files.give(ours)
+        self.assertEqual(story.read_text(), 'changed by the player')
+        story.unlink()
+        (ours / 'other.storyarc').write_text('another')
+        files.give(ours)
+        self.assertEqual([entry.name for entry in story.parent.iterdir()], ['other.storyarc'])
+
+
 class Primalist(unittest.TestCase):
     """The archetype the Thor app finished, put into the servers' data (coh/primalist.py)."""
 
@@ -665,6 +796,33 @@ class Primalist(unittest.TestCase):
         self.assertEqual((common.SERVER / primalist.NAMES).read_bytes(), names)
         with self.assertRaises(common.Problem):
             primalist.with_class(b'1 "TRUE"\n')
+
+    @staticmethod
+    def words(messages, variables=(b'Class',)):
+        """A list of texts as the servers' own (MessageStore.c): [(number of the text, the text)], a variable in each second."""
+        table = b''.join(text + b'\0\0' for _, text in messages)
+        named = b''.join(name + b'\0' for name in variables)
+        entries = b''.join(struct.pack('<I', len(name)) + name + struct.pack('<III', 2 * i, 2 * i + 1, i % 2) + (b'\0' * 4 if i % 2 else b'')
+                           for i, (name, _) in enumerate(messages))
+        return (struct.pack('<III', 20090521, 2 * len(messages), len(table)) + table + struct.pack('<II', len(variables), len(named))
+                + named + struct.pack('<I', len(messages)) + entries)
+
+    def test_the_servers_can_say_his_name(self):
+        old = self.words([(b'P1', b'Blaster'), (b'P22', b'Class: {Class}'), (b'p333', b'Tanker')])
+        path = common.SERVER / primalist.WORDS
+        path.write_bytes(old)
+        texts = '\ufeff// a comment\n"P22" "another text"\n\n"P4444" "Primalist"\n"P55555" "He changes his shape."\n"P333" "x"\n'.encode()
+        app = self.app(**{'defs/classes.def': (b'new', True), 'texts/english/classes.def.ms': (texts, False)})
+        self.assertEqual(primalist.teach(app), 2)
+        new = path.read_bytes()
+        self.assertEqual(struct.unpack_from('<III', new), (20090521, 10, len(b'Blaster..Class: {Class}..Tanker..Primalist..He changes his shape...')))
+        self.assertIn(b'Tanker\0\0Primalist\0\0He changes his shape.\0\0', new)
+        self.assertTrue(new.endswith(b'P4444' + struct.pack('<III', 6, 7, 0) + struct.pack('<I', 6) + b'P55555' + struct.pack('<III', 8, 9, 0)))
+        self.assertEqual(primalist.teach(app), 0)           # again: nothing new
+        self.assertEqual(path.read_bytes(), new)
+        for broken in (old[:-1], old + b'x', b'\0' * 40):
+            with self.assertRaises(common.Problem):
+                primalist.with_words(broken, {})
 
     def test_a_text_it_changes_must_be_there(self):
         with self.assertRaises(common.Problem):
@@ -902,7 +1060,7 @@ class TheBranch(unittest.TestCase):
 
     def test_every_download_is_pinned(self):
         pins = json.loads((HERE / 'pins.json').read_text())['downloads']
-        self.assertEqual(set(pins), {'app', 'client', 'wine', 'postgres', *setup.GAME_PACKS, *setup.PATH_PACKS})
+        self.assertEqual(set(pins), {'app', 'client', 'architect', 'wine', 'postgres', *setup.GAME_PACKS, *setup.PATH_PACKS})
         for name, value in pins.items():
             self.assertRegex(value['sha256'], r'^[0-9a-f]{64}$', name)
             self.assertGreater(value['bytes'], 1_000_000, name)
@@ -910,11 +1068,23 @@ class TheBranch(unittest.TestCase):
                 self.assertTrue(value['url'].startswith('https://') and value['url'].endswith('/' + value['file'])
                                 or name == 'postgres', name)
 
-    def test_the_client_is_three_64_bit_x86_files(self):
-        with tempfile.TemporaryDirectory() as folder:
-            subprocess.run(['tar', '-xJf', str(HERE / 'client/coh-client-x86_64.tar.xz'), '-C', folder], check=True)
-            done = subprocess.run([sys.executable, str(HERE / 'check_client.py'), folder], capture_output=True, text=True)
-            self.assertEqual(done.returncode, 0, done.stderr)
+    def test_the_client_is_three_64_bit_files_and_the_architects_server_one_of_32(self):
+        for pack in 'client/coh-client-x86_64.tar.xz', 'server/mission-server-i686.tar.xz':
+            with tempfile.TemporaryDirectory() as folder:
+                subprocess.run(['tar', '-xJf', str(HERE / pack), '-C', folder], check=True)
+                done = subprocess.run([sys.executable, str(HERE / 'check_client.py'), folder], capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_the_ready_made_stories_are_in_the_architects_format(self):
+        stories = sorted((HERE / 'stories').glob('*.storyarc'))
+        self.assertTrue(stories)
+        for story in stories:
+            text = story.read_text(encoding='ascii')
+            words = re.findall(r'(?m)^\s*(StartStoryArc|StartMission|\{|\}|EndMission|EndStoryArc)\s*$', text)
+            self.assertRegex(' '.join(words), r'^StartStoryArc( StartMission( \{ \})* EndMission)+ EndStoryArc$', story.name)
+            for wanted in re.findall(r'(?m)^\s*MissionRequirements\s+(.*)$', text):       # a goal is the name of a detail
+                for name in re.findall(r'"([^"]+)"', wanted):
+                    self.assertIn(f'Name "{name}"', text, story.name)
 
     def test_the_patch_series_is_complete(self):
         names = [line for line in (HERE / 'patches/series').read_text().split() if line]

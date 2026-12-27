@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write files.json (what install.sh fetches) and the client's pin. Run after any change to the package.
+"""Write files.json (what install.sh fetches) and the pins of the programs in it. Run after any change to the package.
 
   python3 steamos/make_manifest.py           write
   python3 steamos/make_manifest.py --check   fail when something is out of date
@@ -11,20 +11,22 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CLIENT = 'client/coh-client-x86_64.tar.xz'
+ARCHITECT = 'server/mission-server-i686.tar.xz'
 DOORS = 'server/doors.db.xz'
 
 
 def package_files():
-    names = ['run.py', 'pins.json', 'README.md', CLIENT, DOORS]
+    names = ['run.py', 'pins.json', 'README.md', CLIENT, ARCHITECT, DOORS]
     names += ['icon.png'] if (HERE / 'icon.png').is_file() else []
-    names += sorted(path.relative_to(HERE).as_posix() for path in (HERE / 'coh').glob('*.py'))
+    names += sorted(path.relative_to(HERE).as_posix() for pattern in ('coh/*.py', 'stories/*.storyarc') for path in HERE.glob(pattern))
     return names
 
 
 def pins_text():
     pins = json.loads((HERE / 'pins.json').read_text())
-    raw = (HERE / CLIENT).read_bytes()
-    pins['downloads']['client'].update(bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest())
+    for name, path in (('client', CLIENT), ('architect', ARCHITECT)):
+        raw = (HERE / path).read_bytes()
+        pins['downloads'][name].update(path=path, bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest())
     return json.dumps(pins, indent=1) + '\n'
 
 

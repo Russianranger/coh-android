@@ -1,7 +1,8 @@
 // From buttons and sticks to commands (cohpad.h). The Thor's CpInput, without its key chords: the
 // game runs a command at once, so nothing waits for a key, a bind file or the chat line.
 //
-//  - LT and RT choose the set of actions; every other button runs what the layout has there.
+//  - LT and RT choose the set of actions; every other button runs what the layout has there. The Menu button opens the
+//    game's menu, with a trigger the page of places and commands.
 //  - A command with "+" (jump) lasts as long as its button; any other runs once.
 //  - A ring: press its button, point with the right stick, let go. A short press leaves it open:
 //    then A uses the slice, B or the same button closes, the D-pad points too.
@@ -11,7 +12,8 @@
 //    right click and B Escape when no trigger is held. In such a window B closes it, Y says yes to
 //    a question, LB and RB turn the wheel, and the D-pad goes from one thing to click to the next.
 //  - A window the player opens to use it by hand (powers, salvage, contacts ...) frees the cursor.
-//    The look comes back when it is closed, or at once with the look toggle.
+//    The look comes back when it is closed, or at once with the look toggle. The windows a base is
+//    built with are of this kind: X turns what is being placed, LB and RB move the view closer.
 //  - While the chat line has the keyboard: A sends, B closes, Y opens the keyboard on the screen.
 //  - Without a hero in the world (login, list of heroes, creator, level-up) both sticks move the
 //    cursor: A clicks, B is Escape, X or Menu is Enter, Y and L3 open the keyboard, LB and RB turn
@@ -234,7 +236,7 @@ static void press(CpInput *in, int button)
     }
     if (button == CP_START) {
         in->ring = -1;
-        native(in, button, CP_MENU);
+        native(in, button, set ? CP_PLACES : CP_MENU);
         return;
     }
     if (in->ring >= 0) {
@@ -366,6 +368,7 @@ void cpInputFrame(CpInput *in, const CpPad *pad, const CpWorld *world, unsigned 
 
     in->now = now;
     in->chat = world->chat;
+    in->building = world->building && world->in_world;
     in->answer = world->answer;
     if (!before(now, in->hint_until))
         in->hint_until = 0;

@@ -7,6 +7,8 @@
 //   shown     the display's size, place and colours, with the display under it as it will be
 //   ring      the eight places of a ring
 //
+// The same pages carry the places and commands (go): groups left, rows right; what they are the host says.
+//
 // The editor changes a layout of its own. The game keeps the one it has until "Save".
 #include "cohpad.h"
 
@@ -16,7 +18,7 @@
 
 enum { GOLD = 0xe0b85a, WORDS = 0xe9edf3, DIM = 0x9aa5b4, PANEL = 0x121722, LINE = 0x39424f, CHOSEN = 0x3a3422 };
 enum { AGAIN_FIRST_MS = 350, AGAIN_MS = 80, SHOW_MS = 1800 };
-enum { LIST_ROWS = 12, GROUP_ROWS = 15, MENU_ROWS = 13 };
+enum { LIST_ROWS = 12, GROUP_ROWS = 15, MENU_ROWS = 13, GO_ROWS = 10 };
 
 static const unsigned s_set_colors[CP_SETS] = { 0xc9d1dc, 0x3bc9db, 0xffa94d, 0xb197fc };
 static const char *const s_slices[CP_SLICES] = {
@@ -175,7 +177,7 @@ static int rows(const CpEdit *e)
     char name[48];
     int count = 0;
     switch (e->page) {
-    case CP_EDIT_LIST: return e->groups ? e->list[e->group].count : 0;
+    case CP_EDIT_LIST: case CP_EDIT_GO: return e->groups ? e->list[e->group].count : 0;
     case CP_EDIT_MENU: return sizeof(s_menu);
     case CP_EDIT_SHOWN: return sizeof(s_shown);
     case CP_EDIT_RING: return CP_SLICES;
@@ -187,7 +189,7 @@ static int rows(const CpEdit *e)
     }
 }
 
-static int seen_rows(const CpEdit *e) { return e->page == CP_EDIT_LIST ? LIST_ROWS : MENU_ROWS; }
+static int seen_rows(const CpEdit *e) { return e->page == CP_EDIT_LIST ? LIST_ROWS : e->page == CP_EDIT_GO ? GO_ROWS : MENU_ROWS; }
 
 static void go_to(CpEdit *e, CpEditPage page)
 {
@@ -220,7 +222,7 @@ static void open_group(CpEdit *e, int group)
 {
     e->group = group;
     e->first_group = most(0, least(least(most(e->first_group, group - GROUP_ROWS + 1), group), e->groups - GROUP_ROWS));
-    e->first[CP_EDIT_LIST] = 0;
+    e->first[e->page] = 0;
     choose(e, 0);
 }
 
@@ -256,6 +258,25 @@ static void open_ring(CpEdit *e, int ring)
     go_to(e, CP_EDIT_RING);
 }
 
+// The groups of the page of places and commands, and how many rows each has now.
+static void look_up_groups(CpEdit *e)
+{
+    CpEntry entry;
+    char label[48];
+    e->groups = e->things = 0;
+    while (e->groups < CP_EDIT_GROUPS && e->host->group(e->host->user, e->groups, label, sizeof(label))) {
+        add_group(e, label);
+        while (e->host->entry(e->host->user, e->groups - 1, e->list[e->groups - 1].count, &entry))
+            e->list[e->groups - 1].count++;
+    }
+}
+
+static int has_value(const CpEdit *e)
+{
+    CpEntry entry;
+    return e->host->entry(e->host->user, e->group, e->row[CP_EDIT_GO], &entry) && entry.value[0];
+}
+
 static void save(CpEdit *e, int everyone)
 {
     if (e->host->save(e->host->user, &e->next, everyone))
@@ -276,6 +297,7 @@ static void back(CpEdit *e)
         break;
     case CP_EDIT_MENU: go_to(e, CP_EDIT_BUTTONS); break;
     case CP_EDIT_BUTTONS: open_menu(e); break;
+    case CP_EDIT_GO: e->open = 0; break;
     default: go_to(e, CP_EDIT_MENU); break;
     }
 }
@@ -298,6 +320,13 @@ static void use(CpEdit *e)
     if (e->page == CP_EDIT_LIST) {
         if (row < rows(e))
             take(e, e->thing[e->list[e->group].from + row]);
+        return;
+    }
+    if (e->page == CP_EDIT_GO) {
+        if (row < rows(e) && e->host->use(e->host->user, e->group, row))
+            e->open = 0;
+        else if (e->page == CP_EDIT_GO)     // else it opened the editor
+            look_up_groups(e);
         return;
     }
     if (e->page == CP_EDIT_RING) {
@@ -333,7 +362,7 @@ static void use(CpEdit *e)
 
 static void sideways(CpEdit *e, int way)
 {
-    if (e->page == CP_EDIT_LIST && e->groups)
+    if ((e->page == CP_EDIT_LIST || e->page == CP_EDIT_GO) && e->groups)
         open_group(e, (e->group + way + e->groups) % e->groups);
     else if (e->page == CP_EDIT_RING)
         open_ring(e, e->ring + way);
@@ -357,6 +386,10 @@ static void press(CpEdit *e, int button)
         }
         return;
     }
+    if (e->page == CP_EDIT_GO && (button == CP_DLEFT || button == CP_DRIGHT) && has_value(e)) {
+        e->host->turn(e->host->user, e->group, e->row[CP_EDIT_GO], button == CP_DLEFT ? -1 : 1);
+        return;
+    }
     switch (button) {
     case CP_DUP: step(e, -1); break;
     case CP_DDOWN: step(e, 1); break;
@@ -371,7 +404,7 @@ static void press(CpEdit *e, int button)
             cpActionFind(&e->next.slice[e->ring][e->row[e->page]], NULL);
         break;
     case CP_START:
-        if (e->page == CP_EDIT_MENU)
+        if (e->page == CP_EDIT_MENU || e->page == CP_EDIT_GO)
             back(e);
         else if (e->page != CP_EDIT_LIST)
             open_menu(e);
@@ -392,6 +425,22 @@ void cpEditOpen(CpEdit *e, const CpEditHost *host, const CpLayout *layout, int o
     snprintf(e->hero, sizeof(e->hero), "%s", hero);
     e->held = ~0u;              // what is down now was for the menu this was opened from
     e->button = -1;
+}
+
+void cpEditGo(CpEdit *e, const CpEditHost *host, const char *hero)
+{
+    int again = e->page == CP_EDIT_GO, group = again ? e->group : 0, row = again ? e->row[CP_EDIT_GO] : 0;
+    memset(e, 0, sizeof(*e));
+    e->host = host;
+    e->open = 1;
+    e->page = CP_EDIT_GO;
+    snprintf(e->hero, sizeof(e->hero), "%s", hero);
+    e->held = ~0u;
+    look_up_groups(e);
+    if (group < e->groups) {
+        open_group(e, group);
+        choose(e, row);
+    }
 }
 
 void cpEditFrame(CpEdit *e, const CpPad *pad, unsigned now)
@@ -461,7 +510,7 @@ void cpEditBack(CpEdit *e)
 void cpEditWheel(CpEdit *e, int up)
 {
     int *first = &e->first[e->page], count = rows(e), seen = seen_rows(e);
-    if (e->page == CP_EDIT_LIST || e->page == CP_EDIT_OTHERS)
+    if (e->page == CP_EDIT_LIST || e->page == CP_EDIT_OTHERS || e->page == CP_EDIT_GO)
         *first = most(0, least(*first + (up ? -3 : 3), count - seen));
 }
 
@@ -492,8 +541,8 @@ void cpEditClick(CpEdit *e, float x, float y)
     case AT_MENU: open_menu(e); break;
     case AT_GROUP: open_group(e, which); break;
     case AT_ROW: choose(e, which); use(e); break;
-    case AT_LESS: choose(e, which); sideways(e, -1); break;
-    case AT_MORE: choose(e, which); sideways(e, 1); break;
+    case AT_LESS: choose(e, which); press(e, CP_DLEFT); break;
+    case AT_MORE: choose(e, which); press(e, CP_DRIGHT); break;
     case AT_BACK: back(e); break;
     case AT_NONE: press(e, CP_Y); break;
     case AT_RING: open_ring(e, which); break;
@@ -623,6 +672,34 @@ static void more(const Page *p, float x, float top, float bottom, int first, int
     }
 }
 
+// The groups at the left: of the actions a button can have, and of the places and commands.
+static void draw_groups(const Page *p)
+{
+    CpEdit *e = p->e;
+    int i;
+    panel(p, 60, 104, 340, 616, 14, 0xff000000 | PANEL, 1.5f, LINE);
+    for (i = e->first_group; i < least(e->groups, e->first_group + GROUP_ROWS); i++) {
+        float y = 122 + 39.f * (i - e->first_group);
+        row_box(p, 70, y, 320, 36, i == e->group);
+        fitting(p, e->list[i].label, 88, y + 24, 17, 290, CP_LEFT_ALIGN, i == e->group ? 0xffffff : DIM);
+        place(p, 70, y, 320, 39, AT_GROUP, i);
+    }
+    if (e->first_group > 0)
+        p->c->icon(p->c->user, "DpadUp", X(p, 230), Y(p, 113), 16 * p->s, 2.5f, 0xff000000 | GOLD);
+    if (e->first_group + GROUP_ROWS < e->groups)
+        p->c->icon(p->c->user, "DpadDown", X(p, 230), Y(p, 712), 16 * p->s, 2.5f, 0xff000000 | GOLD);
+}
+
+// What a row's setting is, between two arrows; `right` is the row's right edge, `y` its upper one.
+static void draw_value(const Page *p, const char *value, float right, float y, float height, int row, int on)
+{
+    words(p, value, right - 125, y + height / 2 + 5, 17, 0, on ? GOLD : DIM);
+    p->c->icon(p->c->user, "DpadLeft", X(p, right - 215), Y(p, y + height / 2 - 1), 18 * p->s, 2.5f, 0xff000000 | (on ? GOLD : LINE));
+    p->c->icon(p->c->user, "DpadRight", X(p, right - 35), Y(p, y + height / 2 - 1), 18 * p->s, 2.5f, 0xff000000 | (on ? GOLD : LINE));
+    place(p, right - 245, y, 60, height, AT_LESS, row);
+    place(p, right - 65, y, 65, height, AT_MORE, row);
+}
+
 static void draw_buttons(const Page *p)
 {
     static const int sides[2][7] = { { CP_DUP, CP_DLEFT, CP_DRIGHT, CP_DDOWN, CP_LB, CP_L3, CP_VIEW },
@@ -691,18 +768,7 @@ static void draw_list(const Page *p)
              : action.named == 1 ? "These are powers by name: the button keeps its power, whatever is in the trays." : "");
     heading(p, title, below, DIM);
 
-    panel(p, 60, 104, 340, 616, 14, 0xff000000 | PANEL, 1.5f, LINE);
-    for (i = e->first_group; i < least(e->groups, e->first_group + GROUP_ROWS); i++) {
-        float y = 122 + 39.f * (i - e->first_group);
-        row_box(p, 70, y, 320, 36, i == e->group);
-        fitting(p, e->list[i].label, 88, y + 24, 17, 290, CP_LEFT_ALIGN, i == e->group ? 0xffffff : DIM);
-        place(p, 70, y, 320, 39, AT_GROUP, i);
-    }
-    if (e->first_group > 0)
-        p->c->icon(p->c->user, "DpadUp", X(p, 230), Y(p, 113), 16 * p->s, 2.5f, 0xff000000 | GOLD);
-    if (e->first_group + GROUP_ROWS < e->groups)
-        p->c->icon(p->c->user, "DpadDown", X(p, 230), Y(p, 712), 16 * p->s, 2.5f, 0xff000000 | GOLD);
-
+    draw_groups(p);
     panel(p, 420, 104, 800, 616, 14, 0xff000000 | PANEL, 1.5f, LINE);
     for (i = first; i < least(count, first + LIST_ROWS); i++) {
         float y = 124 + 48.f * (i - first);
@@ -799,13 +865,8 @@ static void draw_settings(const Page *p, const char *list, int count, float left
         row_box(p, left + 10, y, width - 20, height - 3, on);
         fitting(p, name, left + 30, y + height / 2 + 5, 18, value[0] ? width - 270 : width - 60, CP_LEFT_ALIGN, on ? 0xffffff : WORDS);
         place(p, left, y, width, height, AT_ROW, i);
-        if (!value[0])
-            continue;
-        words(p, value, left + width - 125, y + height / 2 + 5, 17, 0, on ? GOLD : DIM);
-        p->c->icon(p->c->user, "DpadLeft", X(p, left + width - 215), Y(p, y + height / 2 - 1), 18 * p->s, 2.5f, 0xff000000 | (on ? GOLD : LINE));
-        p->c->icon(p->c->user, "DpadRight", X(p, left + width - 35), Y(p, y + height / 2 - 1), 18 * p->s, 2.5f, 0xff000000 | (on ? GOLD : LINE));
-        place(p, left + width - 245, y, 60, height, AT_LESS, i);
-        place(p, left + width - 65, y, 65, height, AT_MORE, i);
+        if (value[0])
+            draw_value(p, value, left + width, y, height, i, on);
     }
 }
 
@@ -890,6 +951,33 @@ static void draw_others(const Page *p)
     footing(p, signs, help, at, 2);
 }
 
+static void draw_go(const Page *p)
+{
+    static const int signs[] = { CP_LB, CP_RB, CP_A, CP_B };
+    static const char *const help[] = { "", "groups", "do it", "close" };
+    static const int at[] = { -1, -1, -1, AT_BACK };
+    CpEdit *e = p->e;
+    CpEntry entry;
+    int i, row = e->row[CP_EDIT_GO], first = e->first[CP_EDIT_GO], count = rows(e);
+    heading(p, "Places and commands", e->hero, DIM);
+    draw_groups(p);
+    panel(p, 420, 104, 800, 616, 14, 0xff000000 | PANEL, 1.5f, LINE);
+    for (i = first; i < least(count, first + GO_ROWS); i++) {
+        float y = 122 + 58.f * (i - first);
+        int on = i == row;
+        if (!e->host->entry(e->host->user, e->group, i, &entry))
+            break;
+        row_box(p, 430, y, 780, 55, on);
+        fitting(p, entry.name, 452, y + 25, 18, entry.value[0] ? 500 : 740, CP_LEFT_ALIGN, entry.off ? DIM : on ? 0xffffff : WORDS);
+        fitting(p, entry.note, 452, y + 45, 14, entry.value[0] ? 500 : 740, CP_LEFT_ALIGN, DIM);
+        place(p, 430, y, 780, 58, AT_ROW, i);
+        if (entry.value[0])
+            draw_value(p, entry.value, 1210, y, 55, i, on);
+    }
+    more(p, 820, 114, 710, first, GO_ROWS, count);
+    footing(p, signs, help, at, 4);
+}
+
 void cpEditDraw(CpEdit *e, const CpCanvas *canvas, const CpView *view)
 {
     Page page = { e, canvas, view, fminf(canvas->width / 1280, canvas->height / 800), 0, 0 }, *p = &page;
@@ -904,6 +992,7 @@ void cpEditDraw(CpEdit *e, const CpCanvas *canvas, const CpView *view)
     case CP_EDIT_SHOWN: draw_shown(p); break;
     case CP_EDIT_RING: draw_ring(p); break;
     case CP_EDIT_OTHERS: draw_others(p); break;
+    case CP_EDIT_GO: draw_go(p); break;
     default: draw_buttons(p); break;
     }
 }

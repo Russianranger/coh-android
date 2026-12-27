@@ -8,6 +8,10 @@ requests, the servers loaded ahead, the path maps, closing what was left.
   COH_HOME=~/coh-steamos python3 steamos/tests/tour.py zones [number ...]       all zones, or these;
                                                               then the list of all doors DbServer knows
   COH_HOME=~/coh-steamos python3 steamos/tests/tour.py missions [map file ...]  a mission on each map
+  COH_HOME=~/coh-steamos python3 steamos/tests/tour.py places [number ...]      every zone of the game's page of places and
+                                                              commands: is there a place to arrive at by that name?
+
+The hero must not be in a supergroup and not be a Primalist: this player knows neither and crashes.
 """
 import json
 import lzma
@@ -36,6 +40,14 @@ def all_zones():
     return known
 
 
+def places():
+    """What the page of places and commands offers: (zone, title, the name of the place to arrive at)."""
+    source = (HERE / 'controller/cohpad_places.c').read_text(encoding='utf-8')
+    rows = re.findall(r'\{ "([^"]+)", [A-Z]+, (\d+), \d+, \d+(?:, \d+)?(?:, "([^"]+)")?(?:, "([^"]+)")? \}', source)
+    return [(int(number), title, place) for title, number, hero_place, villain_place in rows
+            for place in (hero_place or 'BaseTeleportSpawn', villain_place) if place]
+
+
 def pack_doors(source, target):
     """The list as the package carries it (steamos/server/doors.db.xz): the doors other zones ask for
     (why no more: coh/servers.py, DOORS), by zone, numbered from 1."""
@@ -59,8 +71,8 @@ class Tour:
         self.rows = []
 
     def start(self):
-        self.back.start(State().steps['driver'], Clock())
-        _, name, _ = self.back.database.heroes()[0]
+        self.back.start(State().steps['driver'], Clock(), lambda: None)
+        self.hero, name, _ = self.back.database.heroes()[0]
         self.bot = hero.TestClient(self.back.servers, self.logs, hero=name)
         assert self.until(lambda: self.zones.here is not None, 300), 'the hero did not enter'
         print(f'{name} is in {self.zones.maps[self.zones.here].title}', flush=True)
@@ -93,6 +105,27 @@ class Tour:
         self.rows.append(row)
         print(json.dumps(row), flush=True)
         return there
+
+    def stands(self, zone, not_at=None):
+        """Where the hero is, as saved; None when that is still `not_at` after a while. A hero for whom there is no place to
+        arrive at keeps the position he had in the zone before, but for the height: he falls."""
+        for turn in range(6):
+            if turn % 3 == 0:           # the headless player takes 128 commands and no more
+                self.bot.send('CMD entsave')
+            self.until(lambda: False, 1.5)
+            with self.back.database.admin() as sql:
+                row = sql.query(f'SELECT mapid, posx, posy, posz FROM dbo.ents WHERE containerid={self.hero}')[0]
+            at = tuple(round(float(value or 0), 1) for value in row[1:])
+            if int(row[0]) == zone and (not_at is None or abs(at[0] - not_at[0]) + abs(at[2] - not_at[2]) > 12):
+                return at
+        self.rows[-1]['trouble'].append(f'saved at {at} of map {row[0]}')
+        return None
+
+    def visit(self, zone, title, place, before):
+        there = self.go(f'{title}, {place}', f'mapmovespawn {zone} {place}', lambda: self.zones.here == zone)
+        at = self.stands(zone, before) if there else None
+        print('    ', at or self.rows[-1]['trouble'], flush=True)
+        return at or before
 
     def keep_doors(self):
         """Have DbServer write down every door it was told of (server/db/Doors.db) and copy the file here."""
@@ -127,6 +160,13 @@ def main(kind, chosen):
             for number in [int(n) for n in chosen] or [n for n in known if n != tour.zones.here]:
                 tour.go(known.get(number, str(number)), f'mapmove {number}', lambda: tour.zones.here == number)
             tour.keep_doors()
+        elif kind == 'places':
+            at = tour.stands(tour.zones.here)
+            for number, title, place in places():
+                if not chosen or str(number) in chosen:
+                    if tour.zones.here == number:       # it has to be a way from another zone
+                        at = tour.visit(83, 'elsewhere', 'BaseTeleportSpawn', at) if number != 83 else tour.visit(1, 'elsewhere', 'NewPlayer', at)
+                    at = tour.visit(number, title, place, at)
         else:
             for name in chosen:
                 home = tour.zones.zone
@@ -139,6 +179,6 @@ def main(kind, chosen):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) < 2 or sys.argv[1] not in ('zones', 'missions'):
+    if len(sys.argv) < 2 or sys.argv[1] not in ('zones', 'missions', 'places'):
         sys.exit(__doc__)
     sys.exit(main(sys.argv[1], sys.argv[2:]))

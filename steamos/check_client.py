@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
-"""Refuse a client folder that is not three 64-bit x86 Windows files, or that names where it was built.
+"""Refuse a folder of freshly built programs that is not what the package installs, or that names where it was built.
 
-  check_client.py <client folder> [<build folder> ...]
+  check_client.py <folder> [<build folder> ...]
+
+The folder holds either the client, three 64-bit x86 Windows files, or MissionServer.exe, a 32-bit one.
 """
 import struct
 import sys
 from pathlib import Path
 
-FILES = ('CityOfHeroes.exe', 'libc++.dll', 'libunwind.dll')
-AMD64, PE32_PLUS = 0x8664, 0x20b
+AMD64, I386 = (0x8664, 0x20b), (0x14c, 0x10b)      # machine, and PE32+ or PE32
+KNOWN = {
+    'CityOfHeroes.exe': (('CityOfHeroes.exe', 'libc++.dll', 'libunwind.dll'), AMD64, (
+        b'COH_FRAME_TIMES_V1', b'ARMPORT_FRAME_RATE_V1', b'ARMPORT_SCREEN_SIZES', b'ARMPORT_QUICK_LOGIN',
+        b'COH_ENDED_SERVERS', b'COH_SLEEP_V1', b'COH_PAD_V1', b'COH_SERVERS_V1', b'COH_MODE_V1')),
+    'MissionServer.exe': (('MissionServer.exe',), I386, (b'COH_MISSION_SERVER_DIR', b'COH_MISSION_SERVER_END')),
+}
 
 
 def machine(path):
@@ -24,20 +31,21 @@ def machine(path):
 def main(folder, *built_in):
     folder = Path(folder)
     names = sorted(p.name for p in folder.iterdir())
-    if names != sorted(FILES):
+    program = next((name for name in KNOWN if name in names), None)
+    if program is None or names != sorted(KNOWN[program][0]):
         raise SystemExit('unexpected files: ' + ', '.join(names))
-    for name in FILES:
-        if machine(folder / name) != (AMD64, PE32_PLUS):
-            raise SystemExit(name + ' is not a 64-bit x86 program')
-    data = (folder / FILES[0]).read_bytes()
-    for mark in (b'COH_FRAME_TIMES_V1', b'ARMPORT_FRAME_RATE_V1', b'ARMPORT_SCREEN_SIZES', b'ARMPORT_QUICK_LOGIN',
-                 b'COH_ENDED_SERVERS', b'COH_SLEEP_V1', b'COH_PAD_V1', b'COH_SERVERS_V1', b'COH_MODE_V1'):
+    files, kind, marks = KNOWN[program]
+    for name in files:
+        if machine(folder / name) != kind:
+            raise SystemExit(f'{name} is not a {64 if kind is AMD64 else 32}-bit x86 program')
+    data = (folder / program).read_bytes()
+    for mark in marks:
         if mark not in data:
-            raise SystemExit('the client lacks ' + mark.decode())
+            raise SystemExit(f'{program} lacks {mark.decode()}')
     for place in built_in:
         if str(place).encode() in data:
-            raise SystemExit('the client names the folder it was built in: ' + str(place))
-    print('three 64-bit x86 files, every switch present')
+            raise SystemExit(f'{program} names the folder it was built in: {place}')
+    print(f'{program}: {len(files)} file{"s" if len(files) > 1 else ""}, every switch present')
 
 
 if __name__ == '__main__':

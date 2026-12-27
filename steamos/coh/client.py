@@ -5,7 +5,7 @@ import shutil
 import subprocess
 import time
 
-from . import options
+from . import files, options
 from .common import CLIENT, RUN, SAVES, clean_environment, note, require
 from .process import Child
 from .servers import ENDED
@@ -102,6 +102,7 @@ class Game:
         STDIO.unlink(missing_ok=True)
         KEYBOARD.unlink(missing_ok=True)
         LAYOUTS.mkdir(parents=True, exist_ok=True)
+        files.gather()
         REGISTRY.write_bytes(AT_START)
         self.prefix.run(['reg', 'import', windows_path(REGISTRY), '/reg:64'], check=False, timeout=60)
         self.child = Child('game', [PROGRAM, './CityOfHeroes.exe', '-fullscreen', '1' if full_screen else '0',

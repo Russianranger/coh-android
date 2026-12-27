@@ -12,7 +12,7 @@ import time
 import zipfile
 from pathlib import Path
 
-from . import VERSION, fetch, hero, paths, primalist, servers, unpack
+from . import VERSION, architect, fetch, files, hero, paths, primalist, servers, unpack
 from .common import (APP, CLIENT, HOME, LOGS, PGSQL, RUN, SERVER, WINE, OnlyOne, State, log_to, note, pins, progress,
                      remove_tree, require, say, seconds, size)
 from .session import Backstage, Clock, Interrupted, Signals, desktop_folder
@@ -170,6 +170,8 @@ def install_client(chosen):
 
 def install_data(chosen):
     """The two folder trees. Files both programs need exist once and are linked."""
+    files.gather()
+    files.keep()
     for folder in (CLIENT, SERVER):
         remove_tree(folder)
         folder.mkdir(parents=True)
@@ -234,6 +236,17 @@ def install_data(chosen):
 def install_primalist(chosen):
     count = primalist.install(fetch.path_of(chosen['app']))
     progress(f'  the Primalist: {count} files', last=True)
+
+
+def teach_the_servers(chosen):
+    primalist.teach(fetch.path_of(chosen['app']))
+
+
+def install_architect(chosen):
+    fresh = PARTS / 'architect'
+    extract_tar(fetch.path_of(chosen['architect']), fresh)
+    architect.install(fresh / architect.PROGRAM)
+    progress('  the server of the Mission Architect', last=True)
 
 
 def install_paths(chosen):
@@ -355,12 +368,15 @@ def install():
     step(state, 'postgres', key(chosen['postgres']['sha256']), lambda: install_postgres(chosen['postgres']))
     step(state, 'programs', key(chosen['app']['sha256']), lambda: install_programs(chosen))
     if step(state, 'data', data_key, lambda: install_data(chosen)):
-        state.forget('primalist', 'client', 'first start')
+        state.forget('primalist', 'words', 'client', 'architect', 'first start')
     if step(state, 'primalist', key(chosen['app']['sha256']), lambda: install_primalist(chosen)):
         state.forget('first start')     # the lists it is in are made there
+    step(state, 'words', key(chosen['app']['sha256']), lambda: teach_the_servers(chosen))
     step(state, 'paths', paths_key, lambda: install_paths(chosen))
     step(state, 'market', key(chosen['app']['sha256']), lambda: install_market(chosen))
     step(state, 'client', key(chosen['client']['sha256']), lambda: install_client(chosen))
+    step(state, 'architect', key(chosen['architect']['sha256']), lambda: install_architect(chosen))
+    files.give(architect.READY_MADE)
     say()
     say('Starting everything once. This makes the database and takes a few minutes:')
     if not step(state, 'first start', key(data_key, chosen['wine']['sha256'], chosen['postgres']['sha256']),

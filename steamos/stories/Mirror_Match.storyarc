@@ -1,0 +1,55 @@
+
+StartStoryArc
+Title "Mirror Match"
+Status Final
+Description "An arena needs an opponent. This one knows every trick you have."
+Morality Neutral
+StartMission
+	Title "Mirror Match"
+	SubTitle ""
+	MinLevel 0
+	MaxLevel 0
+	MinLevelAuto 0
+	MaxLevelAuto 0
+	MapName maps/Missions/unique/Bunker/Bunker_01.txt
+	MapSet Unique
+	UniqueMapCategory Unique
+	MapLength 0
+	EnemyGroupType Standard
+	VillainGroup Empty
+	Pacing Flat
+	CompletionTime 0
+	ContactIntro "Nobody here gives you a real fight. So I copied the one who can: the same face, the same powers, the same temper.<br><br>The bunker is empty except for the two of you."
+	ContactSendOff "Do not hold back. The other one will not."
+	ContactDeclineSendOff ""
+	ContactStillBusy "The other one is still standing."
+	ContactReturnSuccess "So the better one came back. I think."
+	ContactReturnFail ""
+	MissionAccept "Send me in"
+	CompassActiveTask "Defeat your double"
+	MissionEntryDialog "The lights go on. Somebody is there already, stretching just as you do."
+	MissionSuccessDialog "Your double flickers and is gone."
+	MissionFailDialog ""
+	MissionRequirements  "Your double"
+	Detail
+	{
+		Name "Your double"
+		DetailType Boss
+		Entity DDDoppelganger
+		EntityGroup Doppels
+		EntityType Standard
+		EnemyGroupType Standard
+		VillainGroup Empty
+		Quantity 1
+		ActiveSpeech "There you are. I was wondering when I would come."
+		CompassDescription "Defeat your double"
+		FirstBloodSpeech "I know that one."
+		HalfHealthSpeech "And now you always do this."
+		DeathSpeech "Next time ... I will be you."
+	}
+
+
+EndMission
+
+
+EndStoryArc

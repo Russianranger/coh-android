@@ -1,11 +1,14 @@
 // Plays the controller layer without the game, for steamos/tests/test_controller.py. Steps on standard input,
 // one a line; what the layer asks the game to do on standard output.
-//   buttons HEX | sticks LX LY RX RY | triggers LT RT | world IN DIALOG CHAT [ANSWER WINDOWS] | connected 0|1
+//   buttons HEX | sticks LX LY RX RY | triggers LT RT | world IN DIALOG CHAT [ANSWER WINDOWS BUILDING] | connected 0|1
 //   run MS          that long in steps of 16 ms
 //   layout FILE     take this layout file
 //   show            the state in one line
+//   hud             the lines of text the controller's buttons are drawn with
 //   power SET|NAME | insp NAME | hero NAME FILE        what the button editor finds: the hero's powers, another hero's layout
 //   edit NAME OWN   open the editor; from now on the controller is its, as in the game
+//   entry GROUP|NAME|NOTE|VALUE|OFF        a row of the page of places and commands ("-" for none); one called "Stay" leaves it open
+//   go NAME         open that page
 //   click X Y | wheel UP | escape
 //   page            where the editor is, in one line; then what is on it, a line for each text, picture and place to click
 //   spot GROUP LEFT TOP RIGHT BOTTOM | pointer X Y     something to click, and where the pointer is
@@ -26,7 +29,8 @@ static void cursor(void *u, float dx, float dy) { (void)u; s_dx += dx; s_dy += d
 
 static struct { char set[48], name[48]; } s_powers[200];
 static struct { char name[48], file[256]; } s_heroes[80];
-static int s_power_count, s_hero_count, s_fails;
+static struct { char group[48]; CpEntry entry; } s_entries[100];
+static int s_power_count, s_hero_count, s_fails, s_entry_count;
 
 static const char *read_file(const char *name, CpLayout *layout)
 {
@@ -70,6 +74,52 @@ static int save(void *u, const CpLayout *layout, int everyone)
     return 1;
 }
 
+static int entry_at(int group, int index)
+{
+    int i, groups = 0;
+    for (i = 0; i < s_entry_count; i++) {
+        groups += i && strcmp(s_entries[i].group, s_entries[i - 1].group);
+        if (groups == group && !index--)
+            return i;
+    }
+    return -1;
+}
+
+static int page_group(void *u, int index, char *label, int size)
+{
+    int i = entry_at(index, 0);
+    (void)u;
+    if (i >= 0)
+        snprintf(label, size, "%s", s_entries[i].group);
+    return i >= 0;
+}
+
+static int page_entry(void *u, int group, int index, CpEntry *entry)
+{
+    int i = entry_at(group, index);
+    (void)u;
+    if (i >= 0)
+        *entry = s_entries[i].entry;
+    return i >= 0;
+}
+
+static int page_use(void *u, int group, int index)
+{
+    const CpEntry *entry = &s_entries[entry_at(group, index)].entry;
+    (void)u;
+    if (entry->off)
+        return 0;
+    printf("use %s\n", entry->name);
+    return strcmp(entry->name, "Stay") != 0;
+}
+
+static void page_turn(void *u, int group, int index, int way)
+{
+    CpEntry *entry = &s_entries[entry_at(group, index)].entry;
+    (void)u;
+    snprintf(entry->value, sizeof(entry->value), "%d", atoi(entry->value) + way);
+}
+
 // Letters of about the width the game's have.
 static float text_width(void *u, const char *words, float size) { (void)u; return 0.54f * size * strlen(words); }
 static void text(void *u, const char *words, float x, float y, float size, int flags, unsigned color)
@@ -87,9 +137,10 @@ static void wedge(void *u, float x, float y, float i, float o, int e, int l, uns
 static void icon(void *u, const char *name, float x, float y, float size, float w, unsigned c) { (void)u; (void)w; (void)c; printf("icon %.0f %.0f %.0f %s\n", x, y, size, name); }
 static void picture(void *u, const void *p, float x, float y, float r, int a) { (void)u; (void)p; (void)x; (void)y; (void)r; (void)a; }
 
+static const CpCanvas canvas = { NULL, 1280, 800, disc, circle, shade, pie, box, frame, wedge, icon, picture, text, text_width };
+
 static void show_page(CpEdit *edit)
 {
-    static const CpCanvas canvas = { NULL, 1280, 800, disc, circle, shade, pie, box, frame, wedge, icon, picture, text, text_width };
     static CpView view;
     int i;
     strcpy(view.slot[0][2].name, "Fire Blast");
@@ -106,14 +157,14 @@ static void show_page(CpEdit *edit)
 
 int main(int count, char **words)
 {
-    static const CpEditHost host = { NULL, power, other, first, save };
+    static const CpEditHost host = { NULL, power, other, first, save, page_group, page_entry, page_use, page_turn };
     static CpEdit edit;
     static CpInput input;
     static CpLayout layout;
     static char whole[CP_LAYOUT_MAX];
     const CpOutput output = { NULL, command, native, cursor };
     CpPad pad = { 1, 0, 0, 0, 0, 0, 0, 0 };
-    CpWorld world = { 1, 0, 0, 0, 0, 800 };
+    CpWorld world = { 1, 0, 0, 0, 0, 0, 800 };
     CpAction action;
     CpSpot spots[64], within = { 0 };
     float x = 0, y = 0;
@@ -134,17 +185,18 @@ int main(int count, char **words)
     }
     cpInputStart(&input, &output);
     while (fgets(line, sizeof(line), stdin)) {
-        int a = 0, b = 0, c = 0, d = 0, e = 0;
+        int a = 0, b = 0, c = 0, d = 0, e = 0, f = 0;
         if (sscanf(line, "buttons %x", &pad.buttons) == 1 || sscanf(line, "connected %d", &pad.connected) == 1
             || sscanf(line, "sticks %f %f %f %f", &pad.lx, &pad.ly, &pad.rx, &pad.ry) == 4
             || sscanf(line, "triggers %f %f", &pad.lt, &pad.rt) == 2)
             continue;
-        if (sscanf(line, "world %d %d %d %d %d", &a, &b, &c, &d, &e) >= 3) {
+        if (sscanf(line, "world %d %d %d %d %d %d", &a, &b, &c, &d, &e, &f) >= 3) {
             world.in_world = a;
             world.dialog = b;
             world.chat = c;
             world.answer = d;
             world.windows = e;
+            world.building = f;
         } else if (sscanf(line, "run %d", &a) == 1) {
             for (b = 0; b <= a; b += 16, now += 16) {
                 CpPad left = { pad.connected, 0, 0, 0, 0, 0, 0, 0 };
@@ -162,6 +214,17 @@ int main(int count, char **words)
             s_powers[s_power_count++].set[0] = 0;
         } else if (sscanf(line, "hero %47s %255s", s_heroes[s_hero_count].name, s_heroes[s_hero_count].file) == 2) {
             s_hero_count++;
+        } else if (sscanf(line, "entry %47[^|]|%63[^|]|%99[^|]|%23[^|]|%d", s_entries[s_entry_count].group, s_entries[s_entry_count].entry.name,
+                          s_entries[s_entry_count].entry.note, s_entries[s_entry_count].entry.value, &s_entries[s_entry_count].entry.off) == 5) {
+            CpEntry *entry = &s_entries[s_entry_count++].entry;
+            entry->note[0] = entry->note[0] == '-' ? 0 : entry->note[0];
+            entry->value[0] = entry->value[0] == '-' ? 0 : entry->value[0];
+        } else if (sscanf(line, "go %47s", word) == 1) {
+            cpEditGo(&edit, &host, word);
+        } else if (!strncmp(line, "hud", 3)) {
+            static CpView view;
+            cpHudDraw(&canvas, &input, &view);
+            cpHudHelp(&canvas, &input, 400, 100, 800, 500);
         } else if (sscanf(line, "fails %d", &s_fails) == 1) {
             continue;
         } else if (sscanf(line, "edit %47s %d", word, &a) == 2) {

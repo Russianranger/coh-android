@@ -1,0 +1,174 @@
+diff --git a/MissionServer/CMakeLists.txt b/MissionServer/CMakeLists.txt
+index 5152a88..67c6e9f 100644
+--- a/MissionServer/CMakeLists.txt
++++ b/MissionServer/CMakeLists.txt
+@@ -62,10 +62,14 @@ target_link_libraries(MissionServer PRIVATE
+ 	Common ServerLib UtilitiesLib cryptopp::cryptopp ZLIB::ZLIB)
+ target_compile_definitions(MissionServer PRIVATE
+ 	MISSIONSERVER PROJECT_MISSIONSERVER SECURE_STRINGS _CONSOLE _MBCS)
+-target_compile_options(MissionServer PRIVATE
+-	$<$<CONFIG:Release,OptDebug>:/Gy;/Oi;/Zi>)
+-target_link_options(MissionServer PRIVATE /LARGEADDRESSAWARE
+-	$<$<CONFIG:Release,OptDebug>:/DEBUG;/OPT:REF;/OPT:ICF>)
++if(MSVC)
++	target_compile_options(MissionServer PRIVATE
++		$<$<CONFIG:Release,OptDebug>:/Gy;/Oi;/Zi>)
++	target_link_options(MissionServer PRIVATE /LARGEADDRESSAWARE
++		$<$<CONFIG:Release,OptDebug>:/DEBUG;/OPT:REF;/OPT:ICF>)
++else()
++	target_link_options(MissionServer PRIVATE -Wl,--large-address-aware -static)
++endif()
+ 
+ include(StructParser)
+ StructParse(MissionServer)
+diff --git a/MissionServer/src/MissionServer.c b/MissionServer/src/MissionServer.c
+index 386fab2..756457d 100644
+--- a/MissionServer/src/MissionServer.c
++++ b/MissionServer/src/MissionServer.c
+@@ -34,6 +34,8 @@
+ #include "persist/persist.h"
+ #include <utilitieslib/utils/structDefines.h>
+ #include <utilitieslib/components/bitfield.h>
++#include <utilitieslib/utils/SuperAssert.h>
++#include <io.h>
+ 
+ #define MISSIONSERVER_PETITIONTAG        "[Mission Architect]" // scripts look for this tag for moving petitions to the appropriate RightNow Web category
+ 
+@@ -57,6 +59,9 @@ MissionServerState g_missionServerState;
+ #define USER_PRINTF_EX(id,region)    authregion_toString(region), id
+ #define USER_PRINTF(user)            USER_PRINTF_EX(user->auth_id, user->auth_region)
+ 
++// PC build (steamos/patches 0011): three stories each was a rule for a city with many authors; here is one.
++#define PUBLISH_SLOTS 100
++
+ ParseTable parse_MissionServerInventory[] =
+ {
+     { "Tickets",            TOK_INT(MissionServerInventory, tickets, 0)                                    },
+@@ -64,7 +69,7 @@ ParseTable parse_MissionServerInventory[] =
+     { "OverflowTickets",    TOK_INT(MissionServerInventory, overflow_tickets, 0)                        },
+     { "BadgeFlags",            TOK_INT(MissionServerInventory, badge_flags, 0)                                },
+     { "BestArcStars",        TOK_INT(MissionServerInventory, best_arc_stars, 0)                            },
+-    { "PublishSlots",        TOK_INT(MissionServerInventory, publish_slots, MISSIONSEARCH_MAX_MISSIONS)    },
++    { "PublishSlots",        TOK_INT(MissionServerInventory, publish_slots, PUBLISH_SLOTS)    },
+     { "UncirculatedSlots",    TOK_INT(MissionServerInventory, uncirculated_slots, MISSIONSEARCH_MAX_UNCIRCULATED)    },
+     { "PaidPublishSlots",    TOK_INT(MissionServerInventory, paid_publish_slots, 0)                        },
+     { "CreatedCompletions",    TOK_INT(MissionServerInventory, created_completions, 0)                        },
+@@ -2377,6 +2382,8 @@ static void s_sendUserInventory(MissionServerInventory *inventory, U32 banned_un
+ 
+     if(inventory)
+         toSend = *inventory;
++    else    // he has not published anything yet; for 0 the game would show 3
++        toSend.publish_slots = PUBLISH_SLOTS;
+ 
+         
+     pktSendBitsAuto(pak_out, toSend.tickets);
+@@ -3640,6 +3647,14 @@ void s_setPersistDefaults(PersistConfig **pconfig, const char *name, PersistType
+ }
+ 
+ 
++// PC build (steamos/patches 0011): nobody sits at a console here who could press Return, and no window can open.
++static void s_endWithReason(char *reason)
++{
++    printf("\nMissionServer ends: %s\n", reason);
++    fflush(stdout);
++    exit(3);
++}
++
+ void missionserver_init(void)
+ {
+     int i;
+@@ -3654,6 +3669,17 @@ void missionserver_init(void)
+     else
+         s = g_missionServerState.dir;
+     strcat(g_missionServerState.dir, "missionserver");
++    // PC build (steamos/patches 0011): the published stories belong to the saved heroes, not to the program.
++    if(getenv("COH_MISSION_SERVER_DIR"))
++    {
++        char inside[MAX_PATH];
++        strcpy(g_missionServerState.dir, getenv("COH_MISSION_SERVER_DIR"));
++        forwardSlashes(g_missionServerState.dir);
++        sprintf(inside, "%s/", g_missionServerState.dir);
++        mkdirtree(inside);
++    }
++    FatalErrorfSetCallback(s_endWithReason);
++    setAssertMode(ASSERTMODE_STDERR | ASSERTMODE_EXIT);
+ 
+     fileDisableWinIO(1);
+ 
+@@ -4435,9 +4461,14 @@ void missionserver_tick(void)
+ 
+     if(time_elapsed > (1.f / MISSIONSERVER_TICK_FREQ))
+     {
++        // PC build (steamos/patches 0011): the launcher asks for the end with a file, so that everything is written first.
++        const char *end = getenv("COH_MISSION_SERVER_END");
+         char *buf = Str_temp();
+         int i, connected = 0;
+ 
++        if(end && _access(end, 0) == 0)
++            g_serverlibstate.quitting = 1;
++
+         for(i = 0; i < g_missionServerState.shard_count; ++i)
+             if(g_missionServerState.shards[i]->link.connected)
+                 connected++;
+@@ -4538,4 +4569,4 @@ void missionserver_updateLegacyTimeStamps(MissionServerUser *user, int journalCh
+         }
+     }
+ }
+-#include "autogen/missionserver_h_ast.c"
++#include "AutoGen/MissionServer_h_ast.c"
+diff --git a/MissionServer/src/MissionServerJournal.c b/MissionServer/src/MissionServerJournal.c
+index 82c0889..e765443 100644
+--- a/MissionServer/src/MissionServerJournal.c
++++ b/MissionServer/src/MissionServerJournal.c
+@@ -5,7 +5,7 @@
+ #include <utilitieslib/utils/utils.h>
+ #include <utilitieslib/components/earray.h>
+ #include <utilitieslib/utils/error.h>
+-#include "AutoGen/missionserverjournal_c_ast.h"
++#include "AutoGen/MissionServerJournal_c_ast.h"
+ #include <utilitieslib/utils/mathutil.h>
+ #include <utilitieslib/utils/log.h>
+ 
+@@ -434,7 +434,7 @@ void missionserver_journalUserDeleteArcBestVote(MissionServerUser *user, int arc
+     plJournal(MissionServerUser, user, &journal);
+ }
+ 
+-void missionserver_journalUserDeleteUserVote(MissionServerUser *user, int authid, int authregion)
++void missionserver_journalUserDeleteUserVote(MissionServerUser *user, int authid, AuthRegion authregion)
+ {
+     UserJournal journal = {0};
+     journal.type = USERJOURNAL_DELETE_AUTHID_VOTED;
+@@ -607,4 +607,4 @@ static int s_playbackUserJournal(UserJournal *journal)
+     return 1;
+ }
+ 
+-#include "autogen/missionserverjournal_c_ast.c"
++#include "AutoGen/MissionServerJournal_c_ast.c"
+diff --git a/MissionServer/src/MissionServerSearch.c b/MissionServer/src/MissionServerSearch.c
+index 941f793..7304c35 100644
+--- a/MissionServer/src/MissionServerSearch.c
++++ b/MissionServer/src/MissionServerSearch.c
+@@ -19,7 +19,13 @@
+ #include <utilitieslib/UtilsNew/Str.h>
+ #include <utilitieslib/UtilsNew/ncstd.h>
+ 
+-#include "AutoGen/missionserversearch_h_ast.h"
++#include "AutoGen/MissionServerSearch_h_ast.h"
++
++#ifdef __MINGW32__
++// PC build (steamos/patches): this compiler's FORCEINLINE says "extern", which cannot stand beside "static".
++#undef FORCEINLINE
++#define FORCEINLINE inline __attribute__((always_inline))
++#endif
+ #include <utilitieslib/utils/sysutil.h>
+ 
+ #define MSSEARCH_LETTER_COMBOS(wordLength) ((int)((wordLength+1)*wordLength*.5))
+@@ -2228,7 +2234,7 @@ int missionserver_GetSearchResults(int ***parcids, const char *params_str, int *
+     return 1;
+ }
+ 
+-#include "autogen/missionserversearch_h_ast.c"
++#include "AutoGen/MissionServerSearch_h_ast.c"
+ 
+ 
+ 

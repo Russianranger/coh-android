@@ -26,17 +26,27 @@ int cpSpotAt(const CpSpot *list, int count, int group, float x, float y)
     return best;
 }
 
-// Rather straight ahead than to the side. What reaches beside the pointer already does not lie ahead: in a list of
-// long rows "left" is not the row above.
-int cpSpotNext(const CpSpot *list, int count, int group, const CpSpot *within, float x, float y, int dx, int dy)
+// Where a pointer in the column x arrives: up and down a list of long rows it stays in its column.
+static float column(const CpSpot *spot, float x)
 {
-    int i, best = -1, now = cpSpotAt(list, count, group, x, y);
+    if (spot->right - spot->left <= 160)
+        return (spot->left + spot->right) / 2;
+    return x < spot->left + 20 ? spot->left + 20 : x > spot->right - 20 ? spot->right - 20 : x;
+}
+
+// Rather straight ahead than to the side. What reaches beside the pointer already does not lie ahead: in a list of
+// long rows "left" is not the row above. `row`: only what lies on it, and to the left the row itself: the buttons are at
+// its right end, and "left" is the way back from them.
+static int ahead_of(const CpSpot *list, int count, int group, const CpSpot *within, const CpSpot *row, int now, float x, float y, int dx, int dy)
+{
+    int i, best = -1;
     float cost = 0;
     for (i = 0; i < count; i++) {
         const CpSpot *spot = &list[i];
         float middle_x = (spot->left + spot->right) / 2, middle_y = (spot->top + spot->bottom) / 2;
         float ahead = dx ? (middle_x - x) * dx : (middle_y - y) * dy, near, aside, price;
-        if (i == now || !counts(spot, group) || ahead < 1 || (within && !holds(within, middle_x, middle_y)))
+        if (i == now || !counts(spot, group) || ahead < 1 || (within && !holds(within, middle_x, middle_y))
+            || (row && (spot == row ? dx > 0 : size(spot) > size(row) / 2 || !holds(row, middle_x, middle_y))))
             continue;
         near = dx > 0 ? spot->left - x : dx < 0 ? x - spot->right : dy > 0 ? spot->top - y : y - spot->bottom;
         aside = dx ? most(most(spot->top - y, y - spot->bottom), 0) : most(most(spot->left - x, x - spot->right), 0);
@@ -49,13 +59,33 @@ int cpSpotNext(const CpSpot *list, int count, int group, const CpSpot *within, f
         }
         if (aside > 2 * ahead)
             continue;
-        price = near + 3 * aside + 0.1f * fabsf(dx ? middle_y - y : middle_x - x);
+        price = near + 3 * aside + 0.1f * fabsf(dx ? middle_y - y : column(spot, x) - x);
         if (best < 0 || price < cost) {
             best = i;
             cost = price;
         }
     }
     return best;
+}
+
+// The row of a list that a button lies on.
+static int row_under(const CpSpot *list, int count, int group, int button, float x, float y)
+{
+    int i, best = -1;
+    for (i = 0; i < count; i++)
+        if (counts(&list[i], group) && holds(&list[i], x, y) && size(&list[i]) > size(&list[button])
+            && list[i].right - list[i].left > 2 * (list[i].bottom - list[i].top) && (best < 0 || size(&list[i]) < size(&list[best])))
+            best = i;
+    return best;
+}
+
+int cpSpotNext(const CpSpot *list, int count, int group, const CpSpot *within, float x, float y, int dx, int dy)
+{
+    int now = cpSpotAt(list, count, group, x, y), row, best = -1;
+    // To the side, the buttons on a row come before anything beside it, also when the pointer is on one of them already.
+    for (row = dx ? now : -1; row >= 0 && best < 0; row = row_under(list, count, group, row, x, y))
+        best = ahead_of(list, count, group, within, &list[row], now, x, y, dx, dy);
+    return best >= 0 ? best : ahead_of(list, count, group, within, NULL, now, x, y, dx, dy);
 }
 
 // The other end of the column: from the last entry of a menu down to the first, and back.
@@ -106,14 +136,9 @@ int cpSpotNearest(const CpSpot *list, int count, int group, const CpSpot *within
     return best;
 }
 
-// The middle of its first line. Up and down a list of long rows the pointer stays in its column.
+// The middle of its first line; up and down, the pointer's own column.
 void cpSpotPlace(const CpSpot *spot, int dy, float *x, float *y)
 {
     *y = spot->top + spot->line / 2;
-    if (!dy || spot->right - spot->left <= 160)
-        *x = (spot->left + spot->right) / 2;
-    else if (*x < spot->left + 20)
-        *x = spot->left + 20;
-    else if (*x > spot->right - 20)
-        *x = spot->right - 20;
+    *x = dy ? column(spot, *x) : (spot->left + spot->right) / 2;
 }

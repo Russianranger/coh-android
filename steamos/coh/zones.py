@@ -71,7 +71,8 @@ def read_request(path):
 
 
 def kind_of(request):
-    """'zone', 'mission' or 'base'; None for a map this package does not open (an arena, a player's own base)."""
+    """'zone', 'mission' or 'base'; None for a map this package does not open: an arena, or the base of a hero without a
+    supergroup, which the game's makers left unfinished (no room can be joined to its entrance)."""
     if request['ahead']:
         return None
     if request['fixed']:

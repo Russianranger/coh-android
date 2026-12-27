@@ -4,7 +4,8 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import VERSION, client, measure, options, primalist, report
+from . import VERSION, client, files, measure, options, primalist, report
+from .architect import Architect
 from .common import HOME, LOGS, RUN, OnlyOne, Problem, State, log_to, note, progress, require, say, seconds
 from .pg import Database
 from .servers import Servers
@@ -73,11 +74,12 @@ class Clock:
 
 def installed():
     steps = State().steps
-    return all(name in steps for name in ('wine', 'postgres', 'programs', 'data', 'primalist', 'paths', 'market', 'client', 'first start'))
+    return all(name in steps for name in ('wine', 'postgres', 'programs', 'data', 'primalist', 'paths', 'market', 'client', 'architect',
+                                       'first start'))
 
 
 class Backstage:
-    """The database, DbServer and the zone servers."""
+    """The database, DbServer, the zone servers and the Architect's."""
 
     def __init__(self, logs):
         self.logs = logs
@@ -85,6 +87,7 @@ class Backstage:
         self.windows = server_prefix()
         self.servers = Servers(self.windows, self.database, logs)
         self.zones = Zones(self.servers, self.database)
+        self.architect = Architect(self.servers)
 
     def start(self, driver, clock, game):
         """Everything but a zone: the game asks for that when a hero enters. One is loaded ahead meanwhile.
@@ -96,12 +99,14 @@ class Backstage:
         self.zones.prepare()
         self.servers.start_db(meanwhile=game)
         clock.mark('servers')
+        self.architect.start()
         self.zones.load_ahead()
 
     def tick(self):
         """To be called a few times a second as long as somebody plays."""
         self.servers.healthy()
         self.zones.tick()
+        self.architect.look()
 
     def stop(self, save=True):
         """Returns whether every hero is known to be saved and the database closed properly."""
@@ -112,7 +117,7 @@ class Backstage:
             except Exception as error:
                 note(f'waiting for the save: {type(error).__name__}: {error}')
                 saved = False
-        for step in (self.servers.stop, self.zones.forget, self.database.stop):
+        for step in (self.architect.stop, self.servers.stop, self.zones.forget, self.database.stop):
             try:
                 saved = step() is not False and saved
             except Exception as error:
@@ -167,6 +172,7 @@ def play(*, effects=False, fps_cap=0, vsync=False, windowed=False, screen=None, 
         text = game.text()
         game.stop()
         game.keep_log()
+        files.keep()
         rows = sampler.finish() if sampler else []
         try:
             heroes = [f'{name}, level {level}' for _, name, level in back.database.heroes()]
@@ -179,7 +185,7 @@ def play(*, effects=False, fps_cap=0, vsync=False, windowed=False, screen=None, 
         result = {'version': 1, 'time': stamp, 'frames': report.frame_summary(found, limit),
                   'places': report.places(found, limit), 'zones': back.zones.summary(),
                   'asleep': report.naps(text),
-                  'trouble': back.zones.trouble + [f'the game said: {words}' for words in report.alerts(text)],
+                  'trouble': back.zones.trouble + back.architect.trouble + [f'the game said: {words}' for words in report.alerts(text)],
                   'use': report.loads(rows), 'start': clock.parts, 'options': settings,
                   'saved': saved,
                   'heroes': heroes, 'problem': problem, 'machine': report.machine(),

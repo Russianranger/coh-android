@@ -9,7 +9,8 @@ can be merged in at any time.
 
 | Part | Where it comes from |
 |---|---|
-| PC client | `upstream/` + `armport/patches` (152) + `steamos/patches` (9) + `steamos/controller`, built by `build_client.sh` with the pinned llvm-mingw 20250910. The built files are in `client/`. |
+| PC client | `upstream/` + `armport/patches` (152) + `steamos/patches` (11) + `steamos/controller`, built by `build_client.sh` with the pinned llvm-mingw 20250910. The built files are in `client/`. |
+| The Architect's server, `MissionServer.exe` | from the same source and by the same script, 32-bit; `server/mission-server-i686.tar.xz` |
 | DbServer, zone server, database driver, schema, Cg programs, client bins, the headless player | out of the released APK 14.0.21 (`game-package-trusted`, `dbserver-schema`, `psqlodbc_x86.msi`, `armport-client.zip`). DbServer is `startup-dbserver.exe`, the one that asks for maps by file, with **one number changed** by `setup.py` (below, *Bases*). |
 | `libc++.dll`, `libunwind.dll` | llvm-mingw's own (LLVM, Apache-2.0 with exceptions) |
 | Game data | the four public packs `coh-assets-v1.0.0`, unchanged |
@@ -44,7 +45,9 @@ can be merged in at any time.
   - *Login again.* Quick login runs once more after a hero has played, so a lost
     connection and "Quit to Login" lead to the hero list without a keyboard.
 
-- `0005`: the controller layer's hooks (below), a few lines in each of 19 files, mostly the user interface.
+- `0005`: the controller layer's hooks (below), a few lines in each of 20 files, mostly the user interface. `interactNearest`
+  (the X button) also finds what the mouse would click on within reach, not only people and doors: it tries some 330 lines out
+  from the hero's chest and back, since a surface is met only from its front. The Architect's light, plaques, consoles.
 - `0006`: the login waits until the file `COH_SERVERS_FILE` is there and says so on the screen.
   The launcher starts the game and the servers at the same time; that saves about five seconds.
 - `0007`: a screen that has the wanted size already is not switched, and how often it draws is its own
@@ -63,6 +66,13 @@ can be merged in at any time.
   server once when a hero enters, and wholly empty ones are filled first, as the server does it for a new
   hero. By the code a hero from the creator who leaves, or changes zone, before any change to a tray loses them
   the same way, **on the Thor too**; that was not tried.
+- `0010`: **who is defeated falls over** (`Game/src/entity/ragdollClient.c`). The zone server computes the fall with its
+  own PhysX and sends eleven turns of bones, several times a second; default deaths and knock-backs of everybody with a
+  human shape are done so. The client only needs a tree of its skeleton's bones to put them on, and it made that tree with
+  PhysX, which this build does not have: the bodies stood or lay stiff. Now the tree is made without. It also gives the tree back
+  when a body vanishes; the original lost about 15 KB each time. **The Thor's client could have the same**; the patch is in no
+  way about x86, but the `#if` leaves ARM64 out.
+- `0011`: the Mission Architect's server (below).
 
 The build leaves no machine paths in the program: the same sources give the same
 file, so CI can compare its own build with the one in `client/`.
@@ -106,7 +116,12 @@ The rules, the default layout and the layout file (`consoleport.json`) are the s
   place and the window it is in. `mouseCollisionQuiet` is the same question about something that is no stop
   (frames, tooltips, scroll bars). The scroll bars note where the wheel works and whether there is more. So
   a new window of the game needs no list of its buttons, but its number in `s_windows` if it wants the
-  cursor. In a window that opens the pointer goes to the first thing; not when the hero falls.
+  cursor. In a window that opens the pointer goes to the first thing; not when the hero falls. On a row of a list
+  "right" goes to the buttons on it before anything beside it, and "left" from there back to the row. What was under the
+  pointer can vanish: it goes to something near then, or to the first thing, but never far by itself; that could be *Delete*.
+- **Under Wine `GetTickCount` moves in steps of 16 ms**, so it stands still for one or two frames. A timer that keeps
+  `GetTickCount() | 1`, because 0 stands for "off", can begin one millisecond ahead of the clock, and the unsigned difference is
+  then 49 days. Until test 4 that could swallow a wish for the chat line or the keyboard. `COHPAD_SINCE` has a sign.
 - In a full-screen menu X and B are its "Next" and "Back" buttons (`cohPadTurns`, asked by the buttons
   themselves, so a grey one stays shut); where there is none the Enter or Escape key goes out.
 - **The game has joystick support of its own**, through DirectInput and on by default. With both, every
@@ -125,6 +140,32 @@ The rules, the default layout and the layout file (`consoleport.json`) are the s
   it chose from. A changed layout file is taken within half a second.
 - Tests without a controller: `tests/fake_steam_pad.c` is Steam's pad as the kernel shows it, so the whole way
   is played; `tests/fake_xinput.c`, built as `xinput1_4.dll`, is the short cut. `tests/pad.py` plays both.
+
+### Places and commands (`cohpad_places.c`)
+
+What the Thor app has on its page *Commands* (`ClientCommands.java`), and every zone. LT and Menu open it, or *Places and
+Commands* in the game's own menu; that is there without a controller too.
+
+- The page is one of the button editor's pages (`CP_EDIT_GO` in `cohpad_edit.c`): groups, rows, a row's value. What the rows are
+  and do is in `cohpad_places.c`. All of it is a command one could type (`COH_PAD_V1 page: ...` in the log). No new kind of
+  action for a button: the Thor app refuses a layout file with one it does not know.
+- Zones: `mapmovespawn NUMBER PLACE`. The place is one the zone's map has a name for; most have one for the teleporters of
+  bases, `BaseTeleportSpawn`. `mapmove` alone puts the hero in front of any door. For a name that is not there the hero stands
+  where he stood in the zone before, in the air or in a wall: **`tests/tour.py places` goes to all of them and looks**. The list
+  has the levels of `specs/maps.spec`, and only what the hero's side may enter.
+- Four zones let everybody in and **send him away again after some seconds**, two loading screens in all: the Midnighter Club and
+  Cimerora whoever is not of the Midnight Squad (badge `MSMember`), the two Ouroboros whoever has not trained to level 14 or is of
+  the other side. It is the script `ForbiddenZones` in `specs/maps.spec`. The page says so beforehand (`sent_away`).
+- *Train* is `train 0`: the server's own way to a trainer's page, from anywhere.
+- A text field under the pointer, or in a question, brings Steam's keyboard up by itself (`look_at_typing`). `dialogYesNo` also
+  answers questions with a text field, and Enter does.
+
+### Building a base
+
+The three windows of the base editor are windows for the player's hand (`s_windows`), but only while something is built: the
+list of rooms is also on the screen when nobody builds. Before, the camera stayed in mouse look: no window saw the pointer, and
+the view turned with it. While building the button display is not drawn, because the list is there; one line says what the
+buttons do. A list that scrolls sideways is one the D-pad and the wheel know now (`cohPadScrolls`).
 
 ### The button editor (`cohpad_edit.c`)
 
@@ -169,7 +210,45 @@ a controller.
 `saves/options.json`, changed by `coh options`. On at first, as the owner had them on the Thor
 (THOR-TEST-14.0.21): *unlock* (`ARMPORT_UNLOCK_ALL` for client and zone servers, the account rights
 as `OverrideAuthBit` lines), *market* (`COH_WINE_DB_LOCAL_MARKET`; offers in `saves/local-market.txt`),
-*teammates*, *taskforces* and *primalist*. Off: *accolades*, *effects*.
+*teammates*, *taskforces* and *primalist*. New here and on: *architect*. Off: *accolades*, *effects*.
+
+### The Mission Architect (`coh/architect.py`)
+
+The editor and the test of a story are in the client and in the released zone server. What is published is kept by a server
+the Thor app does not have, `MissionServer`; without it the game says that its servers are being maintained.
+
+- It is built from this source with the toolchain file of the Thor's servers, in their configuration (OptDebug), and without
+  symbols: 3.5 MB. It calls DbServer (port 6974) and comes back by itself when it was away.
+- `0011` changes little in it: options for a compiler that is not Microsoft's; its folder from `COH_MISSION_SERVER_DIR`
+  (`saves/architect`); an error ends it instead of waiting for a key at a window nobody sees; the file
+  `COH_MISSION_SERVER_END` ends it in order; 100 stories a player may publish instead of 3.
+- It writes a journal of every change at once and its two files when it ends. A killed one read its journal at the next start,
+  and nothing was missing.
+- The zone server checks a story against `scripts/player_created/uitemplate.scrollset`, which is only in the client's
+  `scripts.loc`. Setup copies it.
+- The way of a story: `.storyarc` files in the client's `Missions` are *My Creations*; *Publish* sends them through the zone server.
+  The hero who plays one is in a "task force", so other contacts do not talk to him.
+- **The studio.** In the original the window opens at a console in a studio, so the story begins there. Here it opens anywhere, and then
+  *Play* and *Test* bring the hero to the studio of his zone, or to Atlas Park's or Mercy Island's (`cohStoryBegins`, from
+  `UI/uiNet.c`), and the guide speaks (`contactdialog`). Seventeen zones have one, always the same building with one light, which is
+  the missions' door (`s_studios`, from `Doors.db`). The zone server gives a mission the light of the zone in which it was taken. Any
+  other lets the hero in as well, but only the first time: with the mission open it says "You must complete your active mission".
+  So the page always leads to that one (`mission_studio`).
+- X at the light: when a mission waits the light comes before the hologram next to it (`missionInReach` in `UI/uiCursor.c`).
+- **Mirror Match** (`stories/`) is ours: a small bunker, empty but for `DDDoppelganger`, the game's own name for a boss made
+  after the player. Setup puts it among the player's stories, once.
+
+**What the player makes** (`coh/files.py`): the game writes stories, costumes, critters and pictures beside its program, and
+that folder is made anew when its data change. In tests 1 to 4 they would have been lost then. The folders are links into
+`saves/files` now, and "save as default" files are copied there after each session.
+
+### Arena, and a base of one's own
+
+- **Arena matches do not work for one player, by their rules.** ArenaServer wants two players at least, on two sides, for every kind
+  of match (`ArenaServer/src`), and there is nobody else. It is not in the package.
+- **A hero's own base** (`/apartment`) opens, but it is unfinished: its blocks are 16 feet wide instead of 32
+  (`APARTMENT_BLOCK_SIZE`), and a room next to the entrance "may not be reachable from the entrance", wherever it is put. Storage and
+  prices ask for a supergroup. `kind_of` in `coh/zones.py` refuses it; one line lets it in.
 
 ### The Primalist (`coh/primalist.py`)
 
@@ -181,6 +260,9 @@ and at installation, not when it is switched on:
   of it compiled in, as the Thor's.
 - `classes.bin` and `powers.bin` are the only lists of the servers made from those texts. They are removed; the
   zone server of the *first start* makes them again (45 s here).
+- What the servers say comes from `messages-en.bin` alone; outside development mode they read no text file. Four lines of
+  the Primalist's are not in it, so he was a "P297054078" to the Architect's guide. `teach` adds them. Nothing in the Thor app
+  changes that list, so he should be the same there wherever a server names his class.
 - The database knows classes by a number, from the names in `server/db/templates/vars.attribute`. The class comes
   after the last one, so no saved number changes. Without that line (test 3 on the same database) DbServer says
   that the name is missing and goes on: a saved Primalist shows as "OfflineString", all others play as before,
@@ -212,7 +294,7 @@ DbServer runs with `COH_WINE_DB_MANUAL_ATLAS`, `_EXTERNAL_MAPS`, `_EXTERNAL_MAPS
 and `_IDLE_WAIT_MS=15` (`patches/external-maps`). For each map it needs it writes
 `run/maps/map-<id>-<cookie>.json`; the launcher starts a server for it. The same for a
 zone, a mission (`maps/missions/...` with its info) and a supergroup's base
-(`Base(supergroupid=N,userid=0)`). Arenas and personal bases are refused:
+(`Base(supergroupid=N,userid=0)`). An arena and the base of a hero without a supergroup are refused:
 `MapServer -dbquery -delink N` gives the map back and the hero stays where it is.
 
 - **One server is always loaded ahead** (`ARMPORT_SPARE_FILE`, `patches/mapserver-zone-travel`):
@@ -277,7 +359,7 @@ collision. `saves/` holds the database and its key and is never touched by an up
 Frame rate for each place on its own, how long each place took to open, load, what went
 wrong. The first ten seconds in a place do not count, nor does sleep.
 
-## What was tested, 2026-12-25 to 26
+## What was tested, 2026-12-25 to 27
 
 On a cloud PC (two Xeon cores, no graphics chip, software drawing at 2 to 8 fps), inside a
 current Arch Linux userland (glibc 2.44, Python 3.14, PipeWire), as an ordinary user.
@@ -361,8 +443,23 @@ Test 4, the same way:
 - the update from test 3 with its heroes (2 min 31 s), and an installation from nothing with the packs already
   there (5 min 2 s beside a build on both cores).
 
-Not tested: a real Deck or any graphics chip, Gaming Mode itself, a real sleep, a real controller, Steam's
-keyboard, long sessions, a whole task force, trials, seamless Praetorian zone borders.
+Test 5, the same way, 2026-12-26 to 27:
+
+- the page of places by controller and by mouse: all its groups; a level set and trained, with two slots; a supergroup founded, its
+  name typed; from a zone to the base, from the base and from a mission straight to another zone; leaving and finishing a mission;
+- **all 58 zones with their 65 places of arrival**, with the headless player; the club and Cimerora with and without the badge;
+- a base: a room and things chosen, turned and put down, the view moved, left and entered again;
+- the Architect: a story made in the editor, tested, published and played; *Mirror Match* tested and published, and played the
+  whole way with the controller, both from a zone with a studio and from one without; its mission left and entered again; quit inside
+  and outside; the arrival in all 17 studios; the server killed, its journal read again; a story file put in while the game ran;
+- the double and several Hellions defeated: they fall over;
+- the seamless border from Nova Praetoria to Imperial City, on foot (the zone behind it opens in 5.8 s);
+- a hero who still lives in Praetoria (made one in the database): what his page shows, a story taken and its door in his zone;
+- the update of a test 4 that had been installed from GitHub, with its heroes, a story and a costume (2 s, and 8.5 MB to download), and an
+  installation from nothing with the packs already there (3 min).
+
+Not tested: a real Deck or any graphics chip, Gaming Mode itself, a real sleep, a real controller or finger, Steam's
+keyboard, long sessions, a whole task force, trials.
 
 ## Known traps
 
@@ -384,11 +481,12 @@ keyboard, long sessions, a whole task force, trials, seamless Praetorian zone bo
   the game then complains about it.
 - Port 6997 stays in TIME_WAIT for a minute after a stop; check for a listener, not for
   a free bind.
-- The headless player crashes on the way into a base and on the way out of one mission map
-  (`.../captain_nolan/old_apartments.txt`). The real client does neither.
+- The headless player crashes on the way into a base, on the way out of one mission map
+  (`.../captain_nolan/old_apartments.txt`), with a hero in a supergroup and with a Primalist. The real client does not. It
+  takes 128 commands in one run.
 
 ## Next
 
 1. The Deck's report: frame rate zone by zone, load, heat.
 2. What the report says about the controller, the keyboard and *Exit game*.
-3. The Thor app's second screen shows a map, the powers and the bags; what of that is worth having here.
+3. Mirror Match on a real screen: the double has the hero's powers, and how hard he is to beat nobody has tried.
