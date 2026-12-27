@@ -1,0 +1,195 @@
+name: ArmPort Odin 3 test APK pre-release
+# Run without publish_release, the APK workflow leaves its APK with the run, and GitHub deletes
+# a run's files after 30 days. This workflow stores such an APK for good: as a file of a
+# pre-release with a tag of its own (odin3-test-apk-YYYY-MM-DD), made at the commit the APK was
+# built from. Owner, 2026-12-26: yes to a permanent copy of the Odin 3 test APK as a file in a
+# GitHub pre-release, not marked "latest".
+#
+# It is never the latest release. The release is created with --prerelease and --latest=false,
+# and the last step fails unless GitHub then shows a published pre-release with exactly the
+# planned files and the repository's latest release where it was. The app's release for the
+# Thor is not touched. Nothing is deleted or replaced: a tag or a release of that name that
+# already exists stops a publishing run before anything is made.
+#
+# The APK is taken from the run named in apk_run_id and is published only if its SHA-256 is the
+# one given, its build report and checksum file agree with it, it was built from that run's
+# commit, and the Adreno 8xx driver archive inside it is the one its report records
+# (tools/android/odin3/test_release.py). It is stored under another file name than the
+# published APK's, because it carries the same version number.
+#
+# Without publish (the default, and what a push of this file runs) only the check job runs:
+# everything is fetched and checked, the notes and the plan are printed, nothing is created,
+# and no step has more than read access. The defaults name the test APK of 2026-12-26; once
+# that run's files are gone (2027-01-25) a dry run needs another run's number.
+# No compilation, no signing, no device.
+on:
+  workflow_dispatch:
+    inputs:
+      apk_run_id:
+        description: The successful ArmPort Thor APK run on odin3 (publish_release off) whose APK is stored
+        default: '51999893078'
+      apk_sha256:
+        description: The SHA-256 that APK must have (from the records of that run)
+        default: '14cfcdb9e1a566561af2e62284d4f5a0bfb570637eb8143a0546334f4355bf7a'
+      tag:
+        description: Tag of the pre-release, odin3-test-apk-YYYY-MM-DD (for publishing it must not exist yet)
+        default: odin3-test-apk-2026-12-26
+      publish:
+        description: Create the pre-release (owner-approved only); off is a dry run that creates nothing
+        type: boolean
+        default: false
+  # A workflow that exists only off the default branch is dispatchable after
+  # its first run; this narrow push trigger (this file, this branch) is that run: a dry run.
+  push:
+    branches: ['odin3']
+    paths: ['.github/workflows/armport-odin3-test-release.yml']
+permissions:
+  contents: read
+concurrency:
+  group: armport-odin3-test-release
+  cancel-in-progress: false
+env:
+  APK_RUN_ID: ${{ inputs.apk_run_id || '51999893078' }}
+  APK_SHA256: ${{ inputs.apk_sha256 || '14cfcdb9e1a566561af2e62284d4f5a0bfb570637eb8143a0546334f4355bf7a' }}
+  TAG: ${{ inputs.tag || 'odin3-test-apk-2026-12-26' }}
+  PUBLISH: ${{ inputs.publish || false }}
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          lfs: false
+          sparse-checkout: |
+            /tools/android/odin3/test_release.py
+            /armport/tests/test_odin3_test_release.py
+            /.github/workflows/armport-odin3-test-release.yml
+          sparse-checkout-cone-mode: false
+      - name: The checks' own tests
+        run: python3 -m unittest discover -s armport/tests -p 'test_odin3_test_release.py' -v
+      - name: The inputs are a run number, a checksum and a test tag
+        run: |
+          [[ "$APK_RUN_ID" =~ ^[0-9]{6,20}$ && "$APK_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$TAG" =~ ^odin3-test-apk-[0-9]{4}-[0-9]{2}-[0-9]{2}(-[0-9]{1,2})?$ ]]
+          [[ "$PUBLISH" == true || "$PUBLISH" == false ]]
+          echo "run $APK_RUN_ID, tag $TAG, publish $PUBLISH"
+      - name: The run that built the APK, and the name of its APK artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$APK_RUN_ID" > "$RUNNER_TEMP/apk-run.json"
+          name=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$APK_RUN_ID/artifacts?per_page=100" \
+            --jq '[.artifacts[] | select(.expired == false) | .name | select(test("^coh-atlas-gameplay-[0-9]+\\.[0-9]+\\.[0-9]+-apk$"))] | if length == 1 then .[0] else error("the run has not exactly one APK artifact") end')
+          [[ "$name" =~ ^coh-atlas-gameplay-[0-9]+\.[0-9]+\.[0-9]+-apk$ ]]
+          echo "APK_ARTIFACT=$name" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.APK_ARTIFACT }}
+          path: ${{ runner.temp }}/apk
+          run-id: ${{ env.APK_RUN_ID }}
+          github-token: ${{ github.token }}
+      - name: Check the APK and write the pre-release's files, notes and plan
+        run: |
+          set -euo pipefail
+          ls -l "$RUNNER_TEMP/apk"
+          python3 tools/android/odin3/test_release.py prepare --run-json "$RUNNER_TEMP/apk-run.json" \
+            --artifact "$RUNNER_TEMP/apk" --sha256 "$APK_SHA256" --tag "$TAG" --output "$RUNNER_TEMP/prerelease"
+      - name: The latest release now, and whether the tag is free (a publishing run stops if it is not)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name > "$RUNNER_TEMP/prerelease/latest-before.txt"
+          [[ "$(cat "$RUNNER_TEMP/prerelease/latest-before.txt")" =~ ^[A-Za-z0-9._-]+$ ]]
+          echo "latest release: $(cat "$RUNNER_TEMP/prerelease/latest-before.txt")"
+          taken=0
+          for path in "git/ref/tags/$TAG" "releases/tags/$TAG"; do
+            if answer=$(gh api "repos/$GITHUB_REPOSITORY/$path" 2>&1 > /dev/null); then
+              echo "exists already: $path"; taken=1
+            else
+              case "$answer" in *'(HTTP 404)'*) echo "free: $path";; *) echo "could not ask for $path: $answer"; exit 1;; esac
+            fi
+          done
+          if [ "$taken" = 1 ] && [ "$PUBLISH" = true ]; then echo "$TAG exists; nothing is replaced"; exit 1; fi
+      - name: What would be published
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/prerelease"
+          ls -l
+          echo '----- plan.json -----'; cat plan.json
+          echo '----- notes.md -----'; cat notes.md
+          echo "----- $(wc -l < notes.md) lines of notes; publish is $PUBLISH -----"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: odin3-test-prerelease-files
+          path: ${{ runner.temp }}/prerelease/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  publish:
+    # Only a dispatch with publish ticked gets here; a push of this file and a plain dispatch end above.
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          lfs: false
+          sparse-checkout: |
+            /tools/android/odin3/test_release.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: odin3-test-prerelease-files
+          path: ${{ runner.temp }}/prerelease
+      - name: The files are the ones the check prepared
+        run: python3 tools/android/odin3/test_release.py files --plan "$RUNNER_TEMP/prerelease/plan.json" --dir "$RUNNER_TEMP/prerelease"
+      - name: Nothing of that name exists, drafts included, and the latest release is the one the check saw
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' > "$RUNNER_TEMP/release-tags.txt"
+          if grep -Fxq -- "$TAG" "$RUNNER_TEMP/release-tags.txt"; then
+            echo "a release or a draft named $TAG exists; nothing is replaced"; exit 1
+          fi
+          if answer=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" 2>&1 > /dev/null); then
+            echo "the tag $TAG exists; nothing is replaced"; exit 1
+          fi
+          case "$answer" in *'(HTTP 404)'*) ;; *) echo "could not ask for the tag: $answer"; exit 1;; esac
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$(cat "$RUNNER_TEMP/prerelease/latest-before.txt")"
+      - name: Publish the pre-release (never the latest release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/prerelease"
+          target=$(python3 -c 'import json; print(json.load(open("plan.json"))["target"])')
+          title=$(python3 -c 'import json; print(json.load(open("plan.json"))["title"])')
+          mapfile -t files < <(python3 -c 'import json; print("\n".join(asset["name"] for asset in json.load(open("plan.json"))["assets"]))')
+          [[ "$target" =~ ^[0-9a-f]{40}$ && "${#files[@]}" == 3 ]]
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$target" --prerelease --latest=false \
+            --title "$title" --notes-file notes.md "${files[@]}"
+      - name: GitHub shows the planned pre-release, and the latest release has not moved
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > "$RUNNER_TEMP/release.json"
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          python3 tools/android/odin3/test_release.py confirm --plan "$RUNNER_TEMP/prerelease/plan.json" \
+            --release-json "$RUNNER_TEMP/release.json" --tag-commit "$commit" \
+            --latest-before "$(cat "$RUNNER_TEMP/prerelease/latest-before.txt")" --latest-after "$latest"
+          echo "::notice title=Odin 3 test APK pre-release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
