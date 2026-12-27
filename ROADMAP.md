@@ -33,12 +33,12 @@ self-contained game on one device. A server for other players is not a goal.
 6. **Small items.** Traders for event salvage, attuned and special enhancements and team
    inspirations; the left stick typing W, A, S, D into chat.
 7. **A second device, the AYN Odin 3.** Researched on 2026-12-26; this branch (`odin3`) holds the
-   first development, with nothing released and nothing run on the device:
+   first development, with no release of the app and nothing run on the device:
    [docs/odin3_compatibility_handoff.md](docs/odin3_compatibility_handoff.md). The released app's
    hardware renderer accepts only the Thor's GPU, so an Odin 3 would get the software renderer.
    Built here and checked as far as that goes without the device: a driver package for its GPU,
-   and the changes Android 15 asks for. A test APK from this branch is built and not published
-   (CI run 51999893078 keeps it until 2027-01-25). Next: the device.
+   and the changes Android 15 asks for. A test APK from this branch is kept as the pre-release
+   `odin3-test-apk-2026-12-26`, which is not the latest release. Next: the device.
 
 ## Housekeeping
 

@@ -623,7 +623,7 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
-## Odin 3 branch, 2026-12-26: Android 15 checked on an emulator, a second driver package built, a test APK built; nothing released
+## Odin 3 branch, 2026-12-26: Android 15 checked on an emulator, a second driver package built, a test APK built and kept as a pre-release; no app release
 
 **Owner, 2026-12-25 23:43 EST:** "I do not currently have the Odin 3 with me. Make an Odin 3 branch and start work into
 figuring out the graphics and Android 15 hurdles, definitely the Odin 3 branch to your findings and development".
@@ -720,11 +720,49 @@ Branch `odin3`, from main `f05c4c4b6`; everything below is on that branch only, 
   `14cfcdb9e1a566561af2e62284d4f5a0bfb570637eb8143a0546334f4355bf7a`, signer `92955353…c282` (the certificate the
   builder requires), version 14.0.21 (136); 3,178,583 bytes more than the published APK (the archive is 3,169,392).
   Kept as artifact `coh-atlas-gameplay-14.0.21-apk` (17931459538: ZIP 96,481,239 bytes, digest `6afb1741…64cc`,
-  three files: the APK, its `.sha256`, `thor-apk-build-report.json`) until 2027-01-25T19:53:49Z. **Not read:** the
-  report's `gpu_a8xx_package` record: the log's notice and the check-run annotation are both cut at 4,096
-  characters, before that key, and this session cannot fetch artifacts. Nothing was published and no device has
-  run it. Any code commit on the branch needs a new chain for a new test APK. A report from this build has
-  `device_readings`; no published build writes that key.
+  three files: the APK, its `.sha256`, `thor-apk-build-report.json`) until 2027-01-25T19:53:49Z. The report's
+  `gpu_a8xx_package` record could not be read from that log (its notice and the check-run annotation are both
+  cut at 4,096 characters, before that key, and this session cannot fetch artifacts); it was read on 12-27 from
+  the pre-release's copy, next point. The chain published nothing, and no device has run the APK. Any code
+  commit on the branch needs a new chain for a new test APK. A report from this build has `device_readings`;
+  no published build writes that key.
+- **The test APK as a pre-release.** Owner, 2026-12-26 20:20 CST: "Yes" to a permanent copy of the test APK as
+  a file in a GitHub pre-release, not marked "latest". `9a025d5eb` (no skip marker: the workflow's
+  registration, a dry run): `.github/workflows/armport-odin3-test-release.yml`, inputs `apk_run_id`,
+  `apk_sha256`, `tag` (`odin3-test-apk-YYYY-MM-DD`), `publish`. Job `check` has read access only: the run's
+  JSON, its APK artifact, `test_release.py prepare`, the latest release, whether the tag is free, the notes and
+  the plan printed, the prepared files uploaded as an artifact for three days. Job `publish` runs only on a
+  dispatch with `publish=true`: `test_release.py files`, no release or draft or tag of that name, the latest
+  release still the one `check` saw, `gh release create "$TAG" --target <the APK's commit> --prerelease
+  --latest=false`, then `test_release.py confirm`. `tools/android/odin3/test_release.py`: `prepare` (one
+  successful dispatched APK run on `odin3`; the builder's three files and nothing else; SHA-256 as given, as in
+  the report and the checksum file; report commit = run commit; verified signature recorded; the driver
+  archive inside the APK = the report's record, which must say no device ran it), `files`, `confirm`; the
+  stored names are `COH-Atlas-Gameplay-<version>-odin3-test.apk`, its `.sha256` and
+  `odin3-test-apk-build-report.json`; the notes are 22 lines, and their list of changes is the constant
+  `CHANGES`, to be brought up to date before a later test APK is stored. `armport/tests/test_odin3_test_release.py`,
+  18 tests. **Runs:** 52046115311 (the push: `check` passed on the real artifact, `publish` skipped);
+  52046184528 (dispatch with `publish=true`: both jobs passed). **Result:** release 499106775, tag
+  `odin3-test-apk-2026-12-26` at `f7c6ffc3b`, pre-release, not a draft; files 949924887 (the APK, 97,739,517
+  bytes, GitHub's digest `14cfcdb9…bf7a`), 949924890 (its `.sha256`, 108 bytes), 949924882 (the report, 38,343
+  bytes). `releases/latest` before and after: `coh-atlas-gameplay-v14.0.21`. The repository has eight releases.
+  **Checked on the copy downloaded from it** (12-27, read without unpacking): 97,739,517 bytes, sha256
+  `14cfcdb9…bf7a`. Report: `repository_commit` `f7c6ffc3b`; `gpu_a8xx_package` = `hardware-renderer-a8xx.zip`,
+  3,169,392 bytes, `f075cd8a…fbf4f`, package `adreno8xx`, Mesa 26.3.3, driver version 109064195, chips
+  1141178368 and 1141178369 (`0x44050000`, `0x44050001`), probe `COH_VULKAN_GPU_PROBE_V2`, run 51962072138 at
+  `51eb9577e`, `experimental` true, `physical_hardware_validated` and `device_validated` false. In the APK: that
+  archive with that checksum (its `libvulkan_freedreno.so` 14,956,488 bytes); `runtime-manifest.json` with
+  `repository_commit` `f7c6ffc3b` and the same record under `client_gpu_runtime_a8xx`; the archive in the
+  runtime files and in the client inventory; 54 guest `.py` files, all equal to the commit's. Against the
+  published 14.0.21 APK (107 members; by size and CRC): added `assets/runtime/hardware-renderer-a8xx.zip`; none
+  removed; 12 changed: `META-INF/COH-CLIE.RSA`, `.SF`, `MANIFEST.MF`, `classes.dex`,
+  `assets/runtime/client_gpu_profile.py`, `client-manifest.json`, `runtime-manifest.json`,
+  `armport-client.zip`, `game-package-trusted.tar.gz`, `armport-server-metrics-binding.json`, and
+  `assets/proot-ioctl/proot-build-receipt.json` and `proot-corresponding-sources.tar.gz`;
+  `hardware-renderer.zip`, `libproot.so` and `libproot-loader.so` compared byte for byte: identical.
+  **A later test APK:** a new chain, then this workflow with that APK run's number, the SHA-256 its `apk` job
+  prints, and a tag with the new date; without `publish` first. This session cannot change or delete a
+  release; a workflow can.
 - **Main merged in** at this section's commit: `fd18199a6`, the build fix with its records. The code of the two
   sides was already the same (`f7c6ffc3b` here); the merge added the "Build fix" section and joined `STATUS.md`'s
   last line (this branch's sentence, then main's).
@@ -736,6 +774,9 @@ Branch `odin3`, from main `f05c4c4b6`; everything below is on that branch only, 
   guards failed: 0. **At `f7c6ffc3b`** (the commit of the test APK): armport/tests 1077 OK; tools/android 210 OK;
   interactive 101 failed / 71 errors; javac 245 classes; sparse guards failed: 0. **At the merge** (five
   documents and nothing else differ from `f7c6ffc3b`, by `git diff --stat`): armport/tests 1077 OK.
+  **At `9a025d5eb`** (the pre-release workflow): armport/tests 1095 OK; tools/android 210 OK; interactive 101
+  failed / 71 errors (one known process-scan test failed in the full run and passes alone); javac 245 classes;
+  sparse guards failed: 0.
 
 ## Odin 3, 2026-12-26: research only, in its own handoff
 

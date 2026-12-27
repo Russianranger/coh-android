@@ -10,8 +10,8 @@ October to December 2026), *observed* (a CI run on the `odin3` branch, named by 
 **Nothing has run on an Odin 3.** On `main` nothing in the app was changed. Since 2026-12-26 the
 `odin3` branch carries the first development, asked for by the owner ("Make an Odin 3 branch and start
 work into figuring out the graphics and Android 15 hurdles"): the next section says what it holds and
-what its runs showed. No release was made from it; a test APK built from it is kept with a CI run
-until 2027-01-25 ("The test APK" below).
+what its runs showed. No release of the app was made from it. A test APK built from it is kept as a
+pre-release, which is not the latest release ("The test APK" below).
 
 ## The odin3 branch: what was built, and what it showed
 
@@ -92,28 +92,48 @@ new one.
 ### The test APK (*observed* in CI, runs 51984926737, 51995801756 and 51999893078; run on no device)
 
 On 2026-12-26 the owner agreed to one build chain on this branch without publishing, so that a test
-APK is ready for the device.
+APK is ready for the device, and then to a permanent copy of that APK as a file in a GitHub
+pre-release that is not marked "latest".
 
 - **What it is.** The whole app built from this branch at commit `f7c6ffc3b`: everything of the
   published 14.0.21, plus the Android 15 changes, the readings in every report, the second driver
   package with its probe, and the option. It carries the published name and version,
-  `COH-Atlas-Gameplay-14.0.21.apk`, 14.0.21 (136), and the same signing certificate. It is
+  `COH-Atlas-Gameplay-14.0.21.apk`, 14.0.21 (136), and the same signing certificate; the stored
+  copy has a file name of its own, `COH-Atlas-Gameplay-14.0.21-odin3-test.apk`. It is
   97,739,517 bytes, SHA-256 `14cfcdb9e1a566561af2e62284d4f5a0bfb570637eb8143a0546334f4355bf7a`:
   3,178,583 bytes more than the published APK, of which the driver archive is 3,169,392.
-- **Where it is.** On GitHub, signed in: the repository's Actions tab, run 51999893078 ("ArmPort
-  Thor APK (M5 candidate)", branch `odin3`), under "Artifacts", the entry
-  `coh-atlas-gameplay-14.0.21-apk`. It is a ZIP of 96,481,239 bytes with the APK, its checksum file
-  and its build report. GitHub keeps it until 2027-01-25 (19:53 UTC). A copy downloaded before then
-  stays good; after that, a new chain builds one again (about two hours of CI). It is not a release
-  and appears on no release page.
-- **How to tell it from the published one.** By the size and checksum above, and by its reports: a
-  report exported from it has `device_readings`, which no published build writes.
+- **Where it is.** On the repository's Releases page, the entry "Odin 3 test APK, 2026-12-26",
+  marked "Pre-release":
+  [`odin3-test-apk-2026-12-26`](https://github.com/Russianranger/coh-android/releases/tag/odin3-test-apk-2026-12-26).
+  Its files are `COH-Atlas-Gameplay-14.0.21-odin3-test.apk`, that file's checksum and the APK's
+  build report. It does not expire and needs no sign-in. The app's release for the Thor stays the
+  one marked "Latest", and the "latest release" link still leads to it. (The same APK is also
+  among the files of CI run 51999893078, under the published name and until 2027-01-25.)
+- **How it was stored.** The workflow "ArmPort Odin 3 test APK pre-release"
+  (`armport-odin3-test-release.yml`) took the APK from run 51999893078, checked it against the
+  recorded SHA-256, its build report and the run's commit, and made the pre-release at the commit
+  the APK was built from: a dry run first (52046115311), then run 52046184528. Its last step
+  requires that GitHub shows a pre-release with exactly the planned files and that the latest
+  release has not moved; it is still `coh-atlas-gameplay-v14.0.21`. A later test APK is stored
+  the same way, under a tag with its own date.
+- **How to tell it from the published one.** By its file name, by the size and checksum above, and
+  by its reports: a report exported from it has `device_readings`, which no published build writes.
 - **What CI checked.** The chain's three stages passed at that one commit: the build (89 minutes,
   every job), the runtime stage (the guest boots and runs its interactive checks, 34 minutes) and
   the APK stage. The APK stage's log shows the stored driver package fetched with the pinned
   checksum, the builder's verification of it passing, `assets/runtime/hardware-renderer-a8xx.zip`
-  among the files added, and the release job skipped. Not read: the package's record inside the
-  build report, which is in the ZIP (the log shows only the report's first 4,096 characters).
+  among the files added, and the release job skipped.
+- **What was checked in the stored file** (*checked here*, 2026-12-27, on the copy downloaded from
+  the pre-release). It has the size and SHA-256 of the APK CI built. Its build report records the
+  driver package (Mesa 26.3.3, both chip numbers of the Adreno 830, built by run 51962072138, marked
+  as never run on hardware), and the archive inside the APK is that package byte for byte
+  (SHA-256 `f075cd8a…fbf4f`). The app's own manifest names commit `f7c6ffc3b`, and all 54 Python
+  files of the guest equal that commit's. Against the published 14.0.21 APK, by size and CRC: one
+  file added (the new driver archive), none removed, twelve changed. The twelve are the three
+  signature files, the app's Java, the guest's file that chooses the GPU package, two manifests,
+  and five files every build chain makes anew (the client package, the server package and its
+  binding, PRoot's build receipt and source archive). The Thor's driver package and the PRoot
+  programs are unchanged.
 - **On the Odin 3.** One install covers the first readings below: run Setup and Play once with
   "Software" and export a report (kernel, page size, chip and GPU model are in it). Then choose the
   "GPU test" renderer: on an Adreno 830 the guest takes the second package, and if the check fails

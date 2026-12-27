@@ -94,7 +94,10 @@ copies build inputs into a release, `armport-zone-beacons.yml` makes the navigat
 pack, and `armport-release-cleanup.yml` and `armport-branch-cleanup.yml` remove old
 releases and old branches from reviewed lists (each is a dry run unless told otherwise).
 The other five `armport-*` workflows are single-purpose tools that last ran in October
-and November 2026.
+and November 2026. This branch (`odin3`) adds three: `armport-odin3-gpu.yml` builds the
+driver package for the Adreno 8xx, `armport-odin3-android.yml` runs the app's Java on an
+Android 15 emulator, and `armport-odin3-test-release.yml` stores a test APK as a
+pre-release that is never the latest release.
 
 ### Releases that must not be deleted
 
@@ -106,6 +109,9 @@ The build takes files from these releases, most of them by file id:
 | `pipeline-inputs-v1` | The pinned build inputs (`armport/ci-inputs/pins.json`), the signing key among them |
 | "Reviewed reference assets" (a draft) | The build restores its game data from it |
 | `coh-assets-v1.0.0`, `coh-navigation-maps-v1.2.0` | The packs the app imports |
+
+One release is not read by the build: `odin3-test-apk-2026-12-26`, a pre-release that holds
+the Odin 3 test APK (docs/odin3_compatibility_handoff.md).
 
 The build also takes its Wine runtime from two releases of another repository,
 `Russianranger/lsb-android`: `runtime-fex-v3` and `runtime-probe-v1`
@@ -131,8 +137,8 @@ being sorted out (see [ROADMAP.md](ROADMAP.md)).
 - [docs/history/](docs/history/): this file and the roadmap as they stood in October 2026.
 - [docs/odin3_compatibility_handoff.md](docs/odin3_compatibility_handoff.md): research on running the
   app on the AYN Odin 3, and what this branch (`odin3`) has built and checked for it. Nothing has run
-  on that device yet, and nothing was released from this branch; the handoff says where its test
-  APK is kept.
+  on that device yet, and no release of the app was made from this branch; its test APK is the
+  pre-release `odin3-test-apk-2026-12-26`.
 
 ## Source and provenance
 
