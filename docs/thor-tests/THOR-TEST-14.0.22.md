@@ -50,7 +50,4 @@ ten minutes.
   seconds now wait ten minutes too. A starter task that asks for one kind of
   enemy may need a short walk to the next group.
 - Leaving a zone and coming back starts that zone fresh, as before.
-- At a hero's first login after the update, a power the hero got later than
-  the removed ones may not answer its button. Changing zone once puts it
-  right. I have not seen it happen; the way the game numbers powers allows it.
 - Unticking the respawn option gives the game's own timing back.

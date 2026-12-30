@@ -289,6 +289,8 @@ CONTRACT = {
                             'only_with': 'ARMPORT_POWER_VENDOR',
                             'taken': 'at_every_login_where_the_vip_vendor_is_on', 'lifted_by': 'ARMPORT_ACCOLADE_POWERS',
                             'selftest_gift_variable': 'ARMPORT_UNEARNED_GIFT',
+                            # After a login pass took powers (this one, or the vendor's), as the game's own commands do.
+                            'client_told_by': 'a_full_power_redefine',
                             'record_prefix': 'ARMPORT_UNEARNED_V1', 'selftest_variable': 'ARMPORT_ACCOLADES_SELFTEST'},
         'vendor_second_removal': {'mark': 'bit_12_of_the_vendor_tokens_value', 'record': 'ARMPORT_VIP_VENDOR_V1 swept',
                                   'catalogue_powers': 110},

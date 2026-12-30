@@ -94,7 +94,7 @@ WAYPOINT_PREFIX = 'ARMPORT_WAYPOINT_V1'
 # whose condition asks the account is not given without ARMPORT_ACCOLADE_POWERS and is taken from a
 # hero at login (the game client carries the same lines of the two shared files, patch 0153); every
 # hero's VIP Vendor powers are removed once more.
-SOLO_PLAY_PATCH = '208a6678c4c0460699155edbd981af48673f3ce5147525fa0db7ef0f7d0ff748'
+SOLO_PLAY_PATCH = '490a049497a929608dd990aa87feb130bb262b09b64e2e3cf99204ccd4619e45'
 SOLO_PLAY_SOURCES = ('MapServer/src/storyarc/contactDialog.c', 'MapServer/src/taskforce.c',
                      'Common/auction/AuctionClient.c', 'libs/UtilitiesLib/src/utils/SuperAssert.c',
                      'MapServer/src/TeamReward.c', 'MapServer/src/generator/encounter.c',
@@ -581,6 +581,7 @@ def solo_play_changed(build):
                              'only_with': 'ARMPORT_POWER_VENDOR',
                              'taken': 'at_every_login_where_the_vip_vendor_is_on', 'lifted_by': ACCOLADE_POWERS_ENV,
                              'selftest_gift_variable': UNEARNED_GIFT_ENV,
+                             'client_told_by': 'a_full_power_redefine',
                              'record_prefix': UNEARNED_PREFIX, 'selftest_variable': ACCOLADES_SELFTEST_ENV}
             and entry.get('vendor_second_removal') == {'mark': 'bit_12_of_the_vendor_tokens_value',
                                                        'record': 'ARMPORT_VIP_VENDOR_V1 swept', 'catalogue_powers': VENDOR_POWERS}

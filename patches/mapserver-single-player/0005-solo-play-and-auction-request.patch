@@ -442,7 +442,7 @@ index cc9c9ee..039d7d4 100644
              (0==g_encounterForceTeam || g_encounterForceTeam < contact->minTaskForceSize ) ) //debug hack
              return CANTTF_TEAMTOOSMALL;
 diff --git a/MapServer/src/storyarc/pnpc.c b/MapServer/src/storyarc/pnpc.c
-index 4ee0bd0..ffc6a45 100644
+index 4ee0bd0..651e6e3 100644
 --- a/MapServer/src/storyarc/pnpc.c
 +++ b/MapServer/src/storyarc/pnpc.c
 @@ -415,6 +415,7 @@ static const ArmportVendorPower armport_vendor_powers[] = {
@@ -471,7 +471,26 @@ index 4ee0bd0..ffc6a45 100644
  static const char *armport_vendor_list_names[ARMPORT_VENDOR_LISTS] = { "Costume powers", "Travel powers", "Pets", "Veteran powers", "Other powers" };
  
  static int armportVendorIsDef(const PNPCDef *def)
-@@ -514,78 +519,502 @@ static const char *armportVendorLabel(Entity *e, int index)
+@@ -508,84 +513,521 @@ static void armportVendorGiveBack(Entity *e, int index)
+     if (base && e && e->pchar && character_OwnsPower(e->pchar, base))
+         character_RemoveBasePower(e->pchar, base);
+ }
++// 14.0.22: after a login pass took powers from a hero. A login sends the hero's powers in full twice
++// (when the client asks for the entities, and when it has loaded the map), and the pass runs between
++// the two. The game writes a full update without a set's empty slots (character_SendPowers: "we
++// don't send the NULLs, so the client ends up with an array without them"), so after the second one
++// the client's slots above a removed power differ from the server's until the hero's next zone, and
++// the queued "removed" entries then take other powers from the client's copy. As the game's own
++// commands do after they change a hero's powers (cmdservercsr.c, DayJob.c at a login): the client
++// is told to build its copy again, slot by slot as the server has it.
++static void armportPowersRedefine(Entity *e)
++{
++    if (e && e->pchar)
++        eaPush(&e->powerDefChange, (void *)-1);
++}
+ static const char *armportVendorLabel(Entity *e, int index)
+ {
+     const BasePower *base = armportVendorBase(index);
      const char *name = base && base->pchDisplayName ? localizedPrintf(e, base->pchDisplayName) : NULL;
      return name && name[0] ? name : strrchr(armport_vendor_powers[index].name, '.') + 1;
  }
@@ -1019,7 +1038,7 @@ index 4ee0bd0..ffc6a45 100644
  // A click on a persistent NPC: 1 when it was the VIP Vendor.
  static int armportVendorTouched(Entity *e, Entity *npc)
  {
-@@ -620,8 +1049,7 @@ int armportVendorAnswer(Entity *e, int link)
+@@ -620,8 +1062,7 @@ int armportVendorAnswer(Entity *e, int link)
      note[0] = 0;
      if (kind == ARMPORT_VENDOR_LINK_HOME)
      {
@@ -1029,7 +1048,7 @@ index 4ee0bd0..ffc6a45 100644
      }
      else if (kind == ARMPORT_VENDOR_LINK_LIST)
          armportVendorList(e, a, page, NULL);
-@@ -660,28 +1088,293 @@ int armportVendorAnswer(Entity *e, int link)
+@@ -660,28 +1101,296 @@ int armportVendorAnswer(Entity *e, int link)
              snprintf(note, sizeof(note), "%d given back.", changed);
          note[sizeof(note) - 1] = 0;
          LOG_ENT(e, LOG_ENTITY, LOG_LEVEL_IMPORTANT, 0, "ArmPort:VipVendor %s list %d: %d changed, %d refused", kind == ARMPORT_VENDOR_LINK_ALL ? "took all of" : "gave back all of", a, changed, refused);
@@ -1277,6 +1296,7 @@ index 4ee0bd0..ffc6a45 100644
 +        character_RemoveBasePower(e->pchar, found[i]);
 +    if (count)
 +    {
++        armportPowersRedefine(e);
 +        LOG_ENT(e, LOG_ENTITY, LOG_LEVEL_IMPORTANT, 0, "ArmPort:Unearned powers that came with the account removed: %d (first %s)", count, found[0]->pchFullName);
 +        printf("ARMPORT_UNEARNED_V1 removed db_id=%d powers=%d first=%s\n", e->db_id, count, found[0]->pchFullName);
 +    }
@@ -1307,6 +1327,8 @@ index 4ee0bd0..ffc6a45 100644
 +    }
      for (i = 0; i < ARMPORT_VENDOR_COUNT; i++)
          if (armportVendorHas(e, i)) { armportVendorGiveBack(e, i); removed++; }
++    if (removed)
++        armportPowersRedefine(e);
 +    if (token)
 +    {
 +        // A hero of an earlier version: its catalogue powers once more, and the mark.
@@ -1325,7 +1347,7 @@ index 4ee0bd0..ffc6a45 100644
      LOG_ENT(e, LOG_ENTITY, LOG_LEVEL_IMPORTANT, 0, "ArmPort:VipVendor first login: %d catalogue powers removed (%d of %d known)", removed, known, ARMPORT_VENDOR_COUNT);
      printf("ARMPORT_VIP_VENDOR_V1 reset db_id=%d removed=%d known=%d catalogue=%d\n", e->db_id, removed, known, ARMPORT_VENDOR_COUNT);
      selftest = getenv("ARMPORT_VENDOR_SELFTEST");
-@@ -702,6 +1395,8 @@ void armportVendorLogin(Entity *e)
+@@ -702,6 +1411,8 @@ void armportVendorLogin(Entity *e)
          printf("ARMPORT_VIP_VENDOR_V1 selftest db_id=%d costume_taken=%d costume_after_give_back=%d veteran_taken=%d catalogue_powers_now=%d\n",
                 e->db_id, took, after_back, took_veteran, left);
      }

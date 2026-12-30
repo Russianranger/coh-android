@@ -1316,6 +1316,7 @@ def accolades_block():
 def unearned_block():
     """14.0.22: the login pass that takes the powers that came with the account, with the one reader of its self-test's switch."""
     return (block_between('static int armportAccoladesSelftest(void)', 'static void armportAccoladeLogin(Entity *e)')
+            + block_between('// 14.0.22: after a login pass took powers from a hero.', 'static const char *armportVendorLabel(Entity *e, int index)')
             + block_between('// ---- ArmPort 14.0.22: powers that came with the account', '// Once for a hero, at a login'))
 
 
@@ -2088,12 +2089,14 @@ int main(int argc, char **argv)
         for (i = 0; i < CATALOGUE; i++)
             CHECK((character_OwnsPower(e->pchar, &catalogue[i]) != NULL) == !(i == 0 || i == 1 || i >= 8));
         CHECK(held(e) == 6 && logged == 1 && levels_count == 0 && e->access_level == ACCESS_USER);
-        armportUnearnedLogin(e);                              /* again: nothing left to take, no line */
-        CHECK(held(e) == 6 && logged == 1);
+        /* the client is told to build its copy of the hero's powers again: one full redefine, as the game asks for it */
+        CHECK(eaSize(&e->powerDefChange) == 1 && e->powerDefChange[0] == (PowerRef *)-1);
+        armportUnearnedLogin(e);                              /* again: nothing left to take, no line, no redefine */
+        CHECK(held(e) == 6 && logged == 1 && eaSize(&e->powerDefChange) == 1);
         /* a hero with none of them: nothing happens */
         e = hero(8); give(e->pchar, &catalogue[5]);
         armportUnearnedLogin(e);
-        CHECK(held(e) == 1 && logged == 1);
+        CHECK(held(e) == 1 && logged == 1 && eaSize(&e->powerDefChange) == 0);
         /* a hero with no power set at all, at its first login */
         e = hero(9);
         armportUnearnedLogin(e);
@@ -2103,7 +2106,7 @@ int main(int argc, char **argv)
         e = hero(10);
         for (i = 0; i < CATALOGUE; i++) give(e->pchar, &catalogue[i]);
         armportUnearnedLogin(e);
-        CHECK(held(e) == CATALOGUE && logged == 1);
+        CHECK(held(e) == CATALOGUE && logged == 1 && eaSize(&e->powerDefChange) == 0);
         printf(failures ? "FAILED\n" : "OK login\n");
         return failures != 0;
     }
@@ -2128,7 +2131,8 @@ int main(int argc, char **argv)
         /* a hero that comes with the power and with another one that came with the account */
         e = hero(8); give(e->pchar, &catalogue[5]); give(e->pchar, &catalogue[0]); give(e->pchar, &catalogue[1]);
         armportUnearnedLogin(e);
-        CHECK(held(e) == (gift ? 3 : 1) && eaSize(&e->powerDefChange) == 0);
+        CHECK(held(e) == (gift ? 3 : 1) && eaSize(&e->powerDefChange) == (gift ? 0 : 1));
+        CHECK(gift || e->powerDefChange[0] == (PowerRef *)-1);     /* the pass took two powers: the client builds its copy again */
         printf("LEVELS %d\n", levels_count);
         /* a hero of the local server, which gives every hero access level 9: that level is not touched */
         e = hero(9); e->access_level = ACCESS_DEBUG; give(e->pchar, &catalogue[5]);
@@ -2251,6 +2255,43 @@ class ThePowersThatCameWithTheAccount(unittest.TestCase):
         self.assertEqual([line for line in out.splitlines() if line.startswith('ARMPORT_UNEARNED_V1')],
                          ['ARMPORT_UNEARNED_V1 removed db_id=7 powers=8 first=Inherent.Inherent.Event_Ghoul'])
         self.ok('many')
+
+    def test_after_a_login_pass_took_powers_the_client_builds_its_copy_again(self):
+        # A login sends the hero's powers in full twice and the pass runs between the two; the game writes a
+        # full update without a set's empty slots, so the client's slots above a removed power would differ
+        # from the server's until the hero's next zone, and the queued "removed" entries would take other
+        # powers from the client's copy. The game's own answer after it changes a hero's powers: a full redefine.
+        self.assertIn('static void armportPowersRedefine(Entity *e)\n{\n    if (e && e->pchar)\n'
+                      '        eaPush(&e->powerDefChange, (void *)-1);\n}\n', self.block)
+        whole = patched_pnpc()
+        self.assertEqual(whole.count('armportPowersRedefine(e);'), 2)
+        # ... after the pass that takes the powers that came with the account, when it took any ...
+        self.assertIn('    for (i = 0; i < count; i++)\n        character_RemoveBasePower(e->pchar, found[i]);\n    if (count)\n    {\n'
+                      '        armportPowersRedefine(e);\n', whole)
+        # ... and after the vendor's removal at a login (the first one, and the one more of 14.0.22), when it took any.
+        self.assertIn('    for (i = 0; i < ARMPORT_VENDOR_COUNT; i++)\n        if (armportVendorHas(e, i)) { armportVendorGiveBack(e, i); removed++; }\n'
+                      '    if (removed)\n        armportPowersRedefine(e);\n    if (token)\n', whole)
+        # Not where a player gives a power back at the vendor in the world: there the client's slots are the server's.
+        give_back = whole[whole.index('static void armportVendorGiveBack(Entity *e, int index)'):whole.index('// 14.0.22: after a login pass took powers from a hero.')]
+        self.assertNotIn('powerDefChange', give_back)
+        self.assertEqual(whole.count('(void *)-1'), 1)
+        stock = ROOT / 'upstream/ouroboros'
+        if (stock / 'Common/entity/character_net.c').is_file():
+            sends = (stock / 'Common/entity/character_net.c').read_text(errors='replace')
+            self.assertIn("However, we don't send the NULLs, so the client ends up with an array without them.", sends)
+            self.assertRegex(sends, r'if\(ppow\)\s*\{\s*basepower_Send\(pak, ppow->ppowOriginal\);')
+            # The game asks for the redefine in the same words: after a command changed a hero's powers, and at a login.
+            for name, count in (('MapServer/src/cmdparse/cmdservercsr.c', 5), ('MapServer/src/gameSys/DayJob.c', 1)):
+                self.assertGreaterEqual((stock / name).read_text(errors='replace').count('powerDefChange, (void *)-1);'), count, name)
+            # The client then destroys its power sets and sets each power at the slot the server names.
+            receive = (stock / 'Common/entity/PowerInfo.c').read_text(errors='replace')
+            self.assertIn('ppow = powerset_SetNewPowerAt(e->pchar->ppBuildPowerSets[ppowRef.buildNum][ppowRef.powerSet], ppowBase, ppowRef.power, NULL, uniqueID, NULL);', receive)
+            self.assertIn('if(e->powerDefChange[i]==(void *)-1)', receive)
+            # Two full updates at a login: while the client waits for the entities, and when it enters the game.
+            tick = (stock / 'MapServer/src/svr/svr_tick.c').read_text(errors='replace')
+            self.assertIn('entSendUpdate( link, clientGetViewedEntity(client), client->controls.repredict, client->ready!=CLIENTSTATE_IN_GAME, netSendIterationNumber);', tick)
+            # The pass runs in the answer to the client's own request, sent when it receives its hero.
+            self.assertIn('        commGetAccountServerInventory();        // request update to account inventory', (stock / 'Game/src/entity/entrecv.c').read_text(errors='replace'))
 
     def test_ci_gives_one_in_the_session_that_makes_the_hero_and_the_next_sessions_pass_takes_it(self):
         import character_zoning as zoning
