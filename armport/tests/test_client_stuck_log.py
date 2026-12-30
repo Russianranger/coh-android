@@ -20,6 +20,7 @@ import interactive_host as host  # noqa: E402
 PATCH = ROOT / 'armport/patches/0154-armport-stuck-frame-log.patch'
 HEADER = 'Game/src/graphics/armport_frame_rate_log.h'
 TIMING = 'libs/UtilitiesLib/include/utilitieslib/utils/timing.h'
+QUEUE = 'Game/src/render/thread/rt_queue.c'
 
 
 def sections(text):
@@ -41,14 +42,116 @@ STAND_INS = r'''
 typedef unsigned long DWORD;
 typedef void *LPVOID;
 typedef void *HANDLE;
+typedef void *HMODULE;
 #define WINAPI
+#define FALSE 0
+typedef struct { DWORD dwLowDateTime, dwHighDateTime; } FILETIME;
+typedef union { long long QuadPart; } LARGE_INTEGER;
+typedef struct { void *BaseAddress, *AllocationBase; size_t RegionSize; DWORD State, Protect, Type; } MEMORY_BASIC_INFORMATION;
+/* Windows on AArch64: the flags and Cpsr, x0 to x30, the stack pointer, the program counter, then the rest. */
+typedef struct { unsigned int ContextFlags, Cpsr; unsigned long long X[31], Sp, Pc; unsigned char rest[0x280]; } CONTEXT;
+#define CONTEXT_CONTROL 0x400001
+#define CONTEXT_INTEGER 0x400002
+#define MEM_COMMIT 0x1000
+#define MEM_IMAGE 0x1000000
+#define PAGE_NOACCESS 1
+#define PAGE_GUARD 0x100
+#define DUPLICATE_SAME_ACCESS 2
+#define ARMPORT_STUCK_PLACES 1      /* this machine need not be AArch64: the CONTEXT above is */
 static DWORD fake_thread = 7;
-static int sleeps, threads;
+static int sleeps, threads, held, holds;
+static long long fake_ticks;        /* the performance counter: 1000 a second */
+static unsigned long long fake_stack[48] __attribute__((aligned(16)));
+static char fake_exe[0x4000], fake_dll[0x4000];
+#define EXE(offset) ((unsigned long long)(size_t)fake_exe + (offset))
+#define DLL(offset) ((unsigned long long)(size_t)fake_dll + (offset))
+#define THREAD(id) ((HANDLE)(size_t)(0x100 + (id)))
 static DWORD GetCurrentThreadId(void) { return fake_thread; }
+static HANDLE GetCurrentThread(void) { return THREAD(fake_thread); }
+static HANDLE GetCurrentProcess(void) { return (HANDLE)(size_t)1; }
+static int DuplicateHandle(HANDLE a, HANDLE b, HANDLE c, HANDLE *out, DWORD d, int e, DWORD f)
+{
+    assert(a == c && !d && !e && f == DUPLICATE_SAME_ACCESS);
+    *out = b;
+    return 1;
+}
+static int QueryPerformanceCounter(LARGE_INTEGER *value) { value->QuadPart = fake_ticks; return 1; }
+static int QueryPerformanceFrequency(LARGE_INTEGER *value) { value->QuadPart = 1000; return 1; }
+static void fake_ms(FILETIME *time, unsigned long long ms)
+{
+    time->dwLowDateTime = (DWORD)((ms * 10000) & 0xffffffffu);
+    time->dwHighDateTime = (DWORD)((ms * 10000) >> 32);
+}
+static int GetThreadTimes(HANDLE thread, FILETIME *c, FILETIME *e, FILETIME *kernel, FILETIME *user)
+{
+    if (thread == THREAD(7)) { fake_ms(kernel, 20); fake_ms(user, 300); return 1; }                 /* the main thread waits */
+    if (thread == THREAD(9)) { fake_ms(kernel, 0); fake_ms(user, 1000ull * sleeps); return 1; }     /* the drawing thread computes */
+    return 0;
+}
+static int GetProcessTimes(HANDLE process, FILETIME *c, FILETIME *e, FILETIME *kernel, FILETIME *user)
+{
+    fake_ms(kernel, 20);
+    fake_ms(user, 1000ull * sleeps + 500);
+    return 1;
+}
+static DWORD SuspendThread(HANDLE thread) { assert(!held && thread); held = 1; holds++; return 0; }
+static DWORD ResumeThread(HANDLE thread) { assert(held); held = 0; return 1; }
+static int GetThreadContext(HANDLE thread, CONTEXT *context)
+{
+    int i;
+    assert(held && context->ContextFlags == (CONTEXT_CONTROL | CONTEXT_INTEGER));
+    for (i = 0; i < 31; i++)
+        context->X[i] = 0x100 + i;
+    if (thread == THREAD(9)) {
+        /* three frame records: a caller in the client, its caller in a library, then a place in no module */
+        fake_stack[8] = (unsigned long long)(size_t)&fake_stack[16]; fake_stack[9] = EXE(0x2222);
+        fake_stack[16] = (unsigned long long)(size_t)&fake_stack[32]; fake_stack[17] = DLL(0x3333);
+        fake_stack[32] = 0; fake_stack[33] = 0x7777;
+        context->Sp = (unsigned long long)(size_t)&fake_stack[0];
+        context->X[29] = (unsigned long long)(size_t)&fake_stack[8];
+        context->X[30] = EXE(0x1111);
+        context->Pc = EXE(0x1000);
+        return 1;
+    }
+    /* the main thread: in a library, with a frame pointer that is no frame record */
+    context->Sp = (unsigned long long)(size_t)&fake_stack[40];
+    context->X[29] = (unsigned long long)(size_t)&fake_stack[40] + 4;
+    context->X[30] = EXE(0x500);
+    context->Pc = DLL(0x10);
+    return 1;
+}
+static size_t VirtualQuery(const void *address, MEMORY_BASIC_INFORMATION *memory, size_t size)
+{
+    const char *at = (const char *)address;
+    assert(size == sizeof(*memory));
+    memset(memory, 0, sizeof(*memory));
+    if ((at >= fake_exe && at < fake_exe + sizeof(fake_exe)) || (at >= fake_dll && at < fake_dll + sizeof(fake_dll))) {
+        memory->AllocationBase = at < fake_exe + sizeof(fake_exe) && at >= fake_exe ? fake_exe : fake_dll;
+        memory->State = MEM_COMMIT; memory->Protect = 0x20; memory->Type = MEM_IMAGE;
+        return size;
+    }
+    if (at >= (const char *)fake_stack && at < (const char *)fake_stack + sizeof(fake_stack)) {
+        memory->BaseAddress = memory->AllocationBase = fake_stack; memory->RegionSize = sizeof(fake_stack);
+        memory->State = MEM_COMMIT; memory->Protect = 4; memory->Type = 0x20000;
+        return size;
+    }
+    return 0;
+}
+/* A module's name is asked only when its thread runs again. */
+static HMODULE GetModuleHandleA(const char *name) { assert(!name && !held); return fake_exe; }
+static DWORD GetModuleFileNameA(HMODULE module, char *path, DWORD size)
+{
+    assert(module == (HMODULE)fake_dll && !held && size >= 64);
+    strcpy(path, "C:\\windows\\system32\\open gl32.dll");
+    return (DWORD)strlen(path);
+}
 static void fake_second(void);
 static void Sleep(DWORD ms) { assert(ms == 1000); sleeps++; fake_second(); }
 static HANDLE CreateThread(void *a, size_t b, DWORD (*f)(LPVOID), LPVOID p, DWORD c, DWORD *d) { threads++; return (HANDLE)1; }
 static int CloseHandle(HANDLE h) { return 1; }
+/* Nothing is written while a thread is held. */
+static int fake_fputs(const char *text, FILE *stream) { assert(!held); return fputs(text, stream); }
+#define fputs fake_fputs
 /* As the game's headers leave the two names for a file that has not included utils.h (stdtypes.h,
  * wininclude.h) and in a debug build: the header must take the plain Win32 ones for its region. */
 #define CreateThread include_utils_h_for_threads
@@ -59,12 +162,14 @@ SCENES = r'''
 /* the watchdog's seconds: 25 without a frame, one frame, 12 without, a frame, then the launch ends */
 static void fake_second(void)
 {
+    fake_ticks += 1000;
     if (sleeps == 26 || sleeps == 39) armport_phase_frames++;
     if (sleeps == 40) armport_phase_on = 0;
 }
 int main(int argc, char **argv)
 {
-    char line[784], small[100];
+    char line[1040], small[100];
+    ArmportPhaseThread *mine = &armport_phase_threads[0], *drawing = &armport_phase_threads[1];
     int i, n;
     if (argc > 1) setenv("ARMPORT_STUCK_LOG", argv[1], 1);
     assert(armport_phase_on == 0);
@@ -73,11 +178,11 @@ int main(int argc, char **argv)
     armportStuckFrame();
     assert(armport_phase_frames == 2);
     if (argc < 2 || strcmp(argv[1], "1")) {
-        assert(armport_phase_on == 0 && threads == 0 && armport_phase_depth == 0);
+        assert(armport_phase_on == 0 && threads == 0 && mine->id == 0 && mine->depth == 0 && !mine->handle);
         puts("off");
         return 0;
     }
-    assert(armport_phase_on == 1 && threads == 1 && armport_phase_thread == 7 && armport_phase_depth == 0);
+    assert(armport_phase_on == 1 && threads == 1 && mine->id == 7 && mine->handle == THREAD(7) && mine->depth == 0 && drawing->id == 0);
     n = armportStuckLine(line, sizeof(line), 10);
     assert(n > 0 && !strcmp(line, "ARMPORT_STUCK_V1 seconds=10 depth=0 skipped=0 phases=-\n"));
     armportPhasePush("engine_update");
@@ -87,32 +192,74 @@ int main(int argc, char **argv)
     armportPhasePush(NULL);
     armportStuckLine(line, sizeof(line), 20);
     assert(!strcmp(line, "ARMPORT_STUCK_V1 seconds=20 depth=5 skipped=0 phases=engine_update/engine_update_net/commCheck/SERVER_UPDATE__odd_name_/?\n"));
-    fake_thread = 9;                                /* another thread's marks are not the main thread's */
+    fake_thread = 9;                                /* a thread nobody knows: its marks are not the main thread's */
     armportPhasePush("worker"); armportPhasePop(); armportPhasePop(); armportPhaseTop();
     fake_thread = 7;
-    assert(armport_phase_depth == 5);
+    assert(mine->depth == 5 && drawing->id == 0);
     armportPhasePop(); armportPhasePop();
     armportStuckLine(line, sizeof(line), 30);
     assert(!strcmp(line, "ARMPORT_STUCK_V1 seconds=30 depth=3 skipped=0 phases=engine_update/engine_update_net/commCheck\n"));
     for (i = 0; i < 9; i++) armportPhasePop();       /* more stops than marks end at none */
-    assert(armport_phase_depth == 0);
+    assert(mine->depth == 0);
     for (i = 0; i < 40; i++) armportPhasePush("abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOP");
     n = armportStuckLine(line, sizeof(line), 40);    /* the sixteen innermost that were kept, each cut at forty */
     assert(n > 0 && n < (int)sizeof(line) && strstr(line, "depth=40 skipped=16 phases=abcdefghijklmnopqrstuvwxyz0123456789ABCD/"));
     assert(strlen(line) == strlen("ARMPORT_STUCK_V1 seconds=40 depth=40 skipped=16 phases=") + 16 * 40 + 15 + 1);
     armportPhaseTop();                               /* the top of a frame: no mark is open */
-    assert(armport_phase_depth == 0);
+    assert(mine->depth == 0);
     for (i = 0; i < 20; i++) armportPhasePush("abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOP");
     memset(small, 'x', sizeof(small));
     n = armportStuckLine(small, 90, 50);             /* a short buffer is never overrun */
     assert(n > 0 && n < 90 && small[n] == 0 && small[95] == 'x');
     assert(armportStuckLine(small, 20, 50) == 0);
+    for (i = 28; i < 60; i++) {                      /* nor one that ends anywhere in the line's fixed words */
+        memset(small, 'x', sizeof(small));
+        n = armportStuckLine(small, i, 50);
+        assert(n >= 0 && n < i && small[i] == 'x' && (n == 0 || small[n] == 0));
+    }
     armportPhaseTop();
     armportPhasePush("engine_update");
+
+    /* The thread that draws: the first thread other than the main one to name a command. */
+    armportStuckWhere(line, sizeof(line), 10, "render", drawing->handle, 1);    /* nobody draws yet: no place, no registers */
+    assert(holds == 0);
+    fake_thread = 9;
+    fake_ticks = 5000;
+    armportPhaseRender(31);
+    assert(drawing->id == 9 && drawing->handle == THREAD(9) && armport_render_command == 31 && armport_render_began == 5000);
+    armportPhasePush("modelDrawDirect");
+    armportPhasePush("inner");
+    assert(drawing->depth == 2 && mine->depth == 1 && armport_render_done == 0);
+    fake_ticks = 5040;
+    armportPhaseRender(0);                           /* done: 40 ticks for the one command of kind 31 */
+    assert(armport_render_command == 0 && armport_render_done == 1 && armport_render_counts[31] == 1 && armport_render_ticks[31] == 40);
+    armportPhaseRender(12);                          /* a command starts with none of the last one's marks open */
+    assert(drawing->depth == 0);
+    fake_ticks = 5047;
+    armportPhaseRender(0);
+    armportPhaseRender(12);
+    fake_ticks = 5050;
+    armportPhaseRender(0);
+    assert(armport_render_counts[12] == 2 && armport_render_ticks[12] == 10 && armport_render_done == 3);
+    fake_thread = 11;                                /* a third thread's command is counted; its marks are nobody's */
+    armportPhaseRender(31); armportPhasePush("third"); armportPhaseRender(0);
+    assert(armport_render_counts[31] == 2 && armport_render_ticks[31] == 40 && drawing->id == 9 && drawing->depth == 0 && mine->depth == 1);
+    fake_thread = 7;                                 /* a command the main thread runs itself leaves the main thread's marks */
+    armportPhaseRender(40); armportPhasePush("direct"); armportPhaseRender(0);
+    assert(mine->depth == 2 && armport_render_counts[40] == 1 && armport_render_ticks[40] == 0 && armport_render_done == 5);
+    armportPhasePop();
+    armportPhaseRender(300); armportPhaseRender(0);  /* a number past the table is done, and counted for no kind */
+    assert(armport_render_done == 6);
     armportPhasePush("entClientProcess");
+    fake_thread = 9;                                 /* and now it starts a command that does not end */
+    armportPhaseRender(31);
+    armportPhasePush("modelDrawDirect");
+    fake_thread = 7;
+    n = armportStuckPlace(small, 64, 0x7777);        /* a place in no module is its bare address */
+    assert(n == 6 && !strcmp(small, "0x7777"));
     sleeps = 0;
     fflush(stdout);
-    assert(armportStuckWatch(NULL) == 0 && sleeps == 40);
+    assert(armportStuckWatch(NULL) == 0 && sleeps == 40 && holds == 6 && !held);
     puts("done");
     return 0;
 }
@@ -125,12 +272,12 @@ class TheMarks(unittest.TestCase):
         cls.text = PATCH.read_text()
         cls.parts = sections(cls.text)
 
-    def test_the_patch_is_the_last_of_the_series_and_touches_nine_files(self):
+    def test_the_patch_is_the_last_of_the_series_and_touches_ten_files(self):
         series = (ROOT / 'armport/patches/series').read_text().split()
         self.assertEqual((len(series), series[-1]), (154, PATCH.name))
         self.assertEqual(sorted(self.parts), ['Game/CMakeLists.txt', 'Game/src/UI/uiWindows.c', 'Game/src/clientcomm/clientcomm.c',
                                               'Game/src/game.c', HEADER, 'Game/src/graphics/gfx.c', 'Game/src/player/player.c',
-                                              'Game/src/sound/sound_sys.c', TIMING])
+                                              QUEUE, 'Game/src/sound/sound_sys.c', TIMING])
         # Nothing of the game is taken away, but the line of the definitions that gains a word.
         removed = {name: [line for line in part.splitlines() if line.startswith('-') and not line.startswith('---')]
                    for name, part in self.parts.items()}
@@ -140,11 +287,13 @@ class TheMarks(unittest.TestCase):
     def test_only_the_game_clients_own_files_mark_and_a_mark_costs_one_test_without_the_switch(self):
         timing = added(self.parts[TIMING])
         self.assertIn('#if defined(ARMPORT_PHASE_MARKS)\n    extern int armport_phase_on;\n    void armportPhasePush(const char *name);\n'
-                      '    void armportPhasePop(void);\n    void armportPhaseTop(void);\n'
+                      '    void armportPhasePop(void);\n    void armportPhaseTop(void);\n    void armportPhaseRender(int command);\n'
                       '    #define ARMPORT_PHASE_PUSH(name) { if(armport_phase_on) armportPhasePush(name); }\n'
                       '    #define ARMPORT_PHASE_POP() { if(armport_phase_on) armportPhasePop(); }\n'
                       '    #define ARMPORT_PHASE_TOP() { if(armport_phase_on) armportPhaseTop(); }\n'
-                      '#else\n    #define ARMPORT_PHASE_PUSH(name)\n    #define ARMPORT_PHASE_POP()\n    #define ARMPORT_PHASE_TOP()\n#endif\n', timing)
+                      '    #define ARMPORT_PHASE_RENDER(command) { if(armport_phase_on) armportPhaseRender(command); }\n'
+                      '#else\n    #define ARMPORT_PHASE_PUSH(name)\n    #define ARMPORT_PHASE_POP()\n    #define ARMPORT_PHASE_TOP()\n'
+                      '    #define ARMPORT_PHASE_RENDER(command)\n#endif\n', timing)
         # The definition is the game client's own (libraries and tools are built without it).
         self.assertEqual(added(self.parts['Game/CMakeLists.txt']), '\t_CRT_SECURE_NO_DEPRECATE\n\tARMPORT_PHASE_MARKS)\n')
         self.assertEqual(self.text.count('ARMPORT_PHASE_MARKS'), 3)
@@ -201,6 +350,17 @@ class TheMarks(unittest.TestCase):
         self.assertIn('+        ARMPORT_PHASE_POP();\n+\n         PERFINFO_RUN(\n             if(timer_started)\n', part)
         self.assertEqual((part.count('+        ARMPORT_PHASE_PUSH('), part.count('+        ARMPORT_PHASE_POP();')), (1, 1))
 
+    def test_the_thread_that_draws_says_which_command_it_is_at(self):
+        # Run 52835468230: the main thread waited 222 s in windowUpdate for the thread that draws, and
+        # nothing said what that thread did. Its dispatcher names the command it starts and says when
+        # it is done; both lines stand outside the switch, which has no way out but its end.
+        part = self.parts[QUEUE]
+        self.assertEqual(added(part), '    ARMPORT_PHASE_RENDER((int)type);    // ArmPort (patch 0154): the command the drawing thread is at\n'
+                                      '    ARMPORT_PHASE_RENDER(0);            // ArmPort (patch 0154): done\n')
+        self.assertIn('     cmdDispatch_last_data = data;    \n+    ARMPORT_PHASE_RENDER((int)type);', part)
+        self.assertIn('     WCW_CheckGLState();\n+    ARMPORT_PHASE_RENDER(0);', part)
+        self.assertEqual(self.text.count('ARMPORT_PHASE_RENDER('), 4)       # two uses and the two definitions
+
     def test_a_frame_starts_with_no_mark_and_is_counted_once(self):
         self.assertEqual(added(self.parts['Game/src/game.c']),
                          '        // ArmPort (patch 0154): no mark is open here, whatever an earlier frame left behind.\n        ARMPORT_PHASE_TOP();\n\n')
@@ -212,8 +372,8 @@ class TheMarks(unittest.TestCase):
         # CRT stream, which one file of the client includes.
         header = added(self.parts[HEADER])
         for name in ('int armport_phase_on;', 'void armportPhasePush(const char *name)', 'void armportPhasePop(void)',
-                     'void armportPhaseTop(void)', 'static DWORD WINAPI armportStuckWatch(LPVOID unused)',
-                     'static void armportStuckFrame(void)'):
+                     'void armportPhaseTop(void)', 'void armportPhaseRender(int command)',
+                     'static DWORD WINAPI armportStuckWatch(LPVOID unused)', 'static void armportStuckFrame(void)'):
             self.assertEqual(header.count('\n' + name + '\n'), 1, name)
         self.assertIn(' #pragma pop_macro("FILE")', self.parts[HEADER].split('+static void armportStuckFrame(void)')[1])
         # The watchdog is a plain Win32 thread: the game's own words for CreateThread and Sleep are set
@@ -262,23 +422,57 @@ class TheWatchdog(unittest.TestCase):
         self.assertEqual(self.run_it('0'), ['off'])
         self.assertEqual(self.run_it('11'), ['off'])
 
-    def test_marks_are_kept_for_the_main_thread_and_said_after_ten_seconds_without_a_frame(self):
-        self.assertEqual(self.run_it('1'), [
+    MAIN = 'ARMPORT_STUCK_V1 seconds=%d depth=2 skipped=0 phases=engine_update/entClientProcess'
+    DRAWING = ('ARMPORT_STUCK_RT_V1 seconds=%d command=31 for_ms=%d done=6 cpu_ms=%d main_ms=320 render_ms=%d busy=%s '
+               'depth=1 skipped=0 phases=modelDrawDirect')
+    PLACES = ('ARMPORT_STUCK_PC_V1 seconds=%d thread=render places=5 stack=exe+0x1000,exe+0x1111,exe+0x2222,open_gl32.dll+0x3333,0x7777',
+              'ARMPORT_STUCK_PC_V1 seconds=%d thread=main places=2 stack=open_gl32.dll+0x10,exe+0x500')
+    REGISTERS = re.compile(r'^ARMPORT_STUCK_REG_V1 seconds=(\d+) thread=render sp=[0-9a-f]{6,16} x='
+                           + ','.join('%x' % (0x100 + i) for i in range(29)) + r',[0-9a-f]{6,16},[0-9a-f]{6,16}$')
+
+    def a_time(self, seconds, since_the_command_began, busy):
+        return [self.MAIN % seconds,
+                self.DRAWING % (seconds, since_the_command_began * 1000, since_the_command_began * 1000 + 520, since_the_command_began * 1000, busy),
+                self.PLACES[0] % seconds, 'registers %d' % seconds, self.PLACES[1] % seconds]
+
+    def lines(self):
+        lines = self.run_it('1')
+        # The registers hold addresses of this run: their line is checked by its shape.
+        return ['registers ' + self.REGISTERS.match(line).group(1) if self.REGISTERS.match(line) else line for line in lines], lines
+
+    def test_marks_are_kept_for_each_thread_and_said_after_ten_seconds_without_a_frame(self):
+        self.assertEqual(self.lines()[0], [
             'ARMPORT_STUCK_V1 on=1',
-            # 25 seconds without a frame: a line at 10 and at 20, and one when a frame is counted again.
-            'ARMPORT_STUCK_V1 seconds=10 depth=2 skipped=0 phases=engine_update/entClientProcess',
-            'ARMPORT_STUCK_V1 seconds=20 depth=2 skipped=0 phases=engine_update/entClientProcess',
+            'ARMPORT_STUCK_PC_V1 seconds=10 thread=render places=0 stack=-',       # asked before any thread drew
+            # 25 seconds without a frame: at 10 and at 20 the main thread's marks, the drawing thread's
+            # command (with what its commands took since the last time) and marks, where it is, its
+            # registers, and where the main thread is; then one line when a frame is counted again.
+            *self.a_time(10, 10, '31:40:2,12:10:2,40:0:1'),
+            *self.a_time(20, 20, '0:0:0,0:0:0,0:0:0'),
             'ARMPORT_STUCK_V1 ended seconds=25',
             # 12 seconds without a frame.
-            'ARMPORT_STUCK_V1 seconds=10 depth=2 skipped=0 phases=engine_update/entClientProcess',
+            *self.a_time(10, 36, '0:0:0,0:0:0,0:0:0'),
             'ARMPORT_STUCK_V1 ended seconds=12',
             'done'])
 
     def test_the_hosts_reading_takes_the_clients_lines(self):
-        lines = self.run_it('1')
-        self.assertEqual(host.client_stuck('\n'.join(lines)), {'format': 1, 'asked': True, 'episodes': 2, 'longest_seconds': 25, 'first': [
-            {'seconds': 25, 'lines': 2, 'depth': 2, 'phases': 'engine_update/entClientProcess', 'ended': True},
-            {'seconds': 12, 'lines': 1, 'depth': 2, 'phases': 'engine_update/entClientProcess', 'ended': True}]})
+        told = '\n'.join(self.lines()[1])
+        drawing = lambda seconds, since, busy: (self.DRAWING % (seconds, since * 1000, since * 1000 + 520, since * 1000, busy))[len('ARMPORT_STUCK_RT_V1 '):]
+        places = [row.split(' stack=')[1] for row in self.PLACES]
+        self.assertEqual(host.client_stuck(told), {'format': 1, 'asked': True, 'episodes': 2, 'longest_seconds': 25, 'first': [
+            {'seconds': 25, 'lines': 2, 'depth': 2, 'phases': 'engine_update/entClientProcess', 'ended': True,
+             'render': drawing(10, 10, '31:40:2,12:10:2,40:0:1'), 'render_last': drawing(20, 20, '0:0:0,0:0:0,0:0:0'),
+             'render_stack': 'seconds=10 ' + places[0], 'render_stack_last': 'seconds=20 ' + places[0],
+             'main_stack': 'seconds=10 ' + places[1], 'main_stack_last': 'seconds=20 ' + places[1]},
+            {'seconds': 12, 'lines': 1, 'depth': 2, 'phases': 'engine_update/entClientProcess', 'ended': True,
+             'render': drawing(10, 36, '0:0:0,0:0:0,0:0:0'), 'render_stack': 'seconds=10 ' + places[0], 'main_stack': 'seconds=10 ' + places[1]}]})
+        # A failed session's details have the drawing thread's lines of the longest time.
+        longest = host.stuck_drawing(told.splitlines())['drawing_in_longest']
+        self.assertEqual((longest['seconds'], longest['render']), (20, [drawing(10, 10, '31:40:2,12:10:2,40:0:1'), drawing(20, 20, '0:0:0,0:0:0,0:0:0')]))
+        self.assertEqual((longest['render_stack'], longest['main_stack']),
+                         (['seconds=10 ' + places[0], 'seconds=20 ' + places[0]], ['seconds=10 ' + places[1], 'seconds=20 ' + places[1]]))
+        self.assertEqual([row.split(' sp=')[0] for row in longest['registers']], ['seconds=10 thread=render', 'seconds=20 thread=render'])
+        self.assertEqual(host.stuck_drawing(['ARMPORT_STUCK_V1 seconds=10 depth=0 skipped=0 phases=-', 'ARMPORT_STUCK_V1 ended seconds=12']), {})
 
 
 class TheLaunch(unittest.TestCase):
@@ -296,6 +490,11 @@ class TheLaunch(unittest.TestCase):
         # A failed session's details and every session's notices carry the lines.
         self.assertIn("                            'client_stuck', 'client_stdio_in_slow_windows'):\n", source)
         self.assertIn("                    result['client_stuck'] = client_stuck(stdio)     # 14.0.22\n", source)
+        self.assertIn("                    result['client_stuck'].update(stuck_drawing(stdio))\n", source)
+        # None of the watchdog's lines is taken for the client's own words around a slow window.
+        self.assertIn("if not l.startswith(('ARMPORT_WORKER_V1', 'ArmPort dialog:', 'ARMPORT_STUCK_'))]", source)
+        self.assertIn("if not l.startswith(('ARMPORT_FRAME_RATE_V1', 'ARMPORT_WORKER_V1', 'ARMPORT_STUCK_',\n", source)
+        self.assertNotIn("'ARMPORT_STUCK_V1'", source)
 
 
 if __name__ == '__main__':

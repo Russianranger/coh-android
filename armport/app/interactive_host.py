@@ -1004,7 +1004,7 @@ def failure_detail(evidence, work, observer):
                                 # What the client wrote in a window of more than half a minute, other than its
                                 # periodic lines: its last words before the frame that did not end, and its first after.
                                 words = [l for i, l in enumerate(stdio[(places[index - 1] if index else -1) + 1:place])
-                                         if not l.startswith(('ARMPORT_WORKER_V1', 'ArmPort dialog:', 'ARMPORT_STUCK_V1'))]
+                                         if not l.startswith(('ARMPORT_WORKER_V1', 'ArmPort dialog:', 'ARMPORT_STUCK_'))]
                                 inside.append({'window': index, 'lines': len(words), 'first': [l[:150] for l in words[:6]],
                                                'last': [l[:150] for l in words[6:][-6:]]})
                     # Each row: place, FPS, seconds, processor time (user, kernel: ms) and the worker threads'
@@ -1018,11 +1018,14 @@ def failure_detail(evidence, work, observer):
                     result['client_stuck'] = {'asked': any(l.startswith('ARMPORT_STUCK_V1 on=1') for l in stdio),
                                               'lines': len(stuck), 'first': [l[:760] for l in stuck[:6]],
                                               'last': [l[:760] for l in stuck[6:][-3:]]}
+                    # Run 52835468230: the main thread waited 222 s for the thread that draws. Where that
+                    # thread was in the longest such time (its command, its marks, its places, its registers).
+                    result['client_stuck'].update(stuck_drawing(stdio))
                     lost = next((i for i, l in enumerate(stdio) if 'Lost connection to server' in l), None)
                     if lost is not None:
                         # Without its periodic lines (run 52787763885: the ten lines were the same dialog's).
                         before = [l for l in stdio[max(0, lost - 400):lost]
-                                  if not l.startswith(('ARMPORT_FRAME_RATE_V1', 'ARMPORT_WORKER_V1', 'ARMPORT_STUCK_V1',
+                                  if not l.startswith(('ARMPORT_FRAME_RATE_V1', 'ARMPORT_WORKER_V1', 'ARMPORT_STUCK_',
                                                        'ArmPort dialog:'))]
                         result['client_stdio_before_lost'] = tail(before, 10, 150)
                     unique = [l for i, l in enumerate(stdio) if not l.startswith('ARMPORT_FRAME_RATE_V1')
@@ -1186,6 +1189,53 @@ GROUP_LOAD_MARKER = 'ARMPORT_GROUP_LOAD_V1 '
 
 STUCK_LINE = re.compile(r'^ARMPORT_STUCK_V1 seconds=([0-9]{1,6}) depth=([0-9]{1,6}) skipped=([0-9]{1,2}) phases=(\S{1,760})\s*$')
 STUCK_ENDED = re.compile(r'^ARMPORT_STUCK_V1 ended seconds=([0-9]{1,6})\s*$')
+# The thread that draws, at the same times (the sixth build of 14.0.22): its command and what its
+# commands took, where it is, and its registers.
+STUCK_RENDER = re.compile(r'^ARMPORT_STUCK_RT_V1 seconds=([0-9]{1,6}) (command=[0-9]{1,6} for_ms=[0-9]{1,12} done=[0-9]{1,12} cpu_ms=[0-9]{1,12} '
+                          r'main_ms=[0-9]{1,12} render_ms=[0-9]{1,12} busy=[0-9:,]{1,120} depth=[0-9]{1,6} skipped=[0-9]{1,2} phases=\S{1,760})\s*$')
+STUCK_PLACES = re.compile(r'^ARMPORT_STUCK_PC_V1 seconds=([0-9]{1,6}) thread=(render|main) places=([0-9]{1,2}) stack=([A-Za-z0-9_.+,-]{1,900})\s*$')
+STUCK_REGISTERS = re.compile(r'^ARMPORT_STUCK_REG_V1 seconds=([0-9]{1,6}) thread=render (sp=[0-9a-f]{1,16} x=[0-9a-f,]{1,560})\s*$')
+
+
+def stuck_drawing(lines, shown=(4, 2)):
+    """The drawing thread's lines of the longest time without a frame: {} when the client wrote none.
+
+    `render`: what it was at and what its commands took, `render_stack` and `main_stack`: where the
+    two threads were (module and offset, innermost first), `registers`: the drawing thread's, the
+    first three times. Of each the first four and the last two, as the client wrote them."""
+    episodes, current = [], None
+    for line in lines:
+        if not line.startswith('ARMPORT_STUCK_') or line.startswith('ARMPORT_STUCK_V1 on='):
+            continue
+        if STUCK_ENDED.match(line):
+            current = None
+            continue
+        match = STUCK_LINE.match(line)
+        if match and current is None:
+            current = {'seconds': 0, 'render': [], 'render_stack': [], 'main_stack': [], 'registers': []}
+            episodes.append(current)
+        if current is None:
+            continue
+        if match:
+            current['seconds'] = max(current['seconds'], int(match.group(1)))
+        elif STUCK_RENDER.match(line):
+            current['render'].append(line[len('ARMPORT_STUCK_RT_V1 '):].strip())
+        elif STUCK_PLACES.match(line):
+            match = STUCK_PLACES.match(line)
+            current['render_stack' if match.group(2) == 'render' else 'main_stack'].append('seconds=%s %s' % (match.group(1), match.group(4)))
+        elif STUCK_REGISTERS.match(line):
+            current['registers'].append(line[len('ARMPORT_STUCK_REG_V1 '):].strip())
+    told = [row for row in episodes if row['render'] or row['render_stack'] or row['main_stack'] or row['registers']]
+    if not told:
+        return {}
+    longest = max(told, key=lambda row: row['seconds'])
+    first, last = shown
+
+    def cut(rows, width):
+        return [row[:width] for row in rows[:first]] + [row[:width] for row in rows[first:][-last:]]
+    return {'drawing_in_longest': {'seconds': longest['seconds'], 'render': cut(longest['render'], 1000),
+                                   'render_stack': cut(longest['render_stack'], 800), 'main_stack': cut(longest['main_stack'], 800),
+                                   'registers': [row[:700] for row in longest['registers'][:3]]}}
 
 
 def client_stuck(text, episode_limit=4):
@@ -1215,6 +1265,18 @@ def client_stuck(text, episode_limit=4):
             current['seconds'] = max(current['seconds'], int(match.group(1)))
             current['ended'] = True
             current = None
+            continue
+        if current is None:
+            continue
+        # The thread that draws, at the episode's first line and at its latest.
+        match = STUCK_RENDER.match(line)
+        if match:
+            current['render_last' if 'render' in current else 'render'] = 'seconds=%s %s' % (match.group(1), match.group(2)[:600])
+            continue
+        match = STUCK_PLACES.match(line)
+        if match:
+            key = match.group(2) + '_stack'
+            current[key + '_last' if key in current else key] = 'seconds=%s %s' % (match.group(1), match.group(4)[:600])
     return {'format': 1, 'asked': asked, 'episodes': len(episodes),
             'longest_seconds': max((row['seconds'] for row in episodes), default=0), 'first': episodes[:episode_limit]}
 

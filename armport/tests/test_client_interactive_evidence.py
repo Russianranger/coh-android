@@ -212,6 +212,44 @@ class InteractiveEvidence(unittest.TestCase):
             # The same lines in a session's own notice: one episode, its length and its marks.
             self.assertEqual(host.client_stuck('\n'.join(stalled)), {'format': 1, 'asked': True, 'episodes': 1, 'longest_seconds': 430, 'first': [
                 {'seconds': 430, 'lines': 43, 'depth': 4, 'phases': marks, 'ended': True}]})
+            self.assertNotIn('drawing_in_longest', stall['client_stuck'])
+            # The sixth build's client also says where the thread that draws is (run 52835468230: the main
+            # thread waited 222 s for it). Those lines are in the details of the longest such time, and
+            # none of them is taken for the client's own words in the window or before the lost link.
+            waited, waiting = [], 'engine_update/gfxUpdateFrame/gfxDrawFinishFrame/windowUpdate/while_frames_buffered_'
+            for seconds in range(10, 230, 10):
+                waited += ['ARMPORT_STUCK_V1 seconds=%d depth=5 skipped=0 phases=%s' % (seconds, waiting),
+                           'ARMPORT_STUCK_RT_V1 seconds=%d command=32 for_ms=%d done=4711 cpu_ms=%d main_ms=900 render_ms=%d '
+                           'busy=32:9990:1,21:4:300,0:0:0 depth=1 skipped=0 phases=modelDrawDirect' % (seconds, seconds * 1000, seconds * 1010, seconds * 1000),
+                           'ARMPORT_STUCK_PC_V1 seconds=%d thread=render places=3 stack=exe+0x231a94,exe+0x231b00,opengl32.dll+0x1234' % seconds]
+                if seconds <= 30:
+                    waited.append('ARMPORT_STUCK_REG_V1 seconds=%d thread=render sp=7ffe0010 x=%s' % (seconds, ','.join('%x' % i for i in range(31))))
+                waited.append('ARMPORT_STUCK_PC_V1 seconds=%d thread=main places=2 stack=ntdll.dll+0x10,exe+0x500' % seconds)
+            third = root / 'evidence-of-a-wait'
+            third.mkdir()
+            with zipfile.ZipFile(third / 'report.zip', 'w') as archive:
+                archive.writestr('client-evidence/armport_stdio.txt', '\n'.join(stalled[:8] + waited + ['ARMPORT_STUCK_V1 ended seconds=222'] + stalled[-4:]))
+            wait = host.failure_detail(third, work, {'steps': []})
+            self.assertEqual(wait['client_stdio_in_slow_windows'], stall['client_stdio_in_slow_windows'])
+            self.assertEqual(wait['client_stdio_before_lost'], stall['client_stdio_before_lost'])
+            self.assertEqual((wait['client_stuck']['lines'], wait['client_stuck']['first'][0]),
+                             (23, 'ARMPORT_STUCK_V1 seconds=10 depth=5 skipped=0 phases=' + waiting))
+            drawing = wait['client_stuck']['drawing_in_longest']
+            self.assertEqual(sorted(drawing), ['main_stack', 'registers', 'render', 'render_stack', 'seconds'])
+            self.assertEqual((drawing['seconds'], [row.split(' ')[0] for row in drawing['render']]),
+                             (220, ['seconds=10', 'seconds=20', 'seconds=30', 'seconds=40', 'seconds=210', 'seconds=220']))
+            self.assertEqual(drawing['render'][0], 'seconds=10 command=32 for_ms=10000 done=4711 cpu_ms=10100 main_ms=900 render_ms=10000 '
+                                                   'busy=32:9990:1,21:4:300,0:0:0 depth=1 skipped=0 phases=modelDrawDirect')
+            self.assertEqual((drawing['render_stack'][0], drawing['render_stack'][-1], len(drawing['render_stack'])),
+                             ('seconds=10 exe+0x231a94,exe+0x231b00,opengl32.dll+0x1234', 'seconds=220 exe+0x231a94,exe+0x231b00,opengl32.dll+0x1234', 6))
+            self.assertEqual((drawing['main_stack'][0], len(drawing['main_stack'])), ('seconds=10 ntdll.dll+0x10,exe+0x500', 6))
+            self.assertEqual([row[:36] for row in drawing['registers']], ['seconds=%d thread=render sp=7ffe0010' % seconds for seconds in (10, 20, 30)])
+            # A session's notice has the drawing thread at an episode's first line and at its latest.
+            episode = host.client_stuck('\n'.join(waited))['first'][0]
+            self.assertEqual((episode['seconds'], episode['phases'], episode['render'][:34], episode['render_last'][:36]),
+                             (220, waiting, 'seconds=10 command=32 for_ms=10000', 'seconds=220 command=32 for_ms=220000'))
+            self.assertEqual((episode['render_stack'], episode['main_stack_last']),
+                             ('seconds=10 exe+0x231a94,exe+0x231b00,opengl32.dll+0x1234', 'seconds=220 ntdll.dll+0x10,exe+0x500'))
             two = host.client_stuck('\n'.join(['ARMPORT_STUCK_V1 seconds=10 depth=2 skipped=0 phases=a/b',
                                                'ARMPORT_STUCK_V1 seconds=20 depth=3 skipped=0 phases=a/b/c',
                                                'ARMPORT_STUCK_V1 ended seconds=25', 'ARMPORT_STUCK_V1 ended seconds=99',
