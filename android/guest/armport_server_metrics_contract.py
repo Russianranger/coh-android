@@ -94,7 +94,7 @@ WAYPOINT_PREFIX = 'ARMPORT_WAYPOINT_V1'
 # whose condition asks the account is not given without ARMPORT_ACCOLADE_POWERS and is taken from a
 # hero at login (the game client carries the same lines of the two shared files, patch 0153); every
 # hero's VIP Vendor powers are removed once more.
-SOLO_PLAY_PATCH = '6f0ccd5be498f47ee9701cbac02cb0786948c9656fcea0b39b230f9d17b88311'
+SOLO_PLAY_PATCH = '208a6678c4c0460699155edbd981af48673f3ce5147525fa0db7ef0f7d0ff748'
 SOLO_PLAY_SOURCES = ('MapServer/src/storyarc/contactDialog.c', 'MapServer/src/taskforce.c',
                      'Common/auction/AuctionClient.c', 'libs/UtilitiesLib/src/utils/SuperAssert.c',
                      'MapServer/src/TeamReward.c', 'MapServer/src/generator/encounter.c',
@@ -107,6 +107,7 @@ STORE_ACCOLADES = 18
 # 14.0.22. The respawn wait's value is a number of seconds (1 to 86400), not '1'.
 RESPAWN_WAIT_ENV, RESPAWN_SELFTEST_ENV = 'ARMPORT_RESPAWN_WAIT', 'ARMPORT_RESPAWN_SELFTEST'
 RESPAWN_PREFIX, UNEARNED_PREFIX = 'ARMPORT_RESPAWN_V1', 'ARMPORT_UNEARNED_V1'
+UNEARNED_GIFT_ENV = 'ARMPORT_UNEARNED_GIFT'          # CI only: the hero keeps one such power for the next session's pass to take
 ACCOUNT_OPERANDS = ('auth>', 'ProductOwned?', 'LoyaltyOwned?', 'LoyaltyTierOwned?', 'LoyaltyLevelOwned?',
                     'LoyaltyNodesBought>', 'LoyaltyPointsEarned>', 'isVIP?')
 # The evaluator's other words about an account, which no automatic power of the game data uses (a desk test reads the data).
@@ -569,16 +570,17 @@ def solo_play_changed(build):
             and isinstance(share, dict) and isinstance(accolades, dict) and isinstance(untraded, dict)
             and entry.get('environment_variables') == [SOLO_TASK_FORCES_ENV, TEAMMATES_ENV, SOFT_DEVASSERT_ENV, ACCOLADE_POWERS_ENV,
                                                        RESPAWN_WAIT_ENV]
-            and respawn == {'variable': RESPAWN_WAIT_ENV, 'value': 'seconds_1_to_86400', 'counted_from': 'EncounterComplete_with_success',
+            and respawn == {'variable': RESPAWN_WAIT_ENV, 'value': 'seconds_1_to_86400', 'counted_from': 'EncounterComplete_with_success_after_an_enemy_fell',
                             'held_in': ['EncounterCheckCleanup', 'EncounterStartAuto', 'the_spawn_definitions_own_timer'],
-                            'not_touched': ['groups_left_alive', 'groups_that_only_failed', 'groups_that_rolled_empty', 'mission_maps',
-                                            'groups_run_by_scripts'],
+                            'not_touched': ['groups_left_alive', 'groups_that_only_failed', 'groups_of_bystanders', 'groups_that_rolled_empty',
+                                            'mission_maps', 'groups_run_by_scripts'],
                             'record_prefix': RESPAWN_PREFIX, 'selftest_variable': RESPAWN_SELFTEST_ENV}
             and unearned == {'rule': 'an_auto_issue_power_whose_condition_asks_the_account_and_that_the_vip_vendor_does_not_hold',
                              'operands': list(ACCOUNT_OPERANDS),
                              'not_given_by': ['character_GrantAutoIssuePowers', 'character_AddRewardPower'],
                              'only_with': 'ARMPORT_POWER_VENDOR',
                              'taken': 'at_every_login_where_the_vip_vendor_is_on', 'lifted_by': ACCOLADE_POWERS_ENV,
+                             'selftest_gift_variable': UNEARNED_GIFT_ENV,
                              'record_prefix': UNEARNED_PREFIX, 'selftest_variable': ACCOLADES_SELFTEST_ENV}
             and entry.get('vendor_second_removal') == {'mark': 'bit_12_of_the_vendor_tokens_value',
                                                        'record': 'ARMPORT_VIP_VENDOR_V1 swept', 'catalogue_powers': VENDOR_POWERS}

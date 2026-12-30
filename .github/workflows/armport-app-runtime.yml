@@ -90,9 +90,9 @@ on:
         required: false
         default: false
       single_player_probe:
-        description: Both sessions run with the Primalist archetype and "Unlock all content" on (0.13.85); unlock or primalist runs one of the two; heroes adds two sessions with a second hero (0.13.87); account is heroes with the launcher login, quick login and the second hero deleted in the character list (0.13.94); update makes the Primalist with the previous version's content and reopens it with this one (0.13.89); controller loads the controller layer's binds, presses its chords and has the hero go to the character list and back (0.13.99); switch is heroes with that return, entering with the other hero and coming back (14.0.4)
+        description: Both sessions run with the Primalist archetype and "Unlock all content" on (0.13.85); unlock or primalist runs one of the two; heroes adds two sessions with a second hero (0.13.87); account is heroes with the launcher login, quick login and the second hero deleted in the character list (0.13.94); update makes the Primalist with the previous version's content and reopens it with this one (0.13.89); controller loads the controller layer's binds, presses its chords and has the hero go to the character list and back (0.13.99); switch is heroes with that return, entering with the other hero and coming back (14.0.4); true-plain, true-team, true-trial and true-nogift are true with some options left out of one session, for diagnosis (14.0.22)
         type: choice
-        options: ['false', 'true', unlock, primalist, heroes, account, update, controller, switch]
+        options: ['false', 'true', unlock, primalist, heroes, account, update, controller, switch, true-plain, true-team, true-trial, true-nogift]
         required: false
         default: 'false'
       client_group_bins:
@@ -156,7 +156,8 @@ env:
   COH_MISSION_PROBE: ${{ (inputs.mission_probe != '' && inputs.mission_probe != 'false') && '1' || '' }}
   NAVIGATION_MAPS_RUN_ID: ${{ (inputs.mission_probe != 'true' && inputs.mission_probe != 'false') && inputs.mission_probe || '' }}
   COH_BASE_PROBE: ${{ inputs.base_probe && '1' || '' }}
-  COH_SINGLE_PLAYER_PROBE: ${{ (inputs.single_player_probe == 'true' || inputs.single_player_probe == 'unlock' || inputs.single_player_probe == 'primalist' || inputs.single_player_probe == 'update') && '1' || '' }}
+  COH_SINGLE_PLAYER_PROBE: ${{ (inputs.single_player_probe == 'true' || startsWith(inputs.single_player_probe, 'true-') || inputs.single_player_probe == 'unlock' || inputs.single_player_probe == 'primalist' || inputs.single_player_probe == 'update') && '1' || '' }}
+  COH_PROBE_VARIANT: ${{ inputs.single_player_probe == 'true-plain' && 'plain' || inputs.single_player_probe == 'true-team' && 'team' || inputs.single_player_probe == 'true-trial' && 'trial' || inputs.single_player_probe == 'true-nogift' && 'nogift' || '' }}
   COH_UPDATE_PROBE: ${{ inputs.single_player_probe == 'update' && '1' || '' }}
   COH_SINGLE_PLAYER_PROBE_PART: ${{ (inputs.single_player_probe == 'unlock' || inputs.single_player_probe == 'primalist') && inputs.single_player_probe || 'both' }}
   COH_HEROES_PROBE: ${{ (inputs.single_player_probe == 'heroes' || inputs.single_player_probe == 'switch') && '1' || '' }}

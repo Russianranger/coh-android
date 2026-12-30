@@ -90,12 +90,12 @@ class ThePatch(unittest.TestCase):
         self.assertEqual((ROOT / 'armport/patches/0136-armport-single-player-unlock.patch').read_text(),
                          (ROOT / producer.UNLOCK_PATCH).read_text())
 
-    def test_eight_switches_read_once_each_and_off_when_unset(self):
-        self.assertEqual(self.added.count('getenv('), 7)
+    def test_nine_switches_read_once_each_and_off_when_unset(self):
+        self.assertEqual(self.added.count('getenv('), 8)
         for name in ('ARMPORT_SOLO_TASK_FORCES', 'ARMPORT_TEAMMATES', 'ARMPORT_TEAMMATES_SELFTEST', 'ARMPORT_SOFT_DEVASSERT',
-                     'ARMPORT_ACCOLADES_SELFTEST', 'ARMPORT_RESPAWN_WAIT', 'ARMPORT_RESPAWN_SELFTEST'):
+                     'ARMPORT_ACCOLADES_SELFTEST', 'ARMPORT_RESPAWN_WAIT', 'ARMPORT_RESPAWN_SELFTEST', 'ARMPORT_UNEARNED_GIFT'):
             self.assertEqual(self.added.count('getenv("' + name + '")'), 1, name)
-        self.assertEqual(self.added.count("(value && value[0] == '1' && value[1] == 0) ? 1 : 0;"), 6)
+        self.assertEqual(self.added.count("(value && value[0] == '1' && value[1] == 0) ? 1 : 0;"), 7)
         # 14.0.22: the one switch whose value is a number: all digits, 1 to 86400 seconds, else off.
         self.assertIn("wait = (value && digits > 0 && value[digits] == 0 && seconds >= 1 && seconds <= 86400) ? seconds : 0;", self.added)
         # ... and the accolades' self-test switch has one reader, which both login passes ask.
@@ -428,7 +428,7 @@ class ThePatch(unittest.TestCase):
                 before -= 1
             self.assertTrue(lines[before].strip().endswith('{'), 'declaration after a statement: ' + line.strip())
         self.assertGreater(sum(1 for line in lines if typed.match(line)), 60)
-        for line in ('    const BasePower *found[ARMPORT_UNEARNED_MOST];', '            AccessLevel kept = e->access_level;',
+        for line in ('    const BasePower *found[ARMPORT_UNEARNED_MOST];', '                AccessLevel kept = e->access_level;',
                      '        EncounterGroup* candidate = g_encountergroups.storage[i];', '        PowerSet *pset = e->pchar->ppPowerSets[i];'):
             self.assertTrue(typed.match(line) and line in lines, line)
 
@@ -493,6 +493,9 @@ class TheClaim(unittest.TestCase):
                        lambda b: solo(b)['unearned_powers']['operands'].remove('isVIP?'),
                        lambda b: solo(b)['unearned_powers'].update(lifted_by='ARMPORT_UNLOCK_ALL'),
                        lambda b: solo(b)['unearned_powers'].update(taken='once'),
+                       lambda b: solo(b)['unearned_powers'].update(selftest_gives_one='at_every_login'),
+                       lambda b: solo(b)['respawn_wait'].update(counted_from='EncounterComplete_with_success'),
+                       lambda b: solo(b)['respawn_wait']['not_touched'].remove('groups_of_bystanders'),
                        lambda b: solo(b).pop('unearned_powers'),
                        lambda b: solo(b)['vendor_second_removal'].update(catalogue_powers=109),
                        lambda b: solo(b).pop('vendor_second_removal'),
@@ -557,7 +560,7 @@ class GuestAndCi(unittest.TestCase):
         server = guest_server
         from unittest.mock import patch
         names = ('COH_SOLO_TASK_FORCES', 'COH_TEAMMATES', 'COH_TEAMMATES_SELFTEST', 'COH_SOFT_SERVER_CHECKS', 'COH_ACCOLADE_POWERS',
-                 'COH_ACCOLADES_SELFTEST', 'COH_RESPAWN_WAIT', 'COH_RESPAWN_SELFTEST')
+                 'COH_ACCOLADES_SELFTEST', 'COH_RESPAWN_WAIT', 'COH_RESPAWN_SELFTEST', 'COH_UNEARNED_GIFT')
         clean = {name: options.get(name, '') for name in names}
         environment = dict(inherited or {})
         with patch.dict(os.environ, clean), patch.object(contract, 'solo_play_available', return_value=available):
@@ -596,6 +599,18 @@ class GuestAndCi(unittest.TestCase):
         self.assertEqual(self.environment({'COH_ACCOLADE_POWERS': '1'}, vendor=False)[1]['accolade_powers_reason'], 'the_vip_vendor_is_not_on')
         for value in ('0', 'yes', '11', ''):
             self.assertEqual(self.environment({'COH_ACCOLADE_POWERS': value, 'COH_ACCOLADES_SELFTEST': value})[0], {}, value)
+        # 14.0.22: CI's gift goes with the self-test only (the session that makes the hero), never alone,
+        # never with the experimental option and never without the vendor.
+        environment, record = self.environment({'COH_ACCOLADES_SELFTEST': '1', 'COH_UNEARNED_GIFT': '1'})
+        self.assertEqual((environment, record['applied'], record['unearned_gift_requested']),
+                         ({'ARMPORT_ACCOLADES_SELFTEST': '1', 'ARMPORT_UNEARNED_GIFT': '1'}, ['ARMPORT_ACCOLADES_SELFTEST', 'ARMPORT_UNEARNED_GIFT'], True))
+        self.assertEqual(self.environment({'COH_UNEARNED_GIFT': '1'})[0], {})
+        self.assertEqual(self.environment({'COH_ACCOLADE_POWERS': '1', 'COH_ACCOLADES_SELFTEST': '1', 'COH_UNEARNED_GIFT': '1'})[0], {'ARMPORT_ACCOLADE_POWERS': '1'})
+        self.assertEqual(self.environment({'COH_ACCOLADES_SELFTEST': '1', 'COH_UNEARNED_GIFT': '1'}, vendor=False)[0], {})
+        for value in ('0', 'yes', '11', ''):
+            environment, record = self.environment({'COH_ACCOLADES_SELFTEST': '1', 'COH_UNEARNED_GIFT': value})
+            self.assertEqual((environment, record['unearned_gift_requested']), ({'ARMPORT_ACCOLADES_SELFTEST': '1'}, False), value)
+        self.assertEqual(contract.UNEARNED_GIFT_ENV, 'ARMPORT_UNEARNED_GIFT')
         # 14.0.22: the respawn wait is a number of seconds (the app gives 600 or 0); CI's self-test goes with it only.
         environment, record = self.environment({'COH_RESPAWN_WAIT': '600'})
         self.assertEqual((environment, record['applied'], record['respawn_wait_seconds_requested']),
@@ -633,11 +648,12 @@ class GuestAndCi(unittest.TestCase):
         self.assertEqual(environment, {'KEEP': '1'})                                    # what the first call set is taken back
         source = (ROOT / 'android/guest/local_character_server.py').read_text()
         metrics = source[source.index('    def map_metrics_environment(self, environment, runtime):'):source.index('    def start_map(self):')]
-        # An inherited switch never reaches a zone server: all eight are dropped before anything is decided.
+        # An inherited switch never reaches a zone server: all nine are dropped before anything is decided.
         self.assertIn("'ARMPORT_SOLO_TASK_FORCES', 'ARMPORT_TEAMMATES', 'ARMPORT_TEAMMATES_SELFTEST', 'ARMPORT_SOFT_DEVASSERT',\n"
-                      "                     'ARMPORT_ACCOLADE_POWERS', 'ARMPORT_ACCOLADES_SELFTEST', 'ARMPORT_RESPAWN_WAIT', 'ARMPORT_RESPAWN_SELFTEST'):\n"
+                      "                     'ARMPORT_ACCOLADE_POWERS', 'ARMPORT_ACCOLADES_SELFTEST', 'ARMPORT_RESPAWN_WAIT', 'ARMPORT_RESPAWN_SELFTEST',\n"
+                      "                     'ARMPORT_UNEARNED_GIFT'):\n"
                       "            environment.pop(name, None)", metrics)
-        inherited = {'ARMPORT_RESPAWN_WAIT': '5', 'ARMPORT_RESPAWN_SELFTEST': '1', 'KEEP': '1'}
+        inherited = {'ARMPORT_RESPAWN_WAIT': '5', 'ARMPORT_RESPAWN_SELFTEST': '1', 'ARMPORT_UNEARNED_GIFT': '1', 'KEEP': '1'}
         with patch.dict(os.environ, {'COH_RESPAWN_WAIT': '600'}), patch.object(contract, 'solo_play_available', side_effect=ValueError('claim differs')):
             server.solo_play_environment(inherited, self.PACKAGE, vendor=True)
         self.assertEqual(inherited, {'KEEP': '1'})
@@ -688,10 +704,22 @@ class GuestAndCi(unittest.TestCase):
                        # 14.0.22
                        'ARMPORT_UNEARNED_V1 selftest db_id=%d power=%s known=%d owned=%d unearned=%d',
                        'ARMPORT_UNEARNED_V1 removed db_id=%d powers=%d first=%s', 'ARMPORT_UNEARNED_V1 after db_id=%d owned=%d',
+                       'ARMPORT_UNEARNED_V1 gift db_id=%d power=%s owned=%d given=%d',
                        'ARMPORT_VIP_VENDOR_V1 swept db_id=%d removed=%d', 'ARMPORT_RESPAWN_V1 wait=%d groups=%d city=%d',
                        'ARMPORT_RESPAWN_V1 held=%d wait=%d', 'ARMPORT_RESPAWN_V1 selftest wait=%d group=%d held=%d released=%d'):
             self.assertIn('printf("' + prefix + '\\n"', text)
-        self.assertEqual(len(re.findall(r'printf\("ARMPORT_(?:UNEARNED|RESPAWN)_V1 ', text)), 6)
+        self.assertEqual(len(re.findall(r'printf\("ARMPORT_(?:UNEARNED|RESPAWN)_V1 ', text)), 7)
+        # CI's gift: every line counted, the ones that gave, and the last rows as they were said.
+        gifts = zoning.solo_play_lines(bytearray(
+            b'ARMPORT_UNEARNED_V1 gift db_id=4 power=Inherent.Inherent.Event_Ghoul owned=1 given=1\r\n'
+            b'ARMPORT_UNEARNED_V1 gift db_id=4 power=Inherent.Inherent.Event_Ghoul owned=1 given=0\n'
+            b'ARMPORT_UNEARNED_V1 gift db_id=4 power=Inherent.Inherent.Event_Ghoul owned=1\n'                # the form without "given": not counted
+            b'ARMPORT_UNEARNED_V1 gift db_id=0 power=Inherent.Inherent.Event_Ghoul owned=1 given=1\n'        # no hero
+            b' ARMPORT_UNEARNED_V1 gift db_id=4 power=Inherent.Inherent.Event_Ghoul owned=1 given=1\n'))     # not at a line start
+        self.assertEqual((gifts['unearned_gifts'], gifts['unearned_gifts_given'], gifts['unearned_gifts_last']),
+                         (2, 1, [{'db_id': 4, 'power': 'Inherent.Inherent.Event_Ghoul', 'owned': True, 'given': True},
+                                 {'db_id': 4, 'power': 'Inherent.Inherent.Event_Ghoul', 'owned': True, 'given': False}]))
+        self.assertEqual((lines['unearned_gifts'], lines['unearned_gifts_given'], lines['unearned_gifts_last']), (0, 0, []))
         # 14.0.22: the vendor's second removal, and a server that said nothing of the new lines.
         swept = zoning.solo_play_lines(bytearray(b'ARMPORT_VIP_VENDOR_V1 swept db_id=2 removed=12\r\nARMPORT_VIP_VENDOR_V1 swept db_id=5 removed=0\n'
                                                  b'ARMPORT_VIP_VENDOR_V1 swept db_id=0 removed=1\nARMPORT_VIP_VENDOR_V1 swept db_id=6 removed=1234\n'))
@@ -712,7 +740,11 @@ class GuestAndCi(unittest.TestCase):
         with patch.dict(os.environ, dict(clean, COH_SINGLE_PLAYER_PROBE='1')):
             self.assertTrue(host.solo_play_requested())
         self.assertEqual(host.SOLO_PLAY_OPTIONS, ('COH_SOLO_TASK_FORCES=1', 'COH_TEAMMATES=1', 'COH_TEAMMATES_SELFTEST=1', 'COH_ACCOLADES_SELFTEST=1',
-                                                  'COH_RESPAWN_WAIT=600', 'COH_RESPAWN_SELFTEST=1'))
+                                                  'COH_RESPAWN_WAIT=600'))
+        # 14.0.22: only the session that makes the hero tries the wait on a group and gives CI's power.
+        self.assertEqual((host.FIRST_SESSION_OPTIONS, host.FIRST_SESSION_SWITCHES),
+                         (('COH_RESPAWN_SELFTEST=1', 'COH_UNEARNED_GIFT=1'), ('ARMPORT_RESPAWN_SELFTEST', 'ARMPORT_UNEARNED_GIFT')))
+        self.assertEqual(len(host.SOLO_PLAY_OPTIONS), len(host.SOLO_PLAY_SWITCHES))
         self.assertEqual((host.RESPAWN_WAIT_OPTION, host.RESPAWN_WAIT_SECONDS, host.VENDOR_POWERS), ('COH_RESPAWN_WAIT=600', 600, contract.VENDOR_POWERS))
         # The app gives the same number of seconds.
         runtime = (ROOT / 'android/interactive/src/main/java/io/github/russianranger/cohclientinteractive/ClientRuntime.java').read_text()
@@ -727,13 +759,22 @@ class GuestAndCi(unittest.TestCase):
         # 14.0.22: ... and for the respawn wait (the probe brings it itself, with its self-test).
         self.assertIn("            if not solo_play_requested():\n                command.insert(command.index('/usr/bin/python3'), RESPAWN_WAIT_OPTION)\n",
                       travel[:travel.index('        if early_zone_requested():')])
-        self.assertIn('        require_solo_play(created, solo_play_requested())', source)
-        self.assertIn('        require_solo_play(reopened, solo_play_requested(), lines_required=stock_travel_requested())', source)
+        self.assertIn("        first_command = list(command)\n        left_out = probe_omissions()\n        if solo_play_requested():\n", source)
+        self.assertIn("            for option in FIRST_SESSION_OPTIONS:\n                first_command.insert(first_command.index('/usr/bin/python3'), option)\n"
+                      "            first_command = without_options(first_command, left_out['creation'])\n", source)
+        self.assertIn("        require_solo_play(created, solo_play_requested(), first_login=True, left_out=left_out['creation'])", source)
+        self.assertIn("        next_command = reopen.reopen_command(command, first, second)\n        if solo_play_requested():\n"
+                      "            next_command = without_options(next_command, left_out['reopen'])\n", source)
+        self.assertIn("        require_solo_play(reopened, solo_play_requested(), lines_required=stock_travel_requested(), left_out=left_out['reopen'],\n"
+                      "                          saved_with_gift=not ({'COH_UNEARNED_GIFT', 'COH_ACCOLADES_SELFTEST'} & left_out['creation']))", source)
         self.assertIn(".replace('interactive result', 'solo play ' + name, 1))", source)
+        import copy
         roles = {role: 1 for role in host.TEAMMATE_ROLES}
-        good = {'character_reopen': {'solo_play': {'supported_by_the_server': True, 'soft_checks_requested': True,
+        ghoul = 'Inherent.Inherent.Event_Ghoul'
+        # made: the session in which the hero is made. CI's power is given once and held; nothing is taken.
+        made = {'character_reopen': {'solo_play': {'supported_by_the_server': True, 'soft_checks_requested': True,
                                                    'respawn_wait_seconds_requested': 600,
-                                                   'applied': list(host.SOLO_PLAY_SWITCHES) + [host.SOFT_CHECKS_SWITCH]}},
+                                                   'applied': list(host.SOLO_PLAY_SWITCHES + host.FIRST_SESSION_SWITCHES) + [host.SOFT_CHECKS_SWITCH]}},
                 'character_zoning': {'launch_history': {'generations': [
                     {'solo_play': {'teammates_made': 4, 'teammates_made_by_role': roles, 'teammate_selftests': [{'db_id': 3, 'roster': 15}],
                                    'auction_requests_refused': 0, 'teammates_last': [], 'accolade_removals': 1,
@@ -743,24 +784,44 @@ class GuestAndCi(unittest.TestCase):
                                    'accolade_selftests_after': [{'db_id': 3, 'badge_owned': False, 'power_owned': False}],
                                    'vendor_pages': [{'built': 14, 'longest': 4321, 'room': 20000, 'powers': 110, 'without_icon': 2, 'responses_most': 5}],
                                    # 14.0.22
-                                   'unearned_removals': 1, 'unearned_removals_last': [{'db_id': 3, 'powers': 1, 'first': 'Inherent.Inherent.Event_Ghoul'}],
-                                   'unearned_selftests': [{'db_id': 3, 'power': 'Inherent.Inherent.Event_Ghoul', 'known': True, 'owned': True, 'unearned': True}],
-                                   'unearned_selftests_after': [{'db_id': 3, 'owned': False}], 'vendor_sweeps': 0,
+                                   'unearned_removals': 0, 'unearned_removals_last': [],
+                                   'unearned_selftests': [{'db_id': 3, 'power': ghoul, 'known': True, 'owned': False, 'unearned': True},
+                                                          {'db_id': 3, 'power': ghoul, 'known': True, 'owned': True, 'unearned': True}],
+                                   'unearned_selftests_after': [], 'unearned_gifts': 2, 'unearned_gifts_given': 1,
+                                   'unearned_gifts_last': [{'db_id': 3, 'power': ghoul, 'owned': True, 'given': True},
+                                                           {'db_id': 3, 'power': ghoul, 'owned': True, 'given': False}],
+                                   'vendor_sweeps': 0,
                                    'respawn_wait_seconds': 600, 'respawn_groups': 1900, 'respawn_city_rules': True, 'respawn_held_most': 0,
                                    'respawn_selftests': [{'wait': 600, 'group': 12, 'held': True, 'released': True}]}},
                     {'solo_play': {'teammates_made': None, 'reason': 'TypeError'}}]}}}
-        self.assertEqual(host.require_solo_play(good, True, True)['supported_by_the_server'], True)
-        self.assertEqual(host.solo_play_summary(good)['zone_servers']['by_role'], roles)
-        import copy
-        def changed(change):
-            value = copy.deepcopy(good); change(value); return value
-        def changed_plain(report, change):
-            value = copy.deepcopy(report); change(value); return value
+        self.assertEqual(host.require_solo_play(made, True, True, first_login=True)['supported_by_the_server'], True)
         lines = lambda value: value['character_zoning']['launch_history']['generations'][0]['solo_play']
+        record = lambda value: value['character_reopen']['solo_play']
+        def changed(change, report=None):
+            value = copy.deepcopy(made if report is None else report); change(value); return value
+        changed_plain = lambda report, change: changed(change, report)
+        # saved: the next session. No gift, no self-test of the wait; the login pass takes the power the hero came with.
+        saved = changed(lambda v: (record(v).update(applied=list(host.SOLO_PLAY_SWITCHES) + [host.SOFT_CHECKS_SWITCH]),
+                                   lines(v).update(unearned_removals=1, unearned_removals_last=[{'db_id': 3, 'powers': 1, 'first': ghoul}],
+                                                   unearned_selftests=[{'db_id': 3, 'power': ghoul, 'known': True, 'owned': True, 'unearned': True},
+                                                                       {'db_id': 3, 'power': ghoul, 'known': True, 'owned': False, 'unearned': True}],
+                                                   unearned_selftests_after=[{'db_id': 3, 'owned': False}, {'db_id': 3, 'owned': False}],
+                                                   unearned_gifts=0, unearned_gifts_given=0, unearned_gifts_last=[], respawn_selftests=[],
+                                                   respawn_held_most=37)))
+        self.assertEqual(host.require_solo_play(saved, True, True)['supported_by_the_server'], True)
+        # Each session's report fails the other session's check: the switches differ.
+        with self.assertRaisesRegex(Exception, 'were not given the switches'):
+            host.require_solo_play(saved, True, True, first_login=True)
+        with self.assertRaisesRegex(Exception, 'were not given the switches'):
+            host.require_solo_play(made, True, True)
+        self.assertEqual(host.probe_session_switches(True), (list(host.SOLO_PLAY_SWITCHES + host.FIRST_SESSION_SWITCHES), []))
+        self.assertEqual(host.probe_session_switches(False), (list(host.SOLO_PLAY_SWITCHES), ['ARMPORT_RESPAWN_SELFTEST', 'ARMPORT_UNEARNED_GIFT']))
+        self.assertEqual(host.solo_play_summary(made)['zone_servers']['by_role'], roles)
+        self.assertEqual((host.solo_play_lines(made)['unearned_gifts'], host.solo_play_lines(made)['unearned_gifts_given']), (2, 1))
         for report, message in (
-                (changed(lambda v: v['character_reopen']['solo_play'].update(supported_by_the_server=False)), 'were not given the switches'),
-                (changed(lambda v: v['character_reopen']['solo_play']['applied'].remove('ARMPORT_TEAMMATES')), 'were not given the switches'),
-                (changed(lambda v: v['character_reopen']['solo_play']['applied'].remove('ARMPORT_SOFT_DEVASSERT')), 'was not given it'),
+                (changed(lambda v: record(v).update(supported_by_the_server=False)), 'were not given the switches'),
+                (changed(lambda v: record(v)['applied'].remove('ARMPORT_TEAMMATES')), 'were not given the switches'),
+                (changed(lambda v: record(v)['applied'].remove('ARMPORT_SOFT_DEVASSERT')), 'was not given it'),
                 (changed(lambda v: lines(v).update(teammate_selftests=[])), 'No zone server recruited'),
                 (changed(lambda v: lines(v).update(teammate_selftests=[{'db_id': 3, 'roster': 7}])), 'No zone server recruited'),
                 (changed(lambda v: lines(v).update(teammates_made=3, teammates_made_by_role={'Tank': 3})), 'did not make a teammate of every role'),
@@ -779,26 +840,50 @@ class GuestAndCi(unittest.TestCase):
                 (changed(lambda v: lines(v)['vendor_pages'][0].update(responses_most=12)), "built the VIP Vendor's pages"),
                 (changed(lambda v: lines(v)['vendor_pages'][0].update(powers=3)), "built the VIP Vendor's pages"),
                 (changed(lambda v: lines(v)['vendor_pages'][0].update(powers=109)), "built the VIP Vendor's pages"),     # without the pet
-                (changed(lambda v: v['character_reopen']['solo_play']['applied'].remove('ARMPORT_RESPAWN_WAIT')), 'was not given it'),
-                (changed(lambda v: v['character_reopen']['solo_play']['applied'].remove('ARMPORT_RESPAWN_SELFTEST')), 'were not given the switches'),
-                (changed(lambda v: lines(v).update(unearned_selftests=[])), 'took a power that came with the account'),
-                (changed(lambda v: lines(v)['unearned_selftests'][0].update(owned=False)), 'took a power that came with the account'),
-                (changed(lambda v: lines(v)['unearned_selftests'][0].update(unearned=False)), 'took a power that came with the account'),
-                (changed(lambda v: lines(v)['unearned_selftests'][0].update(known=False)), 'took a power that came with the account'),
-                (changed(lambda v: lines(v).update(unearned_removals_last=[])), 'took a power that came with the account'),
-                (changed(lambda v: lines(v).update(unearned_selftests_after=[])), 'took a power that came with the account'),
-                (changed(lambda v: lines(v)['unearned_selftests_after'][0].update(owned=True)), 'took a power that came with the account'),
+                (changed(lambda v: record(v)['applied'].remove('ARMPORT_RESPAWN_WAIT')), 'was not given it'),
+                (changed(lambda v: record(v)['applied'].remove('ARMPORT_RESPAWN_SELFTEST')), 'were not given the switches'),
+                (changed(lambda v: record(v)['applied'].remove('ARMPORT_UNEARNED_GIFT')), 'were not given the switches'),
+                (changed(lambda v: lines(v).update(unearned_selftests=[])), 'tried the rule for powers that came with the account'),
+                (changed(lambda v: lines(v)['unearned_selftests'][0].update(unearned=False)), 'tried the rule for powers that came with the account'),
+                (changed(lambda v: lines(v)['unearned_selftests'][1].update(known=False)), 'tried the rule for powers that came with the account'),
+                (changed(lambda v: lines(v).update(unearned_gifts=0, unearned_gifts_given=0, unearned_gifts_last=[])), 'was not left holding'),
+                (changed(lambda v: lines(v).update(unearned_gifts_given=0)), 'was not left holding'),
+                (changed(lambda v: lines(v)['unearned_gifts_last'][-1].update(owned=False)), 'was not left holding'),
+                (changed(lambda v: lines(v).update(unearned_removals=1)), 'was not left holding'),                           # nothing is taken in that session
+                (changed(lambda v: lines(v).update(unearned_selftests_after=[{'db_id': 3, 'owned': False}])), 'was not left holding'),
                 (changed(lambda v: lines(v).update(respawn_selftests=[])), 'held a defeated group'),
                 (changed(lambda v: lines(v)['respawn_selftests'][0].update(held=False)), 'held a defeated group'),
                 (changed(lambda v: lines(v)['respawn_selftests'][0].update(released=False)), 'held a defeated group'),
                 (changed(lambda v: lines(v)['respawn_selftests'][0].update(group=-1)), 'held a defeated group'),
                 (changed(lambda v: lines(v)['respawn_selftests'][0].update(wait=60)), 'held a defeated group'),
-                (changed(lambda v: lines(v).update(respawn_wait_seconds=None)), 'held a defeated group'),
+                (changed(lambda v: lines(v).update(respawn_wait_seconds=None)), 'ran with the respawn wait'),
                 (changed(lambda v: lines(v).update(respawn_wait_seconds=60)), 'another respawn wait'),
-                (changed(lambda v: v.pop('character_zoning')), 'No zone server recruited'),
+                (changed(lambda v: v.pop('character_zoning')), 'said anything of the probe'),
                 ({}, 'were not given the switches')):
             with self.subTest(message=message), self.assertRaisesRegex(Exception, message):
+                host.require_solo_play(report, True, True, first_login=True)
+        # The saved hero's session.
+        for report, message in (
+                (changed(lambda v: record(v)['applied'].append('ARMPORT_UNEARNED_GIFT'), saved), 'were not given the switches'),      # never at a saved hero's login
+                (changed(lambda v: record(v)['applied'].append('ARMPORT_RESPAWN_SELFTEST'), saved), 'were not given the switches'),
+                (changed(lambda v: lines(v).update(unearned_gifts=1), saved), 'held a power that came with the account after'),
+                (changed(lambda v: lines(v).update(unearned_selftests_after=[]), saved), 'held a power that came with the account after'),
+                (changed(lambda v: lines(v)['unearned_selftests_after'][1].update(owned=True), saved), 'held a power that came with the account after'),
+                (changed(lambda v: lines(v).update(unearned_removals_last=[]), saved), 'took a power that came with the account from a saved hero'),
+                (changed(lambda v: lines(v)['unearned_removals_last'][0].update(powers=0), saved), 'took a power that came with the account from a saved hero'),
+                (changed(lambda v: lines(v)['unearned_selftests'][0].update(owned=False), saved), 'took a power that came with the account from a saved hero'),
+                (changed(lambda v: lines(v).update(unearned_selftests=[]), saved), 'tried the rule for powers that came with the account'),
+                (changed(lambda v: lines(v).update(teammate_selftests=[]), saved), 'No zone server recruited'),
+                (changed(lambda v: lines(v).update(accolade_selftests=[]), saved), 'took a store accolade'),
+                (changed(lambda v: lines(v).update(respawn_wait_seconds=None), saved), 'ran with the respawn wait')):
+            with self.subTest(saved=message), self.assertRaisesRegex(Exception, message):
                 host.require_solo_play(report, True, True)
+        # A saved hero that was given nothing has nothing to lose, and that is said to the check.
+        bare = changed(lambda v: lines(v).update(unearned_removals=0, unearned_removals_last=[],
+                                                 unearned_selftests=[{'db_id': 3, 'power': ghoul, 'known': True, 'owned': False, 'unearned': True}]), saved)
+        self.assertEqual(host.require_solo_play(bare, True, True, saved_with_gift=False)['supported_by_the_server'], True)
+        with self.assertRaisesRegex(Exception, 'took a power that came with the account from a saved hero'):
+            host.require_solo_play(bare, True, True)
         # A session without the two test options: nothing is required of teammates; the default-on switch still is.
         plain = {'character_reopen': {'solo_play': {'supported_by_the_server': True, 'soft_checks_requested': True, 'applied': ['ARMPORT_SOFT_DEVASSERT']}}}
         self.assertEqual(host.require_solo_play(plain, False)['applied'], ['ARMPORT_SOFT_DEVASSERT'])
@@ -819,6 +904,81 @@ class GuestAndCi(unittest.TestCase):
         # A server that does not know the switches (the 0.13.36 one): nothing is required.
         old = {'character_reopen': {'solo_play': {'supported_by_the_server': False, 'soft_checks_requested': True, 'applied': [], 'reason': 'no_metrics_mapserver'}}}
         self.assertEqual(host.require_solo_play(old, False)['reason'], 'no_metrics_mapserver')
+
+
+    def test_a_diagnosis_run_leaves_options_out_of_one_session_and_requires_the_rest(self):
+        # 14.0.22: three probe runs of the first build lost their client at a saved hero's entry and no
+        # input of that build could tell the probe's options apart. The variants are choices of the
+        # workflow's single_player_probe (it is at GitHub's limit of 25 inputs).
+        import interactive_host as host
+        from unittest.mock import patch
+        workflow = (ROOT / '.github/workflows/armport-app-runtime.yml').read_text()
+        self.assertIn("options: ['false', 'true', unlock, primalist, heroes, account, update, controller, switch, true-plain, true-team, true-trial, true-nogift]", workflow)
+        self.assertIn("  COH_SINGLE_PLAYER_PROBE: ${{ (inputs.single_player_probe == 'true' || startsWith(inputs.single_player_probe, 'true-') || "
+                      "inputs.single_player_probe == 'unlock' || inputs.single_player_probe == 'primalist' || inputs.single_player_probe == 'update') && '1' || '' }}\n", workflow)
+        self.assertIn("  COH_PROBE_VARIANT: ${{ inputs.single_player_probe == 'true-plain' && 'plain' || inputs.single_player_probe == 'true-team' && 'team' || "
+                      "inputs.single_player_probe == 'true-trial' && 'trial' || inputs.single_player_probe == 'true-nogift' && 'nogift' || '' }}\n", workflow)
+        self.assertEqual(sorted(host.PROBE_VARIANTS), ['', 'nogift', 'plain', 'team', 'trial'])
+        known = {option.split('=', 1)[0] for option in host.SOLO_PLAY_OPTIONS + host.FIRST_SESSION_OPTIONS}
+        for name, sessions in host.PROBE_VARIANTS.items():
+            self.assertEqual(sorted(sessions), ['creation', 'reopen'], name)
+            self.assertLessEqual(set(sessions['creation']) | set(sessions['reopen']), known, name)
+            self.assertNotIn('COH_RESPAWN_WAIT', sessions['creation'] + sessions['reopen'], name)      # as the app by default, in every variant
+        self.assertLessEqual(set(host.PROBE_OPTION_NEEDS) | set(host.PROBE_OPTION_NEEDS.values()), known)
+        with patch.dict(os.environ, {host.PROBE_VARIANT_ENV: ''}):
+            self.assertEqual(host.probe_omissions(), {'creation': frozenset(), 'reopen': frozenset()})     # a chain's own stage: the whole probe
+        with patch.dict(os.environ, {host.PROBE_VARIANT_ENV: 'plain'}):
+            plain = host.probe_omissions()
+        # An option goes with the option the guest needs for it.
+        self.assertEqual(plain, {'creation': frozenset(), 'reopen': frozenset({'COH_SOLO_TASK_FORCES', 'COH_TEAMMATES', 'COH_TEAMMATES_SELFTEST',
+                                                                               'COH_ACCOLADES_SELFTEST', 'COH_UNEARNED_GIFT'})})
+        with patch.dict(os.environ, {host.PROBE_VARIANT_ENV: 'nogift'}):
+            self.assertEqual(host.probe_omissions()['creation'], frozenset({'COH_UNEARNED_GIFT'}))
+        with patch.dict(os.environ, {host.PROBE_VARIANT_ENV: 'team'}):
+            self.assertEqual(host.probe_omissions()['reopen'], frozenset({'COH_ACCOLADES_SELFTEST', 'COH_UNEARNED_GIFT'}))
+        with patch.dict(os.environ, {host.PROBE_VARIANT_ENV: 'trial'}):
+            self.assertEqual(host.probe_omissions()['reopen'], frozenset({'COH_SOLO_TASK_FORCES', 'COH_TEAMMATES', 'COH_TEAMMATES_SELFTEST'}))
+        for value in ('Plain', 'all', 'plain,team', '1'):
+            with patch.dict(os.environ, {host.PROBE_VARIANT_ENV: value}), self.assertRaisesRegex(Exception, 'COH_PROBE_VARIANT must be empty or one of'):
+                host.probe_omissions()
+        # The named options leave a command; every other word stays where it was.
+        command = ['proot', '-b', '/a=b:/c', 'COH_SOFT_SERVER_CHECKS=1', 'COH_TEAMMATES=1', 'COH_TEAMMATES_SELFTEST=1', 'COH_RESPAWN_WAIT=600',
+                   'COH_ACCOLADES_SELFTEST=1', 'COH_SOLO_TASK_FORCES=1', '/usr/bin/python3', '/opt/coh/x.py', '--name=COH_TEAMMATES']
+        self.assertEqual(host.without_options(command, plain['reopen']),
+                         ['proot', '-b', '/a=b:/c', 'COH_SOFT_SERVER_CHECKS=1', 'COH_RESPAWN_WAIT=600', '/usr/bin/python3', '/opt/coh/x.py', '--name=COH_TEAMMATES'])
+        self.assertEqual(host.without_options(command, frozenset()), command)
+        self.assertEqual(host.probe_session_switches(False, plain['reopen']),
+                         (['ARMPORT_RESPAWN_WAIT'], ['ARMPORT_ACCOLADES_SELFTEST', 'ARMPORT_RESPAWN_SELFTEST', 'ARMPORT_SOLO_TASK_FORCES', 'ARMPORT_TEAMMATES',
+                                                     'ARMPORT_TEAMMATES_SELFTEST', 'ARMPORT_UNEARNED_GIFT']))
+        self.assertEqual(host.probe_session_switches(True, frozenset({'COH_UNEARNED_GIFT'})),
+                         (list(host.SOLO_PLAY_SWITCHES) + ['ARMPORT_RESPAWN_SELFTEST'], ['ARMPORT_UNEARNED_GIFT']))
+        # A plain saved-hero session: only the wait reached the zone servers, nothing was tried, and the
+        # login pass still took the power the hero came with (the pass says so without the self-test).
+        ghoul = 'Inherent.Inherent.Event_Ghoul'
+        session = {'character_reopen': {'solo_play': {'supported_by_the_server': True, 'soft_checks_requested': True, 'respawn_wait_seconds_requested': 600,
+                                                      'applied': ['ARMPORT_SOFT_DEVASSERT', 'ARMPORT_RESPAWN_WAIT']}},
+                   'character_zoning': {'launch_history': {'generations': [
+                       {'solo_play': {'teammates_made': 0, 'respawn_wait_seconds': 600, 'respawn_held_most': 37, 'unearned_removals': 1,
+                                      'unearned_removals_last': [{'db_id': 3, 'powers': 1, 'first': ghoul}]}}]}}}
+        self.assertEqual(host.require_solo_play(session, True, True, left_out=plain['reopen'])['supported_by_the_server'], True)
+        import copy
+        for change, message in ((lambda v: v['character_reopen']['solo_play']['applied'].append('ARMPORT_TEAMMATES'), 'were not given the switches'),
+                                (lambda v: v['character_reopen']['solo_play']['applied'].remove('ARMPORT_RESPAWN_WAIT'), 'was not given it'),
+                                (lambda v: v['character_zoning']['launch_history']['generations'][0]['solo_play'].update(unearned_removals_last=[]),
+                                 'took a power that came with the account from a saved hero'),
+                                (lambda v: v['character_zoning']['launch_history']['generations'][0]['solo_play'].update(respawn_wait_seconds=None),
+                                 'ran with the respawn wait')):
+            other = copy.deepcopy(session); change(other)
+            with self.subTest(message=message), self.assertRaisesRegex(Exception, message):
+                host.require_solo_play(other, True, True, left_out=plain['reopen'])
+        nothing_given = copy.deepcopy(session)
+        nothing_given['character_zoning']['launch_history']['generations'][0]['solo_play'].update(unearned_removals=0, unearned_removals_last=[])
+        self.assertEqual(host.require_solo_play(nothing_given, True, True, left_out=plain['reopen'], saved_with_gift=False)['applied'],
+                         ['ARMPORT_SOFT_DEVASSERT', 'ARMPORT_RESPAWN_WAIT'])
+        # Only the single-player probe has variants.
+        source = (ROOT / 'armport/app/interactive_host.py').read_text()
+        self.assertIn("        else:\n            require(not any(left_out.values()), PROBE_VARIANT_ENV + ' needs the single-player probe')\n", source)
+        self.assertIn("            if any(left_out.values()):\n                result['probe_left_out'] = {session: sorted(names) for session, names in left_out.items()}\n", source)
 
 
 HARNESS = r'''
@@ -1778,13 +1938,14 @@ UNEARNED_HARNESS = r"""
 #define LOG_ENTITY 0
 #define LOG_LEVEL_IMPORTANT 0
 #define LOG_ENT(e, a, b, c, ...) logged++
-typedef enum AccessLevel { ACCESS_USER = 0, ACCESS_VENDORS = 1 } AccessLevel;
+typedef enum AccessLevel { ACCESS_USER = 0, ACCESS_VENDORS = 1, ACCESS_DEBUG = 9 } AccessLevel;
 typedef struct BasePowerSet { const char *name; } BasePowerSet;
 typedef struct BasePower { const char *pchFullName; const char *pchName; int bAutoIssue; const char **ppchBuyRequires; const BasePowerSet *psetParent; } BasePower;
 typedef struct Power { const BasePower *ppowBase; int finalized; } Power;
 typedef struct PowerSet { const BasePowerSet *psetBase; Power **ppPowers; } PowerSet;
-typedef struct Character { PowerSet **ppPowerSets; struct Entity *entParent; } Character;
-typedef struct Entity { int db_id; AccessLevel access_level; Character *pchar; } Entity;
+typedef struct PowerRef { int build; Power *power; } PowerRef;
+typedef struct Character { PowerSet **ppPowerSets; struct Entity *entParent; int iCurBuild; } Character;
+typedef struct Entity { int db_id; AccessLevel access_level; Character *pchar; PowerRef **powerDefChange; } Entity;
 static int logged, accolade_switch, vendor_switch = 1, flag_granted, levels_seen[8], levels_count, g_PowerDictionary;
 static int ea_size(void **array) { int n = 0; while (array && array[n]) n++; return n; }
 #define eaSize(handle) ea_size((void **)*(handle))
@@ -1794,6 +1955,14 @@ static void **ea_push(void **array, void *item)
     array = realloc(array, sizeof(void *) * (n + 2));
     array[n] = item; array[n + 1] = NULL;
     return array;
+}
+/* the queue of power changes the server sends its client: one entry tells the client of a power */
+#define eaPush(handle, item) (*(void ***)(handle) = ea_push(*(void ***)(handle), (item)))
+static PowerRef *powerRef_CreateFromPower(int build, Power *power)
+{
+    PowerRef *made = calloc(1, sizeof(PowerRef));
+    made->build = build; made->power = power;
+    return made;
 }
 static FILE *fileGetStdout(void) { return stdout; }
 int armport_accolade_powers(void) { return accolade_switch; }
@@ -1919,13 +2088,13 @@ int main(int argc, char **argv)
         for (i = 0; i < CATALOGUE; i++)
             CHECK((character_OwnsPower(e->pchar, &catalogue[i]) != NULL) == !(i == 0 || i == 1 || i >= 8));
         CHECK(held(e) == 6 && logged == 1 && levels_count == 0 && e->access_level == ACCESS_USER);
-        armportUnearnedLogin(e);                                 /* again: nothing left to take, no line */
+        armportUnearnedLogin(e);                              /* again: nothing left to take, no line */
         CHECK(held(e) == 6 && logged == 1);
         /* a hero with none of them: nothing happens */
         e = hero(8); give(e->pchar, &catalogue[5]);
         armportUnearnedLogin(e);
         CHECK(held(e) == 1 && logged == 1);
-        /* a hero with no power set at all */
+        /* a hero with no power set at all, at its first login */
         e = hero(9);
         armportUnearnedLogin(e);
         CHECK(held(e) == 0 && logged == 1);
@@ -1940,16 +2109,32 @@ int main(int argc, char **argv)
     }
     if (strcmp(mode, "selftest") == 0)
     {
-        /* the hero has no such power and the account no such flag: the trial gives one and the pass takes it */
+        /* As CI plays it. With ARMPORT_UNEARNED_GIFT=1 (the session that makes the hero): the first login
+           pass gives the power, the client is told, and no pass of that session takes anything. Without it
+           (the next session): nothing is given, and a hero that comes with the power loses it. */
+        int gift = getenv("ARMPORT_UNEARNED_GIFT") != NULL && strcmp(getenv("ARMPORT_UNEARNED_GIFT"), "1") == 0;
+        int trial = getenv("ARMPORT_ACCOLADES_SELFTEST") != NULL && strcmp(getenv("ARMPORT_ACCOLADES_SELFTEST"), "1") == 0;
+        gift = gift && trial;
         e = hero(7); give(e->pchar, &catalogue[5]);
         armportUnearnedLogin(e);
-        CHECK(held(e) == 1 && !character_OwnsPower(e->pchar, &catalogue[0]) && e->access_level == ACCESS_USER);
+        CHECK(e->access_level == ACCESS_USER && held(e) == (gift ? 2 : 1));
+        CHECK((character_OwnsPower(e->pchar, &catalogue[0]) != NULL) == gift && eaSize(&e->powerDefChange) == gift);
+        if (gift)
+            CHECK(e->powerDefChange[0]->power == character_OwnsPower(e->pchar, &catalogue[0]) && e->powerDefChange[0]->power->finalized == 1);
         printf("LEVELS %d %d\n", levels_count, levels_seen[0]);
-        /* a hero that already has it: not bought again */
-        e = hero(8); give(e->pchar, &catalogue[0]);
-        armportUnearnedLogin(e);
-        CHECK(held(e) == 0);
+        armportUnearnedLogin(e);                                /* the same login's second pass */
+        CHECK(held(e) == (gift ? 2 : 1) && eaSize(&e->powerDefChange) == gift && e->access_level == ACCESS_USER);
         printf("LEVELS %d\n", levels_count);
+        /* a hero that comes with the power and with another one that came with the account */
+        e = hero(8); give(e->pchar, &catalogue[5]); give(e->pchar, &catalogue[0]); give(e->pchar, &catalogue[1]);
+        armportUnearnedLogin(e);
+        CHECK(held(e) == (gift ? 3 : 1) && eaSize(&e->powerDefChange) == 0);
+        printf("LEVELS %d\n", levels_count);
+        /* a hero of the local server, which gives every hero access level 9: that level is not touched */
+        e = hero(9); e->access_level = ACCESS_DEBUG; give(e->pchar, &catalogue[5]);
+        armportUnearnedLogin(e);
+        CHECK(e->access_level == ACCESS_DEBUG && held(e) == (gift ? 2 : 1) && eaSize(&e->powerDefChange) == gift);
+        printf("LEVELS %d %d\n", levels_count, levels_seen[(levels_count + 7) & 7]);
         printf(failures ? "FAILED\n" : "OK selftest\n");
         return failures != 0;
     }
@@ -1958,7 +2143,7 @@ int main(int argc, char **argv)
         accolade_switch = 1;
         e = hero(7);
         armportUnearnedLogin(e);
-        CHECK(held(e) == 0 && levels_count == 0);
+        CHECK(held(e) == 0 && levels_count == 0 && eaSize(&e->powerDefChange) == 0);
         printf(failures ? "FAILED\n" : "OK selftest-experimental\n");
         return failures != 0;
     }
@@ -2031,7 +2216,7 @@ class ThePowersThatCameWithTheAccount(unittest.TestCase):
 
     def test_the_functions_compile_without_a_warning(self):
         self.assertEqual(self.warnings, '')
-        for name in ('static int armportAccoladesSelftest(void)', 'static void armportUnearnedLogin(Entity *e)',
+        for name in ('static int armportAccoladesSelftest(void)', 'static void armportUnearnedLogin(Entity *e)', 'static int armportUnearnedGift(void)',
                      '#define ARMPORT_UNEARNED_SELFTEST_POWER "Inherent.Inherent.Event_Ghoul"', '#define ARMPORT_UNEARNED_MOST 64'):
             self.assertIn(name, self.block)
 
@@ -2067,30 +2252,79 @@ class ThePowersThatCameWithTheAccount(unittest.TestCase):
                          ['ARMPORT_UNEARNED_V1 removed db_id=7 powers=8 first=Inherent.Inherent.Event_Ghoul'])
         self.ok('many')
 
-    def test_the_self_test_gives_one_to_a_hero_whose_account_has_no_such_flag_and_the_pass_takes_it(self):
+    def test_ci_gives_one_in_the_session_that_makes_the_hero_and_the_next_sessions_pass_takes_it(self):
         import character_zoning as zoning
+        ghoul = 'Inherent.Inherent.Event_Ghoul'
+        # The session that makes the hero: the trial's switch and the gift's.
+        out = self.ok('selftest', ARMPORT_ACCOLADES_SELFTEST='1', ARMPORT_UNEARNED_GIFT='1')
+        self.assertEqual([line for line in out.splitlines() if line.startswith('ARMPORT_UNEARNED_V1')],
+                         ['ARMPORT_UNEARNED_V1 selftest db_id=7 power=%s known=1 owned=0 unearned=1' % ghoul,
+                          'ARMPORT_UNEARNED_V1 gift db_id=7 power=%s owned=1 given=1' % ghoul,
+                          # the same login's second pass: held, not given again, and nothing taken
+                          'ARMPORT_UNEARNED_V1 selftest db_id=7 power=%s known=1 owned=1 unearned=1' % ghoul,
+                          'ARMPORT_UNEARNED_V1 gift db_id=7 power=%s owned=1 given=0' % ghoul,
+                          # nor from a hero that comes with such powers
+                          'ARMPORT_UNEARNED_V1 selftest db_id=8 power=%s known=1 owned=1 unearned=1' % ghoul,
+                          'ARMPORT_UNEARNED_V1 gift db_id=8 power=%s owned=1 given=0' % ghoul,
+                          'ARMPORT_UNEARNED_V1 selftest db_id=9 power=%s known=1 owned=0 unearned=1' % ghoul,
+                          'ARMPORT_UNEARNED_V1 gift db_id=9 power=%s owned=1 given=1' % ghoul])
+        # A hero without an access level: its one purchase was made with the level raised (the engine refuses
+        # it otherwise), and the level is back. A hero of the local server (level 9): bought at its own level.
+        self.assertEqual([line for line in out.splitlines() if line.startswith('LEVELS')], ['LEVELS 1 1', 'LEVELS 1', 'LEVELS 1', 'LEVELS 2 9'])
+        read = zoning.solo_play_lines(bytearray(out.encode()))
+        self.assertEqual((read['unearned_gifts'], read['unearned_gifts_given'], read['unearned_gifts_last'][0], read['unearned_removals'],
+                          read['unearned_selftests_after']),
+                         (4, 2, {'db_id': 7, 'power': ghoul, 'owned': True, 'given': True}, 0, []))
+        # The next session, without the gift: nothing is given, and the hero that comes with the powers loses them.
         out = self.ok('selftest', ARMPORT_ACCOLADES_SELFTEST='1')
         self.assertEqual([line for line in out.splitlines() if line.startswith('ARMPORT_UNEARNED_V1')],
-                         ['ARMPORT_UNEARNED_V1 selftest db_id=7 power=Inherent.Inherent.Event_Ghoul known=1 owned=1 unearned=1',
-                          'ARMPORT_UNEARNED_V1 removed db_id=7 powers=1 first=Inherent.Inherent.Event_Ghoul',
+                         ['ARMPORT_UNEARNED_V1 selftest db_id=7 power=%s known=1 owned=0 unearned=1' % ghoul,
                           'ARMPORT_UNEARNED_V1 after db_id=7 owned=0',
-                          'ARMPORT_UNEARNED_V1 selftest db_id=8 power=Inherent.Inherent.Event_Ghoul known=1 owned=1 unearned=1',
-                          'ARMPORT_UNEARNED_V1 removed db_id=8 powers=1 first=Inherent.Inherent.Event_Ghoul',
-                          'ARMPORT_UNEARNED_V1 after db_id=8 owned=0'])
-        # The purchase was made with the access level raised (the engine refuses it otherwise), once, and the level is back.
-        self.assertEqual([line for line in out.splitlines() if line.startswith('LEVELS')], ['LEVELS 1 1', 'LEVELS 1'])
+                          'ARMPORT_UNEARNED_V1 selftest db_id=7 power=%s known=1 owned=0 unearned=1' % ghoul,
+                          'ARMPORT_UNEARNED_V1 after db_id=7 owned=0',
+                          'ARMPORT_UNEARNED_V1 selftest db_id=8 power=%s known=1 owned=1 unearned=1' % ghoul,
+                          'ARMPORT_UNEARNED_V1 removed db_id=8 powers=2 first=%s' % ghoul,
+                          'ARMPORT_UNEARNED_V1 after db_id=8 owned=0',
+                          'ARMPORT_UNEARNED_V1 selftest db_id=9 power=%s known=1 owned=0 unearned=1' % ghoul,
+                          'ARMPORT_UNEARNED_V1 after db_id=9 owned=0'])
+        self.assertEqual([line for line in out.splitlines() if line.startswith('LEVELS')], ['LEVELS 0 0', 'LEVELS 0', 'LEVELS 0', 'LEVELS 0 0'])
         read = zoning.solo_play_lines(bytearray(out.encode()))
-        self.assertEqual((read['unearned_removals'], read['unearned_powers_removed'], len(read['unearned_selftests']), len(read['unearned_selftests_after'])),
-                         (2, 2, 2, 2))
-        self.assertTrue(all(test['known'] and test['owned'] and test['unearned'] for test in read['unearned_selftests']))
+        self.assertEqual((read['unearned_removals'], read['unearned_powers_removed'], read['unearned_gifts'], read['unearned_gifts_given'], read['unearned_gifts_last']),
+                         (1, 2, 0, 0, []))
+        self.assertTrue(all(test['known'] and test['unearned'] for test in read['unearned_selftests']))
+        self.assertEqual([test['owned'] for test in read['unearned_selftests']], [False, False, True, False])
         self.assertFalse(any(row['owned'] for row in read['unearned_selftests_after']))
-        self.assertEqual(read['unearned_removals_last'][0], {'db_id': 7, 'powers': 1, 'first': 'Inherent.Inherent.Event_Ghoul'})
-        # Without the variable nothing is given: no line at all. With the experimental option nothing is tried.
-        for environment in ({}, {'ARMPORT_ACCOLADES_SELFTEST': '0'}, {'ARMPORT_ACCOLADES_SELFTEST': '11'}):
+        self.assertEqual(read['unearned_removals_last'][0], {'db_id': 8, 'powers': 2, 'first': ghoul})
+        # Without the trial's switch nothing is said and nothing is given, whatever the gift's switch says:
+        # only the pass itself, which takes what the hero came with (as on a device).
+        for environment in ({}, {'ARMPORT_ACCOLADES_SELFTEST': '0'}, {'ARMPORT_ACCOLADES_SELFTEST': '11'}, {'ARMPORT_UNEARNED_GIFT': '1'},
+                            {'ARMPORT_ACCOLADES_SELFTEST': 'yes', 'ARMPORT_UNEARNED_GIFT': '1'}):
             done = self.run_harness('selftest', **environment)
             self.assertEqual([line for line in done.stdout.splitlines() if line.startswith('ARMPORT_UNEARNED_V1')],
-                             ['ARMPORT_UNEARNED_V1 removed db_id=8 powers=1 first=Inherent.Inherent.Event_Ghoul'], environment)
-        out = self.ok('selftest-experimental', ARMPORT_ACCOLADES_SELFTEST='1')
+                             ['ARMPORT_UNEARNED_V1 removed db_id=8 powers=2 first=%s' % ghoul], environment)
+            self.assertIn('OK selftest', done.stdout, environment)
+        # A gift's switch that is not exactly "1" gives nothing.
+        for value in ('0', '11', 'yes', ''):
+            done = self.run_harness('selftest', ARMPORT_ACCOLADES_SELFTEST='1', ARMPORT_UNEARNED_GIFT=value)
+            self.assertNotIn('ARMPORT_UNEARNED_V1 gift', done.stdout, value)
+            self.assertIn('OK selftest', done.stdout, value)
+        # The gift is given as the game gives a power by itself, the client is told of it, and the function
+        # leaves before the pass: nothing is taken in the session that gives.
+        gift = self.block[self.block.index('        if (tried && armportUnearnedGift())\n'):]
+        gift = gift[:gift.index('    sets = eaSize(&e->pchar->ppPowerSets);')]
+        self.assertIn('                    power_LevelFinalize(ppow);\n'
+                      '                    eaPush(&e->powerDefChange, powerRef_CreateFromPower(e->pchar->iCurBuild, ppow));\n', gift)
+        self.assertIn('            return;        // nothing is taken in the session that gives\n', gift)
+        self.assertNotIn('character_RemoveBasePower', gift)
+        stock = ROOT / 'upstream/ouroboros'
+        if (stock / 'Common/entity/character_base.c').is_file():       # the game's own automatic grant, in the same words
+            self.assertRegex((stock / 'Common/entity/character_base.c').read_text(errors='replace'),
+                             r'ppow = character_BuyPower\(p, pset, ppowBase, 0\);\s*if\(ppow\)\s*\{\s*power_LevelFinalize\(ppow\);\s*#if SERVER\s*'
+                             r'eaPush\(&p->entParent->powerDefChange, powerRef_CreateFromPower\(p->iCurBuild, ppow\)\);')
+        # Three callers, each before the accolades' pass.
+        whole = patched_pnpc()
+        self.assertEqual(whole.count('armportUnearnedLogin(e);'), 3)
+        out = self.ok('selftest-experimental', ARMPORT_ACCOLADES_SELFTEST='1', ARMPORT_UNEARNED_GIFT='1')
         self.assertNotIn('ARMPORT_UNEARNED_V1', out)
 
     def test_the_game_gives_none_by_itself_or_by_a_reward_table_and_the_pass_runs_at_every_login(self):
@@ -2121,8 +2355,9 @@ class ThePowersThatCameWithTheAccount(unittest.TestCase):
             self.assertRegex((stock / 'character_base.c').read_text(errors='replace'),
                              r'p->entParent->access_level == 0 &&\s*\(strnicmp\(ppowBase->pchName, "prestige", 8\) != 0\) &&[^\n]*\n\s*'
                              r'!character_IsAllowedToHavePowerHypothetically\(p, ppowBase\)\)')
-        self.assertIn('            e->access_level = ACCESS_VENDORS;\n            pset = character_BuyPowerSet(e->pchar, tried->psetParent);\n'
-                      '            ppow = pset ? character_BuyPower(e->pchar, pset, tried, 0) : NULL;\n            e->access_level = kept;\n', self.block)
+        self.assertIn('                if (kept == ACCESS_USER)\n                    e->access_level = ACCESS_VENDORS;\n'
+                      '                pset = character_BuyPowerSet(e->pchar, tried->psetParent);\n'
+                      '                ppow = pset ? character_BuyPower(e->pchar, pset, tried, 0) : NULL;\n                e->access_level = kept;\n', self.block)
         # Image of the Well Pet is the vendor's: in the list both sides ask and in the vendor's table of pets.
         self.assertIn('+    "Inherent.Inherent.prestige_Wellemental_Pet",', parts[producer.ACCOUNTDATA])
         self.assertIn('+    { 2, "Inherent.Inherent.prestige_Wellemental_Pet" },', parts[producer.PNPC])
@@ -2150,7 +2385,7 @@ typedef Vec3 Mat4[4];
 typedef struct Entity { Mat4 mat; } Entity;
 typedef enum EGState { EG_ASLEEP, EG_AWAKE, EG_WORKING, EG_INACTIVE, EG_ACTIVE, EG_COMPLETED, EG_OFF } EGState;
 typedef struct SpawnDef { int deprecated, respawnTimer, flags; const char *createOnObjectiveComplete; } SpawnDef;
-typedef struct EncounterActiveInfo { Entity **ents; const SpawnDef *spawndef; } EncounterActiveInfo;
+typedef struct EncounterActiveInfo { Entity **ents; const SpawnDef *spawndef; long long whokilledme; } EncounterActiveInfo;
 typedef struct EncounterGroup
 {
     EGState state;
@@ -2217,23 +2452,25 @@ static EncounterGroup *group_at(int index, F32 x)
     g_encountergroups.storage = groups;
     return group;
 }
-/* as EncounterComplete leaves a group (with success: its enemies are gone), then EncounterClose once its bodies are gone */
-static void complete(EncounterGroup *group, const SpawnDef *def, int success)
+/* as EncounterComplete leaves a group, then EncounterClose once its bodies are gone. killer: who struck down the
+   group's last enemy (EncounterEntDied), 0 when no enemy of the group fell to an attack */
+static void complete(EncounterGroup *group, const SpawnDef *def, int success, long long killer)
 {
     if (!group->active) { group->active = calloc(1, sizeof(EncounterActiveInfo)); group->active->spawndef = def; }
+    if (killer) group->active->whokilledme = killer;
     group->state = EG_COMPLETED;
     group->respawnTime = (def && def->respawnTimer != -1) ? clock_seconds + (U32)def->respawnTimer : 0;
     group->conquered = 1;
     armportRespawnDefeated(group, success);
 }
-static void defeat(EncounterGroup *group, const SpawnDef *def) { complete(group, def, 1); }
+static void defeat(EncounterGroup *group, const SpawnDef *def) { complete(group, def, 1, 77); }
 static void close_group(EncounterGroup *group) { group->state = EG_OFF; group->conquered = 1; free(group->active); group->active = NULL; }
 static void all_checks(void) { EncounterCheckCleanup(0, 1); EncounterStartAuto(0, 1); }
 int main(int argc, char **argv)
 {
     static const SpawnDef plain = { 0, -1, 0, NULL }, timed = { 0, 20, 0, NULL };
     const char *mode = argc > 1 ? argv[1] : "";
-    EncounterGroup *far_group, *timer_group, *alive, *empty, *auto_group, *failed;
+    EncounterGroup *far_group, *timer_group, *alive, *empty, *auto_group, *failed, *bystanders;
     int i;
     if (strcmp(mode, "value") == 0)
     {
@@ -2249,14 +2486,17 @@ int main(int argc, char **argv)
         empty = group_at(3, 5300);              /* rolled empty: off, never defeated */
         auto_group = group_at(4, 5400);         /* an auto-start group (a police drone) */
         failed = group_at(5, 5500);             /* only failed: its victim fell, its enemies stand; its own timer */
+        bystanders = group_at(6, 5600);         /* nobody to fight: the game completes it "with success" the moment it stands */
         auto_group->autostart = 1; auto_group->hasautospawn = 1;
         alive->state = EG_WORKING; alive->active = calloc(1, sizeof(EncounterActiveInfo)); alive->active->spawndef = &plain;
         empty->state = EG_OFF; empty->conquered = 1;
         defeat(far_group, &plain); close_group(far_group);
         defeat(timer_group, &timed);
         defeat(auto_group, &plain); close_group(auto_group);
-        complete(failed, &timed, 0);
+        complete(failed, &timed, 0, 0);
         CHECK(failed->armportDefeatedAt == 0 && failed->respawnTime == clock_seconds + 20 && !armportRespawnHeld(failed));
+        complete(bystanders, &timed, 1, 0);
+        CHECK(bystanders->armportDefeatedAt == 0 && bystanders->respawnTime == clock_seconds + 20 && !armportRespawnHeld(bystanders));
         printf("DEFEATED wait=%d held=%d timer_at=%u\n", wait, armportRespawnHeld(far_group), timer_group->respawnTime - clock_seconds);
         /* the game's own checks, right away and for the whole wait: the two defeated groups stay as they are */
         for (i = 0; i <= (wait ? wait - 1 : 0); i += wait > 60 ? 37 : 1)
@@ -2268,12 +2508,12 @@ int main(int argc, char **argv)
                 CHECK(far_group->state == EG_OFF && timer_group->state == EG_COMPLETED && timer_group->respawnTime >= 800000000u + (U32)wait);
         }
         few = 0;
-        printf("DURING far=%d timer=%d alive=%d empty=%d auto=%d failed=%d cleanups=%d\n", far_group->state, timer_group->state, alive->state,
-               empty->state, auto_group->state, failed->state, cleanups);
+        printf("DURING far=%d timer=%d alive=%d empty=%d auto=%d failed=%d bystanders=%d cleanups=%d\n", far_group->state, timer_group->state,
+               alive->state, empty->state, auto_group->state, failed->state, bystanders->state, cleanups);
         /* a failure after the success (the game sets the group's own timer again, 20 seconds from now)
            does not start the wait again and does not end it early */
         clock_seconds = 800000000u + (U32)(wait > 100 ? 100 : 0);
-        complete(timer_group, &timed, 0);
+        complete(timer_group, &timed, 0, 0);
         CHECK(!wait || (timer_group->armportDefeatedAt == 800000000u && timer_group->respawnTime == 800000000u + (U32)wait));
         CHECK(wait || timer_group->respawnTime == clock_seconds + 20);
         /* the wait is over */
@@ -2288,7 +2528,7 @@ int main(int argc, char **argv)
         /* defeated again: a new wait from that moment; and a success after a failure counts from the success */
         far_group->state = EG_WORKING; defeat(far_group, &plain);
         CHECK(!wait || (far_group->armportDefeatedAt == clock_seconds && armportRespawnHeld(far_group)));
-        failed = group_at(5, 5500); complete(failed, &timed, 0); clock_seconds += 50; complete(failed, &timed, 1);
+        failed = group_at(5, 5500); complete(failed, &timed, 0, 0); clock_seconds += 50; complete(failed, &timed, 1, 77);
         CHECK(!wait || (failed->armportDefeatedAt == clock_seconds && failed->respawnTime == clock_seconds + (U32)wait && armportRespawnHeld(failed)));
         printf(failures ? "FAILED\n" : "OK street\n");
         return failures != 0;
@@ -2393,8 +2633,9 @@ class TheRespawnWait(unittest.TestCase):
         # completed (5). A group left alive (2) is put to sleep and one that rolled empty (6) is made
         # ready as before (0), and an auto-start group is not held.
         self.assertEqual(lines[0], 'DEFEATED wait=600 held=1 timer_at=600')
-        # ... and a group that only failed (enemies standing) is cleaned as before once the hero has left (0).
-        self.assertRegex(lines[1], r'^DURING far=6 timer=5 alive=0 empty=0 auto=[02] failed=0 cleanups=\d+$')
+        # ... and a group that only failed (enemies standing), or one of bystanders that the game completed
+        # "with success" without a fight, is cleaned as before once the hero has left (0).
+        self.assertRegex(lines[1], r'^DURING far=6 timer=5 alive=0 empty=0 auto=[02] failed=0 bystanders=0 cleanups=\d+$')
         # Once it is over the game's own check makes the closed one ready and cleans the completed one.
         self.assertRegex(lines[2], r'^AFTER far=0 timer=0 cleanups=\d+$')
         self.assertEqual(lines[-1], 'OK street')
@@ -2404,7 +2645,7 @@ class TheRespawnWait(unittest.TestCase):
             lines = self.ok('street', **environment)
             self.assertEqual(lines[0], 'DEFEATED wait=0 held=0 timer_at=20', environment)
             # The first check wakes the closed group and cleans the completed one, as the game always did.
-            self.assertRegex(lines[1], r'^DURING far=0 timer=0 alive=0 empty=0 auto=[02] failed=0 cleanups=\d+$')
+            self.assertRegex(lines[1], r'^DURING far=0 timer=0 alive=0 empty=0 auto=[02] failed=0 bystanders=0 cleanups=\d+$')
         # ... and a map that is not a city zone is not touched with the switch on (it says so, once).
         self.assertEqual(self.ok('mission', ARMPORT_RESPAWN_WAIT='600'), ['ARMPORT_RESPAWN_V1 wait=600 groups=1 city=0', 'OK mission'])
         self.assertEqual(self.ok('mission'), ['OK mission'])
@@ -2469,17 +2710,24 @@ class TheRespawnWait(unittest.TestCase):
             self.assertLess(logic.index('if(!player_count){\n        return;\n    }'), logic.index('EncounterProcess();'))
             self.assertEqual(text.count('sizeof(EncounterGroup)'), 4)          # allocated, copied and counted in this file only
         self.assertIn('+    if (selftest == 1 && processtick >= 30)', part)
+        # Defeated: success, and an enemy of the group fell to somebody's attack (CI run 52705008836: 37 groups of
+        # bystanders in Atlas Park were "completed with success" within a minute of a hero who fought nothing).
+        self.assertIn('+    if (success && group->active && group->active->whokilledme)', part)
+        if stock.is_file():
+            died = text[text.index('static void EncounterEntDied(Entity* ent)'):]
+            self.assertIn('        if (EncounterIsEnemy(ent))\n            group->active->whokilledme = ent->pchar->erLastDamage;', died[:died.index('\n}\n')])
+            self.assertEqual(text.count('whokilledme = 0;'), 1)                # cleared where a group's new spawn is prepared
 
 
 DATA = ROOT / 'upstream/i24/data'
 
 
-def automatic_powers():
+def automatic_powers(folder=None):
     """{full name: the words of its BuyRequires} for every power the game gives by itself: the
     Inherent category's (and a power named Inherent), as the engine's loader marks them, and those
     the data mark AutoIssue."""
     found = {}
-    for path in sorted((DATA / 'defs/powers').glob('*.powers')):
+    for path in sorted((folder or DATA / 'defs/powers').glob('*.powers')):
         blocks = re.split(r'(?m)^Power (\S+)\s*$', path.read_text(encoding='latin-1'))
         for index in range(1, len(blocks), 2):
             name, body = blocks[index], blocks[index + 1]
@@ -2529,6 +2777,10 @@ class TheGameData(unittest.TestCase):
         self.assertEqual(used, {'auth>', 'productowned?'})
         other = {name.lower() for name in contract.OTHER_ACCOUNT_WORDS}
         self.assertEqual([name for name, words in self.automatic.items() if other & {word.lower() for word in words}], [])
+        # The app's own content (the Primalist archetype) has automatic powers too: two, and neither asks the account.
+        own = automatic_powers(ROOT / 'armport/content/single-player/data/defs/powers')
+        every = {name.lower() for name in contract.ACCOUNT_OPERANDS + contract.OTHER_ACCOUNT_WORDS}
+        self.assertEqual((len(own), [name for name, words in own.items() if every & {word.lower() for word in words}]), (2, []))
         # What the vendor holds beyond those 85: 24 powers a hero's own reward token opens, and one that is not automatic.
         beyond = sorted(name for name in self.vendor if name not in {key.lower() for key in self.asking})
         tokens = [name for name in beyond if 'tokenowned?' in {word.lower() for word in {key.lower(): words for key, words in self.automatic.items()}.get(name, [])}]

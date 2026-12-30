@@ -173,6 +173,24 @@ class InteractiveEvidence(unittest.TestCase):
                 {'epoch': 1, 'current_map_id': 101, 'host_seconds': 16.2}]}}
             self.assertEqual(host.failure_detail(evidence, work, observer)['stock_travel_resends'],
                              [str(item) for item in resends])
+            # 14.0.22 (runs 52705008836 and 52712463827: a client that stopped for minutes at its first frame in
+            # the world): the frame-rate windows that were not ordinary ones, and its words before the lost link.
+            self.assertEqual(detail['client_slow_windows'], {'windows': 9, 'slow': 3, 'first': [[0, 0.0, 5.0, None, None], [1, 1.0, 5.0, None, None],
+                                                                                                 [2, 2.0, 5.0, None, None]]})
+            self.assertNotIn('client_stdio_before_lost', detail)
+            stalled = (['ARMPORT_FRAME_RATE_V1 fps=9.02 frames=46 seconds=5.10 maxfps=9 menu=10'] * 4
+                       + ['GEO: Missing .geo file x.geo', 'ARMPORT_FRAME_RATE_V1 fps=0.01 frames=5 seconds=431.25 maxfps=9 menu=0',
+                          'ARMPORT_WORKER_V1 seconds=431.25 worker_sleeps=46 worker_spin_hits=92 cpu_user_ms=429870 cpu_kernel_ms=310',
+                          'quitToLogin: Lost connection to server',
+                          'ARMPORT_FRAME_RATE_V1 fps=9.02 frames=46 seconds=5.10 maxfps=9 menu=10'])
+            other = root / 'evidence-of-a-stall'
+            other.mkdir()
+            with zipfile.ZipFile(other / 'report.zip', 'w') as archive:
+                archive.writestr('client-evidence/armport_stdio.txt', '\n'.join(stalled))
+            stall = host.failure_detail(other, work, {'steps': []})
+            # ... with the processor time of that window: this client computed through it.
+            self.assertEqual(stall['client_slow_windows'], {'windows': 6, 'slow': 1, 'first': [[4, 0.01, 431.25, 429870, 310]]})
+            self.assertEqual(stall['client_stdio_before_lost'], ['GEO: Missing .geo file x.geo'])
             line = host.travel_input_line(observer, 'reopen')
             self.assertTrue(line.startswith('TRAVEL_INPUT_V1 {'))
             self.assertEqual(json.loads(line.split(' ', 1)[1]), {'format': 1, 'session': 'reopen', 'resends': resends,

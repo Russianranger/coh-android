@@ -985,6 +985,26 @@ def failure_detail(evidence, work, observer):
                 stdio = text('client-evidence/armport_stdio.txt')
                 if stdio is not None:
                     result['client_fps_tail'] = tail([l for l in stdio if l.startswith('ARMPORT_FRAME_RATE_V1')], 3)
+                    # 14.0.22 (runs 52705008836 and 52712463827: the client stopped for seven minutes at its first
+                    # frame in the world and the zone server dropped it): the frame-rate windows that were not
+                    # ordinary ones (longer than 8 s, or under 3 FPS), each with its place among all of them, and
+                    # the client's own words just before it found its connection gone.
+                    # Each with the processor time the client used in it (its worker line, patch 0116): a client
+                    # that computes for minutes and one that waits for minutes are different faults.
+                    places = [i for i, l in enumerate(stdio) if l.startswith('ARMPORT_FRAME_RATE_V1')]
+                    windows = [FAILURE_FRAME_WINDOW.search(stdio[i]) for i in places]
+                    slow = []
+                    for index, (place, m) in enumerate(zip(places, windows)):
+                        if m and (float(m.group(2)) > 8 or float(m.group(1)) < 3):
+                            used = next((w for w in (FAILURE_WORKER_TIME.search(l) for l in stdio[place + 1:place + 4]) if w), None)
+                            slow.append([index, float(m.group(1)), float(m.group(2))]
+                                        + ([int(used.group(1)), int(used.group(2))] if used else [None, None]))
+                    result['client_slow_windows'] = {'windows': len(windows), 'slow': len(slow), 'first': slow[:8]}
+                    lost = next((i for i, l in enumerate(stdio) if 'Lost connection to server' in l), None)
+                    if lost is not None:
+                        before = [l for l in stdio[max(0, lost - 400):lost]
+                                  if not l.startswith(('ARMPORT_FRAME_RATE_V1', 'ARMPORT_WORKER_V1'))]
+                        result['client_stdio_before_lost'] = tail(before, 10, 150)
                     unique = [l for i, l in enumerate(stdio) if not l.startswith('ARMPORT_FRAME_RATE_V1')
                               and (i == 0 or l != stdio[i - 1])]
                     result['client_stdio_tail'] = tail(unique, 6, 160)
@@ -1026,6 +1046,8 @@ def failure_detail(evidence, work, observer):
     return result
 
 
+FAILURE_WORKER_TIME = re.compile(r'^ARMPORT_WORKER_V1 seconds=[0-9.]{1,12} .*\bcpu_user_ms=([0-9]{1,12}) cpu_kernel_ms=([0-9]{1,12})')
+FAILURE_FRAME_WINDOW = re.compile(r'^ARMPORT_FRAME_RATE_V1 fps=([0-9]{1,4}(?:\.[0-9]{1,3})?) frames=[0-9]{1,6} seconds=([0-9]{1,6}(?:\.[0-9]{1,3})?)')
 ZONE_NOISE = re.compile(r"Can't connect to dbserver|^0x[0-9a-f]+:|\[DEBUG\]|ARMPORT_SERVER_METRICS_V1|^\s*$")
 ZONE_SIGNAL = re.compile(r'xfer|map ?ready|cookie|delink|MapFailed|MapNotRunning|Sending char|starting|'
                          r'connect|assert|error|\b101\b|Step [0-9]', re.I)
@@ -2056,11 +2078,63 @@ RESPAWN_WAIT_SECONDS = 600
 RESPAWN_WAIT_OPTION, RESPAWN_WAIT_SWITCH = 'COH_RESPAWN_WAIT=%d' % RESPAWN_WAIT_SECONDS, 'ARMPORT_RESPAWN_WAIT'
 VENDOR_POWERS = 110          # 14.0.22: the VIP Vendor's catalogue, with Image of the Well Pet
 SOLO_PLAY_OPTIONS = ('COH_SOLO_TASK_FORCES=1', 'COH_TEAMMATES=1', 'COH_TEAMMATES_SELFTEST=1', 'COH_ACCOLADES_SELFTEST=1',
-                     RESPAWN_WAIT_OPTION, 'COH_RESPAWN_SELFTEST=1')
+                     RESPAWN_WAIT_OPTION)
 SOLO_PLAY_SWITCHES = ('ARMPORT_SOLO_TASK_FORCES', 'ARMPORT_TEAMMATES', 'ARMPORT_TEAMMATES_SELFTEST', 'ARMPORT_ACCOLADES_SELFTEST',
-                      RESPAWN_WAIT_SWITCH, 'ARMPORT_RESPAWN_SELFTEST')
+                      RESPAWN_WAIT_SWITCH)
 SOFT_CHECKS_OPTION, SOFT_CHECKS_SWITCH = 'COH_SOFT_SERVER_CHECKS=1', 'ARMPORT_SOFT_DEVASSERT'
+# 14.0.22: only the session that makes the hero. Its zone servers try the respawn wait on one of their
+# groups, and they give the hero one power that came with the account, which it keeps: the hero is
+# saved with it, and the next session's login pass, without this, takes it from a saved hero, as an
+# update takes the seventeen from a hero of 14.0.21.
+UNEARNED_GIFT_OPTION, UNEARNED_GIFT_SWITCH = 'COH_UNEARNED_GIFT=1', 'ARMPORT_UNEARNED_GIFT'
+FIRST_SESSION_OPTIONS = ('COH_RESPAWN_SELFTEST=1', UNEARNED_GIFT_OPTION)
+FIRST_SESSION_SWITCHES = ('ARMPORT_RESPAWN_SELFTEST', UNEARNED_GIFT_SWITCH)
+# An option the guest gives its zone servers only with another one.
+PROBE_OPTION_NEEDS = {'COH_TEAMMATES_SELFTEST': 'COH_TEAMMATES', 'COH_RESPAWN_SELFTEST': 'COH_RESPAWN_WAIT',
+                      'COH_UNEARNED_GIFT': 'COH_ACCOLADES_SELFTEST'}
+# 14.0.22, diagnosis only (workflow choices true-plain, true-team, true-trial, true-nogift): the probe
+# with some of its options left out of one session, to find which of them a failing session needs
+# without another build. Three probe runs of the first 14.0.22 build lost their client at a saved
+# hero's entry (52705008836, 52712463827, 52724224853) and nothing on that build could tell the
+# options apart. A chain's own stage runs the whole probe ('').
+PROBE_VARIANT_ENV = 'COH_PROBE_VARIANT'
+PROBE_VARIANTS = {
+    '': {'creation': (), 'reopen': ()},
+    # The saved hero's session as one without the probe: its login pass takes the given power, nothing else is tried.
+    'plain': {'creation': (), 'reopen': ('COH_SOLO_TASK_FORCES', 'COH_TEAMMATES', 'COH_ACCOLADES_SELFTEST')},
+    # ... with task forces and teammates, without the accolade trial.
+    'team': {'creation': (), 'reopen': ('COH_ACCOLADES_SELFTEST',)},
+    # ... with the accolade trial, without task forces and teammates.
+    'trial': {'creation': (), 'reopen': ('COH_SOLO_TASK_FORCES', 'COH_TEAMMATES')},
+    # No power is given, so the saved hero's login pass has nothing to take; that session as one without the probe.
+    'nogift': {'creation': ('COH_UNEARNED_GIFT',), 'reopen': ('COH_SOLO_TASK_FORCES', 'COH_TEAMMATES', 'COH_ACCOLADES_SELFTEST')},
+}
 TEAMMATE_ROLES = ('Tank', 'Melee', 'Ranged', 'Support')
+
+
+def probe_omissions():
+    """The probe's options left out of each session (PROBE_VARIANTS), each with the options that need it."""
+    value = os.environ.get(PROBE_VARIANT_ENV, '')
+    require(value in PROBE_VARIANTS, PROBE_VARIANT_ENV + ' must be empty or one of ' + ', '.join(sorted(filter(None, PROBE_VARIANTS))))
+    result = {}
+    for session, names in PROBE_VARIANTS[value].items():
+        left_out = set(names)
+        left_out.update(option for option, needed in PROBE_OPTION_NEEDS.items() if needed in left_out)
+        result[session] = frozenset(left_out)
+    return result
+
+
+def without_options(command, left_out):
+    """The command without the environment options named (NAME of NAME=value)."""
+    return [word for word in command if not (isinstance(word, str) and '=' in word and word.split('=', 1)[0] in left_out)]
+
+
+def probe_session_switches(first_login, left_out=()):
+    """The zone-server switches a probe session must have been given, and those it must not have."""
+    options = SOLO_PLAY_OPTIONS + (FIRST_SESSION_OPTIONS if first_login else ())
+    switches = SOLO_PLAY_SWITCHES + (FIRST_SESSION_SWITCHES if first_login else ())
+    given = [switch for option, switch in zip(options, switches) if option.split('=', 1)[0] not in left_out]
+    return given, sorted(set(SOLO_PLAY_SWITCHES + FIRST_SESSION_SWITCHES) - set(given))
 
 
 def solo_play_requested():
@@ -2096,6 +2170,7 @@ def solo_play_lines(report):
              'vendor_pages': [],
              # 14.0.22 (a 14.0.21 report has none of these keys)
              'unearned_removals': 0, 'unearned_selftests': [], 'unearned_selftests_after': [], 'unearned_removals_last': [],
+             'unearned_gifts': 0, 'unearned_gifts_given': 0, 'unearned_gifts_last': [],
              'vendor_sweeps': 0, 'respawn_waits': [], 'respawn_selftests': [], 'respawn_held_most': 0}
     for row in rows:
         lines = row.get('solo_play') if isinstance(row, dict) else None
@@ -2111,10 +2186,13 @@ def solo_play_lines(report):
         # 14.0.21: the store's accolades (a 14.0.20 report has none of these keys).
         total['accolade_removals'] += lines.get('accolade_removals') or 0
         for key in ('accolade_selftests', 'accolade_selftests_after', 'accolade_removals_last', 'vendor_pages',
-                    'unearned_selftests', 'unearned_selftests_after', 'unearned_removals_last', 'respawn_selftests'):
+                    'unearned_selftests', 'unearned_selftests_after', 'unearned_removals_last', 'unearned_gifts_last',
+                    'respawn_selftests'):
             total[key] = (total[key] + [row for row in (lines.get(key) or []) if isinstance(row, dict)][:2])[:4]
         # 14.0.22: powers that came with the account, the vendor's second removal, the respawn wait.
         total['unearned_removals'] += lines.get('unearned_removals') or 0
+        total['unearned_gifts'] += lines.get('unearned_gifts') or 0
+        total['unearned_gifts_given'] += lines.get('unearned_gifts_given') or 0
         total['vendor_sweeps'] += lines.get('vendor_sweeps') or 0
         if type(lines.get('respawn_wait_seconds')) is int and lines['respawn_wait_seconds'] not in total['respawn_waits']:
             total['respawn_waits'] = (total['respawn_waits'] + [lines['respawn_wait_seconds']])[:4]
@@ -2139,11 +2217,16 @@ def solo_play_summary(report):
     return result
 
 
-def require_solo_play(report, wanted=False, lines_required=False):
-    """A session CI runs with the three options must have given its zone servers all the switches,
+def require_solo_play(report, wanted=False, lines_required=False, first_login=False, left_out=(), saved_with_gift=True):
+    """A session CI runs with the probe's options must have given its zone servers all their switches,
     and where it kept its zone servers' consoles (lines_required) the self-test must have recruited
     all four roles for a hero and each must have been made: character_CreateArenaPet with a
-    definition of the game data, on the real server, for a real hero."""
+    definition of the game data, on the real server, for a real hero.
+    first_login: the session in which the hero is made (FIRST_SESSION_OPTIONS). There the hero is
+    given a power that came with the account and keeps it; in a later session the login pass must
+    have taken it from the saved hero (14.0.22), unless no power was given (saved_with_gift).
+    left_out: the options a diagnosis run leaves out of this session (probe_omissions); nothing is
+    required of them, and their switches must not have reached a zone server."""
     record = solo_play_record(report)
     if isinstance(record, dict) and record.get('soft_checks_requested') and record.get('supported_by_the_server'):
         # Every session of the zoning flow asks for it, as the app does by default.
@@ -2160,50 +2243,82 @@ def require_solo_play(report, wanted=False, lines_required=False):
                 + json.dumps([record['respawn_wait_seconds_requested'], (said or {}).get('respawn_waits')]))
     if not wanted:
         return record
+    left_out = frozenset(left_out)
+    given, never = probe_session_switches(first_login, left_out)
+    applied = set(record.get('applied') or []) if isinstance(record, dict) else set()
     require(isinstance(record, dict) and record.get('supported_by_the_server') is True
-            and set(SOLO_PLAY_SWITCHES) <= set(record.get('applied') or []),
+            and set(given) <= applied and not (set(never) & applied),
             'This session was to run with solo task forces and teammates and its zone servers were not given the switches: '
             + json.dumps({key: (record or {}).get(key) for key in ('supported_by_the_server', 'applied', 'reason',
-                                                                    'teammates_reason', 'error_type')})[:400])
+                                                                    'teammates_reason', 'error_type')})[:400]
+            + ' expected ' + json.dumps(given) + ' and none of ' + json.dumps(never))
     lines = solo_play_lines(report)
     if lines_required or lines is not None:
-        require(isinstance(lines, dict) and any(test.get('roster') == 15 for test in lines['selftests']),
-                'No zone server recruited the four teammates for a hero (ARMPORT_TEAMMATE_V1 selftest): ' + json.dumps(lines)[:400])
-        require(lines['teammates_made'] >= len(TEAMMATE_ROLES) and set(lines['by_role']) == set(TEAMMATE_ROLES),
-                'The zone servers did not make a teammate of every role: ' + json.dumps(lines)[:400])
-        # 14.0.21: a hero was given a store accolade as an old version gave it (the badge and its
-        # power), and the login pass took both away again, on the real server.
-        require(any(test.get('known') and test.get('badge_owned') and test.get('power_owned') and not test.get('earned_owned')
-                    for test in lines['accolade_selftests'])
-                and any(row.get('badges', 0) >= 1 and row.get('powers', 0) >= 1 for row in lines['accolade_removals_last'])
-                and lines['accolade_selftests_after']
-                and not any(row.get('badge_owned') or row.get('power_owned') for row in lines['accolade_selftests_after']),
-                'No zone server took a store accolade from a hero (ARMPORT_ACCOLADES_V1): ' + json.dumps(
-                    {key: lines[key] for key in ('accolade_removals', 'accolade_selftests', 'accolade_selftests_after',
-                                                 'accolade_removals_last')})[:500])
-        # 14.0.21: every picture page of the VIP Vendor was built for a hero from the server's own
-        # powers: the home page, the teammates' and each list's (at least five lists), each inside the
-        # dialog's text and its eleven lines. How many powers have no icon of their own is reported, not required.
-        require(any(row.get('built', 0) >= 7 and 0 < row.get('longest', 0) < row.get('room', 0) <= 20000
-                    and row.get('powers', 0) >= VENDOR_POWERS and 0 < row.get('responses_most', 0) <= 11
-                    for row in lines['vendor_pages']),
-                "No zone server built the VIP Vendor's pages (ARMPORT_VIP_VENDOR_V1 pages): " + json.dumps(lines['vendor_pages'])[:400])
-        # 14.0.22: a hero was given a power that came with the account as 14.0.21 gave it (an inherent
-        # costume power whose condition asks for an account flag this account does not have), the
-        # server knew it for one, and the login pass took it away again, on the real server.
-        require(any(test.get('known') and test.get('owned') and test.get('unearned') for test in lines['unearned_selftests'])
-                and any(row.get('powers', 0) >= 1 for row in lines['unearned_removals_last'])
-                and lines['unearned_selftests_after'] and not any(row.get('owned') for row in lines['unearned_selftests_after']),
-                'No zone server took a power that came with the account from a hero (ARMPORT_UNEARNED_V1): ' + json.dumps(
-                    {key: lines[key] for key in ('unearned_removals', 'unearned_selftests', 'unearned_selftests_after',
-                                                 'unearned_removals_last')})[:500])
-        # 14.0.22: a zone server ran with the wait asked for, and the game's own check left a group
-        # that was defeated just now alone and made the same group ready once its wait was over.
-        require(lines['respawn_waits'] == [RESPAWN_WAIT_SECONDS]
-                and any(test.get('wait') == RESPAWN_WAIT_SECONDS and test.get('group', -1) >= 0 and test.get('held')
+        require(isinstance(lines, dict), 'No zone server said anything of the probe: ' + json.dumps(lines)[:200])
+        if 'COH_TEAMMATES_SELFTEST' not in left_out:
+            require(any(test.get('roster') == 15 for test in lines['selftests']),
+                    'No zone server recruited the four teammates for a hero (ARMPORT_TEAMMATE_V1 selftest): ' + json.dumps(lines)[:400])
+            require(lines['teammates_made'] >= len(TEAMMATE_ROLES) and set(lines['by_role']) == set(TEAMMATE_ROLES),
+                    'The zone servers did not make a teammate of every role: ' + json.dumps(lines)[:400])
+        if 'COH_ACCOLADES_SELFTEST' not in left_out:
+            # 14.0.21: a hero was given a store accolade as an old version gave it (the badge and its
+            # power), and the login pass took both away again, on the real server.
+            require(any(test.get('known') and test.get('badge_owned') and test.get('power_owned') and not test.get('earned_owned')
+                        for test in lines['accolade_selftests'])
+                    and any(row.get('badges', 0) >= 1 and row.get('powers', 0) >= 1 for row in lines['accolade_removals_last'])
+                    and lines['accolade_selftests_after']
+                    and not any(row.get('badge_owned') or row.get('power_owned') for row in lines['accolade_selftests_after']),
+                    'No zone server took a store accolade from a hero (ARMPORT_ACCOLADES_V1): ' + json.dumps(
+                        {key: lines[key] for key in ('accolade_removals', 'accolade_selftests', 'accolade_selftests_after',
+                                                     'accolade_removals_last')})[:500])
+            # 14.0.21: every picture page of the VIP Vendor was built for a hero from the server's own
+            # powers: the home page, the teammates' and each list's (at least five lists), each inside the
+            # dialog's text and its eleven lines. How many powers have no icon of their own is reported, not required.
+            require(any(row.get('built', 0) >= 7 and 0 < row.get('longest', 0) < row.get('room', 0) <= 20000
+                        and row.get('powers', 0) >= VENDOR_POWERS and 0 < row.get('responses_most', 0) <= 11
+                        for row in lines['vendor_pages']),
+                    "No zone server built the VIP Vendor's pages (ARMPORT_VIP_VENDOR_V1 pages): " + json.dumps(lines['vendor_pages'])[:400])
+            # 14.0.22: the server knew an inherent costume power, whose condition asks for an account
+            # flag this account does not have, for a power that came with the account.
+            require(any(test.get('known') and test.get('unearned') for test in lines['unearned_selftests'])
+                    and all(test.get('known') and test.get('unearned') for test in lines['unearned_selftests']),
+                    'No zone server tried the rule for powers that came with the account (ARMPORT_UNEARNED_V1): ' + json.dumps(
+                        {key: lines[key] for key in ('unearned_selftests', 'unearned_selftests_after')})[:500])
+            gift = first_login and 'COH_UNEARNED_GIFT' not in left_out
+            if gift:
+                # The session that makes the hero leaves it holding that power, as a hero of 14.0.21
+                # holds the seventeen: given once, held after every login pass, and nothing taken.
+                require(lines['unearned_gifts'] >= 1 and lines['unearned_gifts_given'] >= 1 and lines['unearned_gifts_last']
+                        and lines['unearned_gifts_last'][-1].get('owned') is True
+                        and lines['unearned_removals'] == 0 and not lines['unearned_selftests_after'],
+                        "The hero was not left holding CI's power that came with the account (ARMPORT_UNEARNED_V1 gift): "
+                        + json.dumps({key: lines[key] for key in ('unearned_gifts', 'unearned_gifts_given', 'unearned_gifts_last',
+                                                                  'unearned_removals', 'unearned_selftests_after')})[:400])
+            else:
+                # Any other session gives nothing, and no hero holds the power right after a login pass.
+                require(lines['unearned_gifts'] == 0 and lines['unearned_selftests_after']
+                        and not any(row.get('owned') for row in lines['unearned_selftests_after']),
+                        'A hero held a power that came with the account after its login pass (ARMPORT_UNEARNED_V1): ' + json.dumps(
+                            {key: lines[key] for key in ('unearned_gifts', 'unearned_selftests', 'unearned_selftests_after')})[:500])
+        if not first_login and saved_with_gift:
+            # The saved hero came with the power, and the login pass took it: on the real server, with
+            # the real client playing on. (The pass says so with or without the self-test.)
+            require(any(row.get('powers', 0) >= 1 for row in lines['unearned_removals_last'])
+                    and ('COH_ACCOLADES_SELFTEST' in left_out or any(test.get('owned') for test in lines['unearned_selftests'])),
+                    'No zone server took a power that came with the account from a saved hero (ARMPORT_UNEARNED_V1): ' + json.dumps(
+                        {key: lines[key] for key in ('unearned_removals', 'unearned_selftests', 'unearned_removals_last')})[:500])
+        if 'COH_RESPAWN_WAIT' not in left_out:
+            # 14.0.22: a zone server ran with the wait asked for ...
+            require(lines['respawn_waits'] == [RESPAWN_WAIT_SECONDS],
+                    'No zone server ran with the respawn wait (ARMPORT_RESPAWN_V1): ' + json.dumps(
+                        {key: lines[key] for key in ('respawn_waits', 'respawn_selftests', 'respawn_held_most')})[:400])
+        if first_login and 'COH_RESPAWN_SELFTEST' not in left_out:
+            # ... and, in the session that makes the hero, the game's own check left a group that was
+            # defeated just now alone and made the same group ready once its wait was over.
+            require(any(test.get('wait') == RESPAWN_WAIT_SECONDS and test.get('group', -1) >= 0 and test.get('held')
                         and test.get('released') for test in lines['respawn_selftests']),
-                'No zone server held a defeated group for the respawn wait (ARMPORT_RESPAWN_V1): ' + json.dumps(
-                    {key: lines[key] for key in ('respawn_waits', 'respawn_selftests', 'respawn_held_most')})[:400])
+                    'No zone server held a defeated group for the respawn wait (ARMPORT_RESPAWN_V1): ' + json.dumps(
+                        {key: lines[key] for key in ('respawn_waits', 'respawn_selftests', 'respawn_held_most')})[:400])
     return record
 
 
@@ -2791,7 +2906,8 @@ def run_session(command, work, evidence, proot, session, runtime_manifest, clien
                         if key in detail}
                 if wide:
                     print('ARMPORT_FAILURE_WIDE_V1 ' + json.dumps(wide, separators=(',', ':')), flush=True)
-                for key in ('client_stdio_history', 'atlas_console_history', 'client_dialog_texts'):
+                for key in ('client_stdio_history', 'atlas_console_history', 'client_dialog_texts',
+                            'client_slow_windows', 'client_stdio_before_lost'):       # 14.0.22: the last two
                     if key in detail:
                         print('ARMPORT_FAILURE_HISTORY_V1 ' + json.dumps({key: detail.pop(key)}, separators=(',', ':')),
                               flush=True)
@@ -2947,7 +3063,7 @@ def main():
             # on (only a server whose build names the switch is given it; require_solo_play).
             command.insert(command.index('/usr/bin/python3'), SOFT_CHECKS_OPTION)
             # 14.0.22: as the app by default: a defeated group stays away ten minutes (the probe of
-            # SOLO_PLAY_OPTIONS brings the option itself, with the zone servers' self-test).
+            # SOLO_PLAY_OPTIONS brings the option itself; its first session has the zone servers' self-test).
             if not solo_play_requested():
                 command.insert(command.index('/usr/bin/python3'), RESPAWN_WAIT_OPTION)
             # 14.0.18: the client's frame cap file with the real client. CI's client runs at 10 FPS
@@ -3005,6 +3121,17 @@ def main():
             command.insert(command.index('/usr/bin/python3'), option)
         deadline = time.monotonic() + character.OVERALL_SECONDS
         first_command = list(command)
+        left_out = probe_omissions()
+        if solo_play_requested():
+            # 14.0.22: only this session tries the respawn wait on a group, and its hero is saved
+            # holding one power that came with the account (FIRST_SESSION_OPTIONS).
+            for option in FIRST_SESSION_OPTIONS:
+                first_command.insert(first_command.index('/usr/bin/python3'), option)
+            first_command = without_options(first_command, left_out['creation'])
+            if any(left_out.values()):
+                result['probe_left_out'] = {session: sorted(names) for session, names in left_out.items()}
+        else:
+            require(not any(left_out.values()), PROBE_VARIANT_ENV + ' needs the single-player probe')
         if 'creation' in start_options_sessions():
             for option in START_OPTIONS:
                 first_command.insert(first_command.index('/usr/bin/python3'), option)
@@ -3020,7 +3147,7 @@ def main():
                               first, first_manifests[0], first_manifests[1], deadline)
         idle_wait = {'creation': require_idle_wait_acknowledged(created)}       # 14.0.18
         require_local_market(created, local_market_requested())                 # 14.0.19
-        require_solo_play(created, solo_play_requested())                       # 14.0.20
+        require_solo_play(created, solo_play_requested(), first_login=True, left_out=left_out['creation'])    # 14.0.20
         database = {'creation': require_few_database_processes(created)}
         if earlier_assets is not None:
             require(exchange_staged_files(assets, earlier_assets) == exchanged,
@@ -3038,6 +3165,8 @@ def main():
             reopen.archive_completed_reports(args.work / 'state', first)
         reopen.reset_session_requests(args.work / 'state')
         next_command = reopen.reopen_command(command, first, second)
+        if solo_play_requested():
+            next_command = without_options(next_command, left_out['reopen'])
         # 0.13.73 (ArmPort patch 0129): the reopen session, the one the phone plays, runs with the
         # app's default graphics profile for the ARM64 client; creation keeps `standard`.
         next_command.insert(next_command.index('/usr/bin/python3'), 'COH_ARMPORT_GRAPHICS_PROFILE=effects_off')
@@ -3051,7 +3180,8 @@ def main():
                                second, runtime_manifest, client_manifest, deadline, reopening=True)
         idle_wait['reopen'] = require_idle_wait_acknowledged(reopened)
         require_local_market(reopened, local_market_requested())
-        require_solo_play(reopened, solo_play_requested(), lines_required=stock_travel_requested())
+        require_solo_play(reopened, solo_play_requested(), lines_required=stock_travel_requested(), left_out=left_out['reopen'],
+                          saved_with_gift=not ({'COH_UNEARNED_GIFT', 'COH_ACCOLADES_SELFTEST'} & left_out['creation']))
         database['reopen'] = require_few_database_processes(reopened)
         if any(row.get('samples') for row in database.values()):
             result['database_processes'] = database

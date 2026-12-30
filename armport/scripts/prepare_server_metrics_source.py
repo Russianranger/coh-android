@@ -276,10 +276,10 @@ CONTRACT = {
                             'record_prefix': 'ARMPORT_ACCOLADES_V1', 'selftest_variable': 'ARMPORT_ACCOLADES_SELFTEST'},
         'vendor_pages': {'form': 'pictures_in_the_dialog_text', 'columns': 4, 'powers_a_page': 12},
         # 14.0.22 (owner, 2026-12-29): a defeated group stays away. The value is seconds, not '1'.
-        'respawn_wait': {'variable': 'ARMPORT_RESPAWN_WAIT', 'value': 'seconds_1_to_86400', 'counted_from': 'EncounterComplete_with_success',
+        'respawn_wait': {'variable': 'ARMPORT_RESPAWN_WAIT', 'value': 'seconds_1_to_86400', 'counted_from': 'EncounterComplete_with_success_after_an_enemy_fell',
                          'held_in': ['EncounterCheckCleanup', 'EncounterStartAuto', 'the_spawn_definitions_own_timer'],
-                         'not_touched': ['groups_left_alive', 'groups_that_only_failed', 'groups_that_rolled_empty', 'mission_maps',
-                                         'groups_run_by_scripts'],
+                         'not_touched': ['groups_left_alive', 'groups_that_only_failed', 'groups_of_bystanders', 'groups_that_rolled_empty',
+                                         'mission_maps', 'groups_run_by_scripts'],
                          'record_prefix': 'ARMPORT_RESPAWN_V1', 'selftest_variable': 'ARMPORT_RESPAWN_SELFTEST'},
         # 14.0.22: nothing hands out a power that asks the account for something; the experimental switch lifts it.
         'unearned_powers': {'rule': 'an_auto_issue_power_whose_condition_asks_the_account_and_that_the_vip_vendor_does_not_hold',
@@ -288,6 +288,7 @@ CONTRACT = {
                             'not_given_by': ['character_GrantAutoIssuePowers', 'character_AddRewardPower'],
                             'only_with': 'ARMPORT_POWER_VENDOR',
                             'taken': 'at_every_login_where_the_vip_vendor_is_on', 'lifted_by': 'ARMPORT_ACCOLADE_POWERS',
+                            'selftest_gift_variable': 'ARMPORT_UNEARNED_GIFT',
                             'record_prefix': 'ARMPORT_UNEARNED_V1', 'selftest_variable': 'ARMPORT_ACCOLADES_SELFTEST'},
         'vendor_second_removal': {'mark': 'bit_12_of_the_vendor_tokens_value', 'record': 'ARMPORT_VIP_VENDOR_V1 swept',
                                   'catalogue_powers': 110},

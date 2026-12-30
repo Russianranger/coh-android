@@ -201,7 +201,7 @@ index f9f4977..28b53e1 100644
  }
  
 diff --git a/MapServer/src/generator/encounter.c b/MapServer/src/generator/encounter.c
-index 089e60a..297e790 100644
+index 089e60a..652669a 100644
 --- a/MapServer/src/generator/encounter.c
 +++ b/MapServer/src/generator/encounter.c
 @@ -1283,6 +1283,7 @@ EncounterGroup *EncounterGroupClone(EncounterGroup* group)
@@ -212,7 +212,7 @@ index 089e60a..297e790 100644
      EncounterGroupAdd(retval);
      return retval;
  }
-@@ -4052,6 +4053,59 @@ static void MissionEncounterSendLocations(Entity *player)
+@@ -4052,6 +4053,61 @@ static void MissionEncounterSendLocations(Entity *player)
  }
  
  
@@ -223,13 +223,15 @@ index 089e60a..297e790 100644
 +// is within 200 feet at that moment, and it then spawns when a player comes within its spawn
 +// radius; 383 spawn definitions of Atlas Park and Mercy Island also come back by a timer of 10 to
 +// 30 seconds while the player stands there (SpawnDef.respawnTimer).
-+//   ARMPORT_RESPAWN_WAIT=<seconds> (1 to 86400; the app's option gives 600): a group the game
-+// completed with success (its enemies are gone: defeated, or run off) is not made ready again, by
-+// either way, before that many seconds have passed since. After that the game's own rules go on
-+// as before. A group the player leaves alive, one that only failed (its victim fell and its
-+// enemies stand), one that rolled empty and groups run by scripts are not touched, and nothing is
-+// held on a map that is not a city zone (EM_RESPAWN: a mission map, where nothing comes back by
-+// these rules anyway).
++//   ARMPORT_RESPAWN_WAIT=<seconds> (1 to 86400; the app's option gives 600): a defeated group is
++// not made ready again, by either way, before that many seconds have passed since. Defeated: the
++// game completed the group with success and one of its enemies fell to somebody's attack. After
++// the wait the game's own rules go on as before. A group the player leaves alive, one that only
++// failed (its victim fell and its enemies stand), a group of bystanders (the game completes one
++// "with success" the moment it stands: 37 of Atlas Park's did in CI run 52705008836 before a
++// hero had fought anything), one that rolled empty and groups run by scripts are not touched, and
++// nothing is held on a map that is not a city zone (EM_RESPAWN: a mission map, where nothing
++// comes back by these rules anyway).
 +// Unset, or anything else: nothing here does anything and nothing is printed.
 +//   ARMPORT_RESPAWN_SELFTEST=1 (CI): a second after the first player is on a city map, one sleeping
 +// group far from every player is marked defeated, the game's own check is run on it inside the
@@ -261,7 +263,7 @@ index 089e60a..297e790 100644
 +    int wait = EM_RESPAWN ? armport_respawn_wait() : 0;
 +    if (!wait)
 +        return;
-+    if (success)
++    if (success && group->active && group->active->whokilledme)    // set where an enemy of the group dies of an attack (EncounterEntDied)
 +        group->armportDefeatedAt = timerSecondsSince2000();
 +    // A definition with its own timer comes back by that timer, which the game sets again at every
 +    // completion: not before the wait is over either.
@@ -272,7 +274,7 @@ index 089e60a..297e790 100644
  // call often, spawns new encounters, merger of the old IdlePoll and CheckAll
  // uses a modulo method to look at odd encounters each tick
  static void EncounterIdlePoll(int startindex, int increment)
-@@ -4233,6 +4287,9 @@ static void EncounterStartAuto(int startindex, int increment)
+@@ -4233,6 +4289,9 @@ static void EncounterStartAuto(int startindex, int increment)
      {
          EncounterGroup* group = g_encountergroups.storage[i];
  
@@ -282,7 +284,7 @@ index 089e60a..297e790 100644
          // Handle Auto Start Spawns that don't need a radius check
          if ((!EM_IGNOREEVENTS || (group->missionspawn && group->missionspawn->flags & SPAWNDEF_MISSIONRESPAWN)) &&  
              group->state == EG_OFF && 
-@@ -4274,6 +4331,9 @@ static void EncounterCheckCleanup(int startindex, int increment)
+@@ -4274,6 +4333,9 @@ static void EncounterCheckCleanup(int startindex, int increment)
          if (group->manualspawn || group->noautoclean || group->singleuse || group->hasautospawn ) 
              continue;
          //MW per mark I added hasautospawn to the things that prevent autoclean up based on player proximity
@@ -292,7 +294,7 @@ index 089e60a..297e790 100644
  
          if (group->state == EG_WORKING || group->state == EG_INACTIVE ||
              group->state == EG_ACTIVE || group->state == EG_COMPLETED ||
-@@ -4317,6 +4377,81 @@ static void EncounterCheckCleanup(int startindex, int increment)
+@@ -4317,6 +4379,81 @@ static void EncounterCheckCleanup(int startindex, int increment)
  
  static int processtick = 0;
  
@@ -374,7 +376,7 @@ index 089e60a..297e790 100644
  // EncounterProcess is called in the main map loop.
  // It calls EncounterCheckCleanup, EncounterStartAuto,
  // and EncounterIdlePoll at varying frequencies.
-@@ -4331,6 +4466,7 @@ void EncounterProcess(void)
+@@ -4331,6 +4468,7 @@ void EncounterProcess(void)
  {
      if (!g_encounterAllowProcessing || server_state.validate_spawn_points) return;
      processtick++;
@@ -382,7 +384,7 @@ index 089e60a..297e790 100644
  
      if (!(processtick % 60))
      {
-@@ -5643,6 +5779,7 @@ void EncounterComplete(EncounterGroup* group, int success)
+@@ -5643,6 +5781,7 @@ void EncounterComplete(EncounterGroup* group, int success)
          group->respawnTime = 0;
      }
      group->conquered = 1;
@@ -440,7 +442,7 @@ index cc9c9ee..039d7d4 100644
              (0==g_encounterForceTeam || g_encounterForceTeam < contact->minTaskForceSize ) ) //debug hack
              return CANTTF_TEAMTOOSMALL;
 diff --git a/MapServer/src/storyarc/pnpc.c b/MapServer/src/storyarc/pnpc.c
-index 4ee0bd0..f86f450 100644
+index 4ee0bd0..ffc6a45 100644
 --- a/MapServer/src/storyarc/pnpc.c
 +++ b/MapServer/src/storyarc/pnpc.c
 @@ -415,6 +415,7 @@ static const ArmportVendorPower armport_vendor_powers[] = {
@@ -859,15 +861,15 @@ index 4ee0bd0..f86f450 100644
 +        under[sizeof(under) - 1] = 0;
 +        armportPageTile(response, cells++, 3, first >= 0 ? armportVendorIcon(first) : "white.tga", armport_vendor_list_names[list], under,
 +                        ARMPORT_VENDOR_LINK_LIST + list * 256, have > 0);
-+    }
+     }
+-    AddResponse(&response, "Leave", CONTACTLINK_BYE);
 +    if (armport_teammates())
 +    {
 +        int with = armportTeamCount(e);
 +        snprintf(under, sizeof(under), "%d with you", with);
 +        under[sizeof(under) - 1] = 0;
 +        armportPageTile(response, cells++, 3, armport_team_roles[0].icon[ENT_IS_VILLAIN(e) ? 1 : 0], "Teammates", under, ARMPORT_VENDOR_LINK_TEAM, with > 0);
-     }
--    AddResponse(&response, "Leave", CONTACTLINK_BYE);
++    }
 +    armportPageEnd(response, cells, 3);
 +    AddResponse(response, "Leave", CONTACTLINK_BYE);
 +}
@@ -1027,7 +1029,7 @@ index 4ee0bd0..f86f450 100644
      }
      else if (kind == ARMPORT_VENDOR_LINK_LIST)
          armportVendorList(e, a, page, NULL);
-@@ -660,28 +1088,261 @@ int armportVendorAnswer(Entity *e, int link)
+@@ -660,28 +1088,293 @@ int armportVendorAnswer(Entity *e, int link)
              snprintf(note, sizeof(note), "%d given back.", changed);
          note[sizeof(note) - 1] = 0;
          LOG_ENT(e, LOG_ENTITY, LOG_LEVEL_IMPORTANT, 0, "ArmPort:VipVendor %s list %d: %d changed, %d refused", kind == ARMPORT_VENDOR_LINK_ALL ? "took all of" : "gave back all of", a, changed, refused);
@@ -1195,11 +1197,31 @@ index 4ee0bd0..f86f450 100644
 +// inherent power back. Now the guest grants those flags with the experimental option only, the
 +// server does not give such a power by itself (Common/entity/character_base.c,
 +// armport_unearned_power), and here, at every login, a hero loses each one it holds. With
-+// ARMPORT_ACCOLADE_POWERS=1 nothing is taken. ARMPORT_ACCOLADES_SELFTEST=1 (CI): the hero is first
-+// given one the way an old version gave it, so that the pass has something to take on the real server.
++// ARMPORT_ACCOLADE_POWERS=1 nothing is taken.
++//   ARMPORT_ACCOLADES_SELFTEST=1 (CI): the console says what the rule makes of one such power and
++// whether the hero holds it, before the pass and after it. ARMPORT_UNEARNED_GIFT=1 (CI, with the
++// first, in the session that makes the hero): the hero is given that power once, the way an old
++// version gave it, and nothing is taken in that session. The next session runs without it: there
++// the pass takes the power from a saved hero at its login, as an update takes the seventeen from
++// a hero of 14.0.21.
++// (The first form of this trial gave and took the power inside every pass. With a Primalist the
++// session that made the hero passed, and in the next one the game client stopped at its first
++// frame in the world and the zone server dropped it after 400 unanswered packets: CI runs
++// 52705008836, 52712463827 and 52724224853. The same build passed with another archetype, run
++// 52732258954, and without the probe, run 52719451936. What stopped the client was not found.)
 +extern int armport_unearned_power(const BasePower *ppowBase);
 +#define ARMPORT_UNEARNED_SELFTEST_POWER "Inherent.Inherent.Event_Ghoul"
 +#define ARMPORT_UNEARNED_MOST 64
++static int armportUnearnedGift(void)
++{
++    static int gift = -1;
++    if (gift < 0)
++    {
++        const char *value = getenv("ARMPORT_UNEARNED_GIFT");
++        gift = (value && value[0] == '1' && value[1] == 0) ? 1 : 0;
++    }
++    return gift;
++}
 +static void armportUnearnedLogin(Entity *e)
 +{
 +    const BasePower *found[ARMPORT_UNEARNED_MOST];
@@ -1208,24 +1230,36 @@ index 4ee0bd0..f86f450 100644
 +    if (armportAccoladesSelftest() && !armport_accolade_powers())
 +    {
 +        tried = powerdict_GetBasePowerByFullNameEx(&g_PowerDictionary, ARMPORT_UNEARNED_SELFTEST_POWER, false);
-+        if (tried && !character_OwnsPower(e->pchar, tried))
-+        {
-+            // As the game's own automatic grant does it (character_GrantAutoIssuePowers). A purchase asks
-+            // the power's own condition of a player without an access level, and this account has no
-+            // such flag (as every hero of 14.0.21 has none after this update): the level is raised
-+            // for these lines only.
-+            AccessLevel kept = e->access_level;
-+            PowerSet *pset;
-+            Power *ppow;
-+            e->access_level = ACCESS_VENDORS;
-+            pset = character_BuyPowerSet(e->pchar, tried->psetParent);
-+            ppow = pset ? character_BuyPower(e->pchar, pset, tried, 0) : NULL;
-+            e->access_level = kept;
-+            if (ppow)
-+                power_LevelFinalize(ppow);
-+        }
 +        printf("ARMPORT_UNEARNED_V1 selftest db_id=%d power=%s known=%d owned=%d unearned=%d\n", e->db_id, ARMPORT_UNEARNED_SELFTEST_POWER,
 +               tried ? 1 : 0, (tried && character_OwnsPower(e->pchar, tried)) ? 1 : 0, armport_unearned_power(tried) ? 1 : 0);
++        if (tried && armportUnearnedGift())
++        {
++            int given = 0;
++            if (!character_OwnsPower(e->pchar, tried))
++            {
++                // As the game's own automatic grant does it (character_GrantAutoIssuePowers). A purchase asks
++                // the power's own condition of a player without an access level, and this account has no
++                // such flag (as every hero of 14.0.21 has none after this update): such a player's level
++                // is raised for these lines only. (The local server's heroes have level 9: nothing changes.)
++                AccessLevel kept = e->access_level;
++                PowerSet *pset;
++                Power *ppow;
++                if (kept == ACCESS_USER)
++                    e->access_level = ACCESS_VENDORS;
++                pset = character_BuyPowerSet(e->pchar, tried->psetParent);
++                ppow = pset ? character_BuyPower(e->pchar, pset, tried, 0) : NULL;
++                e->access_level = kept;
++                if (ppow)
++                {
++                    power_LevelFinalize(ppow);
++                    eaPush(&e->powerDefChange, powerRef_CreateFromPower(e->pchar->iCurBuild, ppow));
++                    given = 1;
++                }
++            }
++            printf("ARMPORT_UNEARNED_V1 gift db_id=%d power=%s owned=%d given=%d\n", e->db_id, ARMPORT_UNEARNED_SELFTEST_POWER,
++                   character_OwnsPower(e->pchar, tried) ? 1 : 0, given);
++            return;        // nothing is taken in the session that gives
++        }
 +    }
 +    sets = eaSize(&e->pchar->ppPowerSets);
 +    for (i = 0; i < sets; i++)
@@ -1291,7 +1325,7 @@ index 4ee0bd0..f86f450 100644
      LOG_ENT(e, LOG_ENTITY, LOG_LEVEL_IMPORTANT, 0, "ArmPort:VipVendor first login: %d catalogue powers removed (%d of %d known)", removed, known, ARMPORT_VENDOR_COUNT);
      printf("ARMPORT_VIP_VENDOR_V1 reset db_id=%d removed=%d known=%d catalogue=%d\n", e->db_id, removed, known, ARMPORT_VENDOR_COUNT);
      selftest = getenv("ARMPORT_VENDOR_SELFTEST");
-@@ -702,6 +1363,8 @@ void armportVendorLogin(Entity *e)
+@@ -702,6 +1395,8 @@ void armportVendorLogin(Entity *e)
          printf("ARMPORT_VIP_VENDOR_V1 selftest db_id=%d costume_taken=%d costume_after_give_back=%d veteran_taken=%d catalogue_powers_now=%d\n",
                 e->db_id, took, after_back, took_veteran, left);
      }
