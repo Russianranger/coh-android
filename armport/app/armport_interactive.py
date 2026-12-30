@@ -756,6 +756,11 @@ class ArmPortClient:
                            ARMPORT_FPS_LOG='1',
                            # Patch 0123: the entity interpolation clock every 30 s.
                            ARMPORT_NET_CLOCK_LOG='1')
+        if os.environ.get('COH_STUCK_LOG') == '1':
+            # Patch 0154 (14.0.22): where the main thread is when a frame does not end for ten seconds
+            # (ARMPORT_STUCK_V1 in armport_stdio.txt). CI asks for it; with it every timer mark of the
+            # client costs a call, so the app does not ask until that cost is measured on a device.
+            environment['ARMPORT_STUCK_LOG'] = '1'
         # Patch 0136 (0.13.85): the account owns every store product and loyalty reward when the
         # owner asks; the Primalist's product when the archetype is on for this saved game.
         unlock = {'format': 1, 'unlock_all_requested': os.environ.get('COH_UNLOCK_ALL') == '1',

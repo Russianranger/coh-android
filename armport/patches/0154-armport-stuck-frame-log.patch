@@ -1,0 +1,330 @@
+diff --git a/Game/CMakeLists.txt b/Game/CMakeLists.txt
+index 59efb3e..67fcb38 100644
+--- a/Game/CMakeLists.txt
++++ b/Game/CMakeLists.txt
+@@ -1263,7 +1263,8 @@ target_link_libraries(Game PRIVATE
+ 	opengl32 glu32 ddraw dinput8 dsound winmm dxguid imm32)
+ target_compile_definitions(Game PRIVATE
+ 	CLIENT USEZLIB _WINDOWS _MBCS SUBSTANCE_PLATFORM_OGLCG
+-	_CRT_SECURE_NO_DEPRECATE)
++	_CRT_SECURE_NO_DEPRECATE
++	ARMPORT_PHASE_MARKS)
+ if(MSVC)
+ 	target_compile_options(Game PRIVATE
+ 		$<$<AND:$<CONFIG:Release,OptDebug>,$<COMPILE_LANGUAGE:C,CXX>>:/Gy;/Oi;/Zi>)
+diff --git a/Game/src/UI/uiWindows.c b/Game/src/UI/uiWindows.c
+index a71b617..8ea2022 100644
+--- a/Game/src/UI/uiWindows.c
++++ b/Game/src/UI/uiWindows.c
+@@ -3520,6 +3520,8 @@ static void displayWindowChildren(Wdw * parent, int * collision, int debugLine)
+                     PERFINFO_AUTO_START("displayChild1", 1);
+                 startWindowTimer(gCurrentWindefIndex);
+                 )
++                ARMPORT_PHASE_PUSH_UNPROFILED("displayChild1");                                 // ArmPort (patch 0154)
++                ARMPORT_PHASE_PUSH_UNPROFILED(windows_GetNameByNumber(gCurrentWindefIndex));
+ 
+                 parent->children[k].wdw->code();
+                 *collision |= displayWindow( parent->children[k].wdw->id );
+@@ -3541,6 +3543,8 @@ static void displayWindowChildren(Wdw * parent, int * collision, int debugLine)
+                     PERFINFO_AUTO_START("displayChild2", 1);
+                 startWindowTimer(childID);
+                 )
++                ARMPORT_PHASE_PUSH_UNPROFILED("displayChild2");                                 // ArmPort (patch 0154)
++                ARMPORT_PHASE_PUSH_UNPROFILED(windows_GetNameByNumber(childID));
+ 
+                 gCurrentWindefIndex = parent->children[k].wdw->id;
+                 parent->children[k].wdw->code();
+@@ -3644,6 +3648,7 @@ void serveWindows()
+ 
+ 
+         PERFINFO_RUN(startWindowTimer(i);)
++        ARMPORT_PHASE_PUSH_UNPROFILED(windows_GetNameByNumber(i));    // ArmPort (patch 0154): the window whose code runs
+ 
+         if( winDefs[i].parent == NULL )
+         {
+diff --git a/Game/src/clientcomm/clientcomm.c b/Game/src/clientcomm/clientcomm.c
+index 2d1138a..2ccd8b8 100644
+--- a/Game/src/clientcomm/clientcomm.c
++++ b/Game/src/clientcomm/clientcomm.c
+@@ -1173,6 +1173,10 @@ static int handleGameCmd(Packet *pak, int cmd)
+ #endif
+ 
+         logPacketInfo("SGC: %d, %s", cmd, getServerCmdName(cmd));
++        // ArmPort (patch 0154): the server command this packet is at, for the watchdog's line (the
++        // game's own mark above is compiled only with its profiler). A command that leaves this
++        // function leaves the mark open until the top of the next frame.
++        ARMPORT_PHASE_PUSH(getServerCmdName(cmd));
+         switch(cmd)
+         {
+             xcase SERVER_GAME_CMDS:break;                                        
+@@ -1464,6 +1468,8 @@ static int handleGameCmd(Packet *pak, int cmd)
+                 break;
+         }
+ 
++        ARMPORT_PHASE_POP();
++
+         PERFINFO_RUN(
+             if(timer_started)
+             {
+diff --git a/Game/src/game.c b/Game/src/game.c
+index 48d2774..07db7b5 100644
+--- a/Game/src/game.c
++++ b/Game/src/game.c
+@@ -2443,6 +2443,9 @@ int game_mainLoop(int timer)
+ 
+         autoTimerTickBegin();
+ 
++        // ArmPort (patch 0154): no mark is open here, whatever an earlier frame left behind.
++        ARMPORT_PHASE_TOP();
++
+         startProfilingCPU();
+ 
+         game_updateThreadPriority();
+diff --git a/Game/src/graphics/armport_frame_rate_log.h b/Game/src/graphics/armport_frame_rate_log.h
+index e9b2344..ced58ac 100644
+--- a/Game/src/graphics/armport_frame_rate_log.h
++++ b/Game/src/graphics/armport_frame_rate_log.h
+@@ -85,6 +85,141 @@ static void armportWorkerLogWrite(float seconds)
+     armport_worker_since = now;
+ }
+ 
++/* Patch 0154: where the main thread is when a frame does not end (ARMPORT_STUCK_LOG=1).
++ * CI, 14.0.22: a saved hero's session lost its connection after one frame of 177 s in which the
++ * client used 193 s of processor time (run 52787763885; 268 s at 14.0.4), and nothing said what
++ * the frame did. The game's timer marks keep the names of the marks the main thread is inside
++ * (utilitieslib/utils/timing.h, ARMPORT_PHASE_PUSH); a thread that only sleeps looks once a
++ * second whether a frame was counted, and after ten seconds without one it writes those names,
++ * outermost first, every ten seconds, and one line when frames are counted again:
++ *   ARMPORT_STUCK_V1 seconds=N depth=D phases=a/b/c
++ *   ARMPORT_STUCK_V1 ended seconds=N
++ * A name is cut at 40 characters, the list at 16 names (the innermost are kept: skipped=N says
++ * how many outer ones are not shown), an episode at 30 lines. The names are read without a lock:
++ * each is a pointer the main thread wrote whole, and a mark's name lives as long as its mark. */
++#define ARMPORT_PHASE_DEPTH 32
++#define ARMPORT_PHASE_SHOWN 16
++#define ARMPORT_PHASE_NAME 40
++int armport_phase_on;
++static const char *volatile armport_phase_names[ARMPORT_PHASE_DEPTH];
++static volatile long armport_phase_depth, armport_phase_frames;
++static unsigned long armport_phase_thread;
++
++void armportPhasePush(const char *name)
++{
++    if (GetCurrentThreadId() == armport_phase_thread) {
++        long depth = armport_phase_depth;
++        if (depth >= 0 && depth < ARMPORT_PHASE_DEPTH)
++            armport_phase_names[depth] = name;
++        armport_phase_depth = depth + 1;
++    }
++}
++
++void armportPhasePop(void)
++{
++    if (GetCurrentThreadId() == armport_phase_thread) {
++        long depth = armport_phase_depth;
++        if (depth > 0)
++            armport_phase_depth = depth - 1;
++    }
++}
++
++void armportPhaseTop(void)
++{
++    if (GetCurrentThreadId() == armport_phase_thread)
++        armport_phase_depth = 0;
++}
++
++static int armportStuckLine(char *line, int size, int seconds)
++{
++    long depth = armport_phase_depth;
++    int first, i, n;
++    if (depth < 0)
++        depth = 0;
++    first = depth > ARMPORT_PHASE_DEPTH ? ARMPORT_PHASE_DEPTH - ARMPORT_PHASE_SHOWN
++          : depth > ARMPORT_PHASE_SHOWN ? (int)depth - ARMPORT_PHASE_SHOWN : 0;
++    n = snprintf(line, size, "ARMPORT_STUCK_V1 seconds=%d depth=%ld skipped=%d phases=", seconds, depth, first);
++    if (n < 0 || n >= size)
++        return 0;
++    for (i = first; i < depth && i < ARMPORT_PHASE_DEPTH; i++) {
++        const char *name = armport_phase_names[i];
++        int k;
++        if (n + ARMPORT_PHASE_NAME + 3 >= size)
++            break;
++        if (i > first)
++            line[n++] = '/';
++        if (!name) {
++            line[n++] = '?';
++            continue;
++        }
++        for (k = 0; k < ARMPORT_PHASE_NAME && name[k]; k++) {
++            char c = name[k];
++            line[n++] = ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
++                         || c == '_' || c == '.' || c == ':' || c == '-') ? c : '_';
++        }
++    }
++    if (depth == 0)
++        line[n++] = '-';
++    line[n++] = '\n';
++    line[n] = 0;
++    return n;
++}
++
++static DWORD WINAPI armportStuckWatch(LPVOID unused)
++{
++    long seen = armport_phase_frames;
++    int still = 0, said = 0;
++    char line[ARMPORT_PHASE_SHOWN * (ARMPORT_PHASE_NAME + 1) + 128];
++    (void)unused;
++    while (armport_phase_on) {
++        long frames;
++        Sleep(1000);
++        frames = armport_phase_frames;
++        if (frames != seen) {
++            if (said) {
++                snprintf(line, sizeof(line), "ARMPORT_STUCK_V1 ended seconds=%d\n", still);
++                fputs(line, stdout);
++                fflush(stdout);
++            }
++            seen = frames;
++            still = 0;
++            said = 0;
++            continue;
++        }
++        still++;
++        if (still >= 10 && still % 10 == 0 && said < 30 && armportStuckLine(line, (int)sizeof(line), still)) {
++            fputs(line, stdout);
++            fflush(stdout);
++            said++;
++        }
++    }
++    return 0;
++}
++
++/* Called once a frame by the main thread (showFrameRate): counts the frame and, the first time,
++ * starts the watchdog when the launch asked for it. */
++static void armportStuckFrame(void)
++{
++    static int checked;
++    if (!checked) {
++        const char *value = getenv("ARMPORT_STUCK_LOG");
++        checked = 1;
++        if (value && value[0] == '1' && value[1] == 0) {
++            HANDLE thread;
++            armport_phase_thread = GetCurrentThreadId();
++            armport_phase_depth = 0;
++            thread = CreateThread(NULL, 0, armportStuckWatch, NULL, 0, NULL);
++            if (thread) {
++                CloseHandle(thread);
++                armport_phase_on = 1;
++                fputs("ARMPORT_STUCK_V1 on=1\n", stdout);
++                fflush(stdout);
++            }
++        }
++    }
++    armport_phase_frames++;
++}
++
+ #pragma pop_macro("FILE")
+ #pragma pop_macro("fputs")
+ #pragma pop_macro("fflush")
+diff --git a/Game/src/graphics/gfx.c b/Game/src/graphics/gfx.c
+index d6eb2a1..558e883 100644
+--- a/Game/src/graphics/gfx.c
++++ b/Game/src/graphics/gfx.c
+@@ -376,6 +376,7 @@ void showFrameRate()
+         }
+     }
+     frame_count++;
++    armportStuckFrame();    // ArmPort (patch 0154): the watchdog's frame count (armport_frame_rate_log.h)
+     {
+         // ArmPort: ARMPORT_FPS_LOG=1 logs the measured frame rate and cap every
+         // 5 s through the macro-isolated CRT helper (armport_frame_rate_log.h).
+diff --git a/Game/src/player/player.c b/Game/src/player/player.c
+index a3f69a0..f18b360 100644
+--- a/Game/src/player/player.c
++++ b/Game/src/player/player.c
+@@ -2854,6 +2854,7 @@ static void playerReceiveServerPhysicsPositions(Packet* pak)
+                 PERFINFO_AUTO_START("repredict > 1000", 1);
+             }
+         );
++        ARMPORT_PHASE_PUSH_UNPROFILED("repredict");     // ArmPort (patch 0154)
+ 
+             repredictPhysicsSteps(&control_state, csc);
+ 
+diff --git a/Game/src/sound/sound_sys.c b/Game/src/sound/sound_sys.c
+index 6e26ac5..27d97dd 100644
+--- a/Game/src/sound/sound_sys.c
++++ b/Game/src/sound/sound_sys.c
+@@ -608,6 +608,7 @@ static PlayStream *playStreamCreate(SoundFileInfo *info,int channel,DSParams * p
+         
+         PERFINFO_AUTO_START_STATIC(channelTimers->names[channel], &channelTimers->timers[channel], 1);
+     )
++    ARMPORT_PHASE_PUSH_UNPROFILED("playStream channel");    // ArmPort (patch 0154)
+ 
+     EnterDecodingCS();
+     
+diff --git a/libs/UtilitiesLib/include/utilitieslib/utils/timing.h b/libs/UtilitiesLib/include/utilitieslib/utils/timing.h
+index 07cecc5..7d52564 100644
+--- a/libs/UtilitiesLib/include/utilitieslib/utils/timing.h
++++ b/libs/UtilitiesLib/include/utilitieslib/utils/timing.h
+@@ -21,6 +21,25 @@ C_DECLARATIONS_BEGIN
+     unsigned __int64 __rdtsc(void);  // from intrin.h, but intrin.h doesn't compile with our string defines
+ #endif
+ 
++// ArmPort (patch 0154): where the game's main thread is. The game's own timer marks
++// (PERFINFO_AUTO_START and its STOPs) also keep the names of the marks the main thread is inside,
++// for the line a watchdog thread writes when a frame does not end (Game/src/graphics/gfx.c,
++// ARMPORT_STUCK_V1). Only the game client's own files mark (ARMPORT_PHASE_MARKS, Game/CMakeLists.txt),
++// and only with ARMPORT_STUCK_LOG=1: without it a mark costs one test of armport_phase_on.
++#if defined(ARMPORT_PHASE_MARKS)
++    extern int armport_phase_on;
++    void armportPhasePush(const char *name);
++    void armportPhasePop(void);
++    void armportPhaseTop(void);
++    #define ARMPORT_PHASE_PUSH(name) { if(armport_phase_on) armportPhasePush(name); }
++    #define ARMPORT_PHASE_POP() { if(armport_phase_on) armportPhasePop(); }
++    #define ARMPORT_PHASE_TOP() { if(armport_phase_on) armportPhaseTop(); }
++#else
++    #define ARMPORT_PHASE_PUSH(name)
++    #define ARMPORT_PHASE_POP()
++    #define ARMPORT_PHASE_TOP()
++#endif
++
+ typedef struct PerformanceInfo    PerformanceInfo;
+ 
+ typedef enum PerformanceInfoType {
+@@ -116,6 +135,11 @@ typedef struct PerformanceInfo {
+ }
+ #endif
+ 
++// ArmPort (patch 0154): a start mark the game wraps in PERFINFO_RUN (so it runs only with the
++// profiler) whose stop is not wrapped. Where the wrapped start does not run, this keeps the name
++// in its place, so the stop takes away the mark it belongs to.
++#define ARMPORT_PHASE_PUSH_UNPROFILED(name) { if(!(PERFINFO_RUN_CONDITIONS)) { ARMPORT_PHASE_PUSH(name) } }
++
+ //- TIMER CORE CRAP -------------------------------------------------------------------------------
+ 
+ // Change this to 1 to enable checking if if AUTO_START and AUTO_STOP were called
+@@ -142,6 +166,7 @@ typedef struct PerformanceInfo {
+ #define PERFINFO_IS_GOOD_THREAD (timing_state.autoTimerNoThreadCheck || timing_state.autoTimerThreadID == timerGetCurrentThread())
+ 
+ #define PERFINFO_AUTO_START_STATIC(locNameStatic,rootStatic,inc){                        \
++    ARMPORT_PHASE_PUSH(locNameStatic)                                                    \
+     PERFINFO_RUN(                                                                        \
+         if(timing_state.autoStackDepth < timing_state.autoStackMaxDepth){                \
+             S64 startTime;                                                                \
+@@ -190,6 +215,7 @@ typedef struct PerformanceInfo {
+ 
+ 
+ #define PERFINFO_AUTO_STOP(){                                                            \
++    ARMPORT_PHASE_POP()                                                                    \
+     PERFINFO_RUN(                                                                        \
+         if(timing_state.autoStackDepth > 0){                                            \
+             timing_state.autoStackDepth--;                                                \
+@@ -206,6 +232,7 @@ typedef struct PerformanceInfo {
+ 
+ #define PERFINFO_AUTO_STOP_CHECKED(locNameParam){                                        \
+     const char* locName = locNameParam;                                                    \
++    ARMPORT_PHASE_POP()                                                                    \
+     PERFINFO_RUN(                                                                        \
+         if(timing_state.autoStackDepth > 0){                                            \
+             timing_state.autoStackDepth--;                                                \

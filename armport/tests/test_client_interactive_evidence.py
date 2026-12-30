@@ -175,11 +175,18 @@ class InteractiveEvidence(unittest.TestCase):
                              [str(item) for item in resends])
             # 14.0.22 (runs 52705008836 and 52712463827: a client that stopped for minutes at its first frame in
             # the world): the frame-rate windows that were not ordinary ones, and its words before the lost link.
-            self.assertEqual(detail['client_slow_windows'], {'windows': 9, 'slow': 3, 'first': [[0, 0.0, 5.0, None, None], [1, 1.0, 5.0, None, None],
-                                                                                                 [2, 2.0, 5.0, None, None]]})
+            none = [None, None, None, None]
+            self.assertEqual(detail['client_slow_windows'], {'windows': 9, 'slow': 3, 'first': [[0, 0.0, 5.0] + none, [1, 1.0, 5.0] + none,
+                                                                                                 [2, 2.0, 5.0] + none]})
             self.assertNotIn('client_stdio_before_lost', detail)
-            stalled = (['ARMPORT_FRAME_RATE_V1 fps=9.02 frames=46 seconds=5.10 maxfps=9 menu=10'] * 4
-                       + ['GEO: Missing .geo file x.geo', 'ARMPORT_FRAME_RATE_V1 fps=0.01 frames=5 seconds=431.25 maxfps=9 menu=0',
+            self.assertNotIn('client_stdio_in_slow_windows', detail)
+            self.assertEqual(detail['client_stuck'], {'asked': False, 'lines': 0, 'first': [], 'last': []})
+            marks = 'engine_update/engine_update_net/commCheck/SERVER_UPDATE'
+            stalled = (['ARMPORT_STUCK_V1 on=1'] + ['ARMPORT_FRAME_RATE_V1 fps=9.02 frames=46 seconds=5.10 maxfps=9 menu=10'] * 4
+                       + ['GEO: Missing .geo file x.geo', 'ArmPort dialog: Welcome!', 'ArmPort zone: 7570 ready.sent  tid=376']
+                       + ['ARMPORT_STUCK_V1 seconds=%d depth=4 skipped=0 phases=%s' % (seconds, marks) for seconds in range(10, 440, 10)]
+                       + ['ARMPORT_STUCK_V1 ended seconds=427',
+                          'ARMPORT_FRAME_RATE_V1 fps=0.01 frames=5 seconds=431.25 maxfps=9 menu=0',
                           'ARMPORT_WORKER_V1 seconds=431.25 worker_sleeps=46 worker_spin_hits=92 cpu_user_ms=429870 cpu_kernel_ms=310',
                           'quitToLogin: Lost connection to server',
                           'ARMPORT_FRAME_RATE_V1 fps=9.02 frames=46 seconds=5.10 maxfps=9 menu=10'])
@@ -188,9 +195,37 @@ class InteractiveEvidence(unittest.TestCase):
             with zipfile.ZipFile(other / 'report.zip', 'w') as archive:
                 archive.writestr('client-evidence/armport_stdio.txt', '\n'.join(stalled))
             stall = host.failure_detail(other, work, {'steps': []})
-            # ... with the processor time of that window: this client computed through it.
-            self.assertEqual(stall['client_slow_windows'], {'windows': 6, 'slow': 1, 'first': [[4, 0.01, 431.25, 429870, 310]]})
-            self.assertEqual(stall['client_stdio_before_lost'], ['GEO: Missing .geo file x.geo'])
+            # ... with the processor time of that window (this client computed through it) and the worker
+            # threads' sleeps and spin hits in it.
+            self.assertEqual(stall['client_slow_windows'], {'windows': 6, 'slow': 1, 'first': [[4, 0.01, 431.25, 429870, 310, 46, 92]]})
+            self.assertEqual(stall['client_stdio_before_lost'], ['GEO: Missing .geo file x.geo', 'ArmPort zone: 7570 ready.sent  tid=376'])
+            # 14.0.22 (client patch 0154): what the client wrote in the long window other than its periodic
+            # lines, and where its main thread was: the first six lines of the watchdog and the last three.
+            self.assertEqual(stall['client_stdio_in_slow_windows'], [{'window': 4, 'lines': 2, 'first': [
+                'GEO: Missing .geo file x.geo', 'ArmPort zone: 7570 ready.sent  tid=376'], 'last': []}])
+            self.assertEqual((stall['client_stuck']['asked'], stall['client_stuck']['lines']), (True, 44))
+            self.assertEqual(stall['client_stuck']['first'][0], 'ARMPORT_STUCK_V1 seconds=10 depth=4 skipped=0 phases=' + marks)
+            self.assertEqual(len(stall['client_stuck']['first']), 6)
+            self.assertEqual(stall['client_stuck']['last'], ['ARMPORT_STUCK_V1 seconds=420 depth=4 skipped=0 phases=' + marks,
+                                                             'ARMPORT_STUCK_V1 seconds=430 depth=4 skipped=0 phases=' + marks,
+                                                             'ARMPORT_STUCK_V1 ended seconds=427'])
+            # The same lines in a session's own notice: one episode, its length and its marks.
+            self.assertEqual(host.client_stuck('\n'.join(stalled)), {'format': 1, 'asked': True, 'episodes': 1, 'longest_seconds': 430, 'first': [
+                {'seconds': 430, 'lines': 43, 'depth': 4, 'phases': marks, 'ended': True}]})
+            two = host.client_stuck('\n'.join(['ARMPORT_STUCK_V1 seconds=10 depth=2 skipped=0 phases=a/b',
+                                               'ARMPORT_STUCK_V1 seconds=20 depth=3 skipped=0 phases=a/b/c',
+                                               'ARMPORT_STUCK_V1 ended seconds=25', 'ARMPORT_STUCK_V1 ended seconds=99',
+                                               'ARMPORT_STUCK_V1 seconds=10 depth=0 skipped=0 phases=-',
+                                               ' ARMPORT_STUCK_V1 seconds=20 depth=0 skipped=0 phases=-',
+                                               'ARMPORT_STUCK_V1 seconds=20 depth=0 skipped=0 phases=two words']))
+            self.assertEqual(two, {'format': 1, 'asked': False, 'episodes': 2, 'longest_seconds': 25, 'first': [
+                {'seconds': 25, 'lines': 2, 'depth': 2, 'phases': 'a/b', 'ended': True, 'phases_last': 'a/b/c'},
+                {'seconds': 10, 'lines': 1, 'depth': 0, 'phases': '-', 'ended': False}]})
+            self.assertEqual(host.client_stuck('nothing'), {'format': 1, 'asked': False, 'episodes': 0, 'longest_seconds': 0, 'first': []})
+            notices = host.timing_notices({'reopen': {'client_stuck': host.client_stuck('\n'.join(stalled))},
+                                           'creation': {'client_stuck': host.client_stuck('nothing')}}, True, True)
+            self.assertEqual([line.split('::', 2)[1].split('title=')[-1] for line in notices if 'client_stuck' in line],
+                             ['ArmPort M4 client stuck reopen'])
             line = host.travel_input_line(observer, 'reopen')
             self.assertTrue(line.startswith('TRAVEL_INPUT_V1 {'))
             self.assertEqual(json.loads(line.split(' ', 1)[1]), {'format': 1, 'session': 'reopen', 'resends': resends,

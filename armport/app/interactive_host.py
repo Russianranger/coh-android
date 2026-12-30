@@ -993,17 +993,37 @@ def failure_detail(evidence, work, observer):
                     # that computes for minutes and one that waits for minutes are different faults.
                     places = [i for i, l in enumerate(stdio) if l.startswith('ARMPORT_FRAME_RATE_V1')]
                     windows = [FAILURE_FRAME_WINDOW.search(stdio[i]) for i in places]
-                    slow = []
+                    slow, inside = [], []
                     for index, (place, m) in enumerate(zip(places, windows)):
                         if m and (float(m.group(2)) > 8 or float(m.group(1)) < 3):
                             used = next((w for w in (FAILURE_WORKER_TIME.search(l) for l in stdio[place + 1:place + 4]) if w), None)
                             slow.append([index, float(m.group(1)), float(m.group(2))]
-                                        + ([int(used.group(1)), int(used.group(2))] if used else [None, None]))
+                                        + ([int(used.group(3)), int(used.group(4)), int(used.group(1)), int(used.group(2))]
+                                           if used else [None, None, None, None]))
+                            if float(m.group(2)) > 30 and len(inside) < 2:
+                                # What the client wrote in a window of more than half a minute, other than its
+                                # periodic lines: its last words before the frame that did not end, and its first after.
+                                words = [l for i, l in enumerate(stdio[(places[index - 1] if index else -1) + 1:place])
+                                         if not l.startswith(('ARMPORT_WORKER_V1', 'ArmPort dialog:', 'ARMPORT_STUCK_V1'))]
+                                inside.append({'window': index, 'lines': len(words), 'first': [l[:150] for l in words[:6]],
+                                               'last': [l[:150] for l in words[6:][-6:]]})
+                    # Each row: place, FPS, seconds, processor time (user, kernel: ms) and the worker threads'
+                    # sleeps and spin hits (patch 0116): a main thread that waits on a worker spins with it.
                     result['client_slow_windows'] = {'windows': len(windows), 'slow': len(slow), 'first': slow[:8]}
+                    if inside:
+                        result['client_stdio_in_slow_windows'] = inside
+                    # 14.0.22 (client patch 0154): where the main thread was while no frame ended, by the
+                    # game's own timer marks (ARMPORT_STUCK_V1, every ten seconds), and when frames came back.
+                    stuck = [l for l in stdio if l.startswith('ARMPORT_STUCK_V1 ') and not l.startswith('ARMPORT_STUCK_V1 on=')]
+                    result['client_stuck'] = {'asked': any(l.startswith('ARMPORT_STUCK_V1 on=1') for l in stdio),
+                                              'lines': len(stuck), 'first': [l[:760] for l in stuck[:6]],
+                                              'last': [l[:760] for l in stuck[6:][-3:]]}
                     lost = next((i for i, l in enumerate(stdio) if 'Lost connection to server' in l), None)
                     if lost is not None:
+                        # Without its periodic lines (run 52787763885: the ten lines were the same dialog's).
                         before = [l for l in stdio[max(0, lost - 400):lost]
-                                  if not l.startswith(('ARMPORT_FRAME_RATE_V1', 'ARMPORT_WORKER_V1'))]
+                                  if not l.startswith(('ARMPORT_FRAME_RATE_V1', 'ARMPORT_WORKER_V1', 'ARMPORT_STUCK_V1',
+                                                       'ArmPort dialog:'))]
                         result['client_stdio_before_lost'] = tail(before, 10, 150)
                     unique = [l for i, l in enumerate(stdio) if not l.startswith('ARMPORT_FRAME_RATE_V1')
                               and (i == 0 or l != stdio[i - 1])]
@@ -1046,7 +1066,8 @@ def failure_detail(evidence, work, observer):
     return result
 
 
-FAILURE_WORKER_TIME = re.compile(r'^ARMPORT_WORKER_V1 seconds=[0-9.]{1,12} .*\bcpu_user_ms=([0-9]{1,12}) cpu_kernel_ms=([0-9]{1,12})')
+FAILURE_WORKER_TIME = re.compile(r'^ARMPORT_WORKER_V1 seconds=[0-9.]{1,12} worker_sleeps=(-?[0-9]{1,12}) worker_spin_hits=(-?[0-9]{1,12})'
+                                 r' cpu_user_ms=([0-9]{1,12}) cpu_kernel_ms=([0-9]{1,12})')
 FAILURE_FRAME_WINDOW = re.compile(r'^ARMPORT_FRAME_RATE_V1 fps=([0-9]{1,4}(?:\.[0-9]{1,3})?) frames=[0-9]{1,6} seconds=([0-9]{1,6}(?:\.[0-9]{1,3})?)')
 ZONE_NOISE = re.compile(r"Can't connect to dbserver|^0x[0-9a-f]+:|\[DEBUG\]|ARMPORT_SERVER_METRICS_V1|^\s*$")
 ZONE_SIGNAL = re.compile(r'xfer|map ?ready|cookie|delink|MapFailed|MapNotRunning|Sending char|starting|'
@@ -1161,6 +1182,41 @@ ZONE_LINE = re.compile(r'ArmPort zone: (\d+) (\S+) (.*?) ?tid=\d+$')
 ZONE_LOAD_STAGES = ('groups.files.done', 'groups.refs.done', 'map.finish.done', 'collision.done', 'groups.done',
                     'allents.wait.done', 'textures.done', 'ready.sent')
 GROUP_LOAD_MARKER = 'ARMPORT_GROUP_LOAD_V1 '
+
+
+STUCK_LINE = re.compile(r'^ARMPORT_STUCK_V1 seconds=([0-9]{1,6}) depth=([0-9]{1,6}) skipped=([0-9]{1,2}) phases=(\S{1,760})\s*$')
+STUCK_ENDED = re.compile(r'^ARMPORT_STUCK_V1 ended seconds=([0-9]{1,6})\s*$')
+
+
+def client_stuck(text, episode_limit=4):
+    """14.0.22 (client patch 0154, ARMPORT_STUCK_LOG=1): the frames that did not end for ten seconds.
+
+    The client's watchdog writes the timer marks its main thread is inside, outermost first, every
+    ten seconds without a counted frame, and one "ended" line when frames are counted again. Here:
+    whether the client said it watches, how many such episodes there were, the longest in seconds,
+    and for the first few the marks at the first and at the last line of the episode."""
+    asked, episodes, current = False, [], None
+    for line in text.splitlines():
+        if line.startswith('ARMPORT_STUCK_V1 on=1'):
+            asked = True
+            continue
+        match = STUCK_LINE.match(line)
+        if match:
+            if current is None:
+                current = {'seconds': 0, 'lines': 0, 'depth': int(match.group(2)), 'phases': match.group(4)[:420], 'ended': False}
+                episodes.append(current)
+            current['seconds'] = max(current['seconds'], int(match.group(1)))
+            current['lines'] += 1
+            if match.group(4)[:420] != current['phases']:
+                current['phases_last'] = match.group(4)[:420]
+            continue
+        match = STUCK_ENDED.match(line)
+        if match and current is not None:
+            current['seconds'] = max(current['seconds'], int(match.group(1)))
+            current['ended'] = True
+            current = None
+    return {'format': 1, 'asked': asked, 'episodes': len(episodes),
+            'longest_seconds': max((row['seconds'] for row in episodes), default=0), 'first': episodes[:episode_limit]}
 
 
 def client_frame_caps(text, cap_limit=24, run_limit=32):
@@ -1970,7 +2026,9 @@ START_OPTIONS = ('COH_SERVER_QUICK_START=1', 'COH_WINESERVER_PATH_CACHE=1')
 # 0.13.75: the cooked mesh file is asked for in both sessions of every run, so that the reopen
 # session's Atlas start reads what the creation session's cooked. Only a server built with
 # patches/mapserver-physx-cache uses it (the trusted run's); elsewhere the guest records why not.
-BOTH_SESSION_OPTIONS = ('COH_PHYSX_CACHE=1',)
+# COH_STUCK_LOG (14.0.22, client patch 0154): the client says where its main thread is when a frame
+# does not end for ten seconds. CI only for now: with it every timer mark of the client costs a call.
+BOTH_SESSION_OPTIONS = ('COH_PHYSX_CACHE=1', 'COH_STUCK_LOG=1')
 
 
 STOP_COUNTS_MARK = 'PROOT_STOP_COUNTS_V1 '
@@ -2711,6 +2769,7 @@ def guest_timing_summary(evidence):
                     result['client_logout_keys'] = client_logout_keys(stdio)
                     result['client_zone_loads'] = client_zone_loads(stdio)
                     result['client_frame_caps'] = client_frame_caps(stdio)
+                    result['client_stuck'] = client_stuck(stdio)     # 14.0.22
                 member = 'client-evidence/character-atlas-console.txt'
                 if member in names and archive.getinfo(member).file_size <= 16 * 1024 * 1024:
                     console = archive.read(member).decode('utf-8', errors='replace')
@@ -2738,11 +2797,12 @@ def timing_notices(timings, proot_seccomp, trusted_bins):
         market = original.get('market')
         solo_play = original.get('solo_play')
         frame_caps = original.get('client_frame_caps')
+        stuck = original.get('client_stuck')
         loads = original.get('client_zone_loads')
         zone_loads = original.get('zone_server_loads')
         for key, value in original.items():
             if key in detail or key in servers or key in ('client_zone_loads', 'zone_server_loads', 'single_player', 'power',
-                                                          'client_frame_caps', 'market', 'solo_play'):
+                                                          'client_frame_caps', 'market', 'solo_play', 'client_stuck'):
                 continue
             if key in ('character_creation', 'character_reopen') and isinstance(value, dict):
                 value = dict(value)
@@ -2777,6 +2837,10 @@ def timing_notices(timings, proot_seccomp, trusted_bins):
             # Its own notice (the power notice is near the 4 KiB limit with the writer's record).
             lines.append(ci_notice({'session': name, 'client_frame_caps': frame_caps})
                          .replace('interactive result', 'client frame caps ' + name, 1))
+        if stuck and (stuck.get('asked') or stuck.get('episodes')):
+            # 14.0.22: frames that did not end for ten seconds, with the timer marks the main thread was inside.
+            lines.append(ci_notice({'session': name, 'client_stuck': stuck})
+                         .replace('interactive result', 'client stuck ' + name, 1))
         if loads:
             lines.append(ci_notice({'session': name, 'client_zone_loads': loads})
                          .replace('interactive result', 'client zone loads ' + name, 1))
@@ -2911,7 +2975,8 @@ def run_session(command, work, evidence, proot, session, runtime_manifest, clien
                 if wide:
                     print('ARMPORT_FAILURE_WIDE_V1 ' + json.dumps(wide, separators=(',', ':')), flush=True)
                 for key in ('client_stdio_history', 'atlas_console_history', 'client_dialog_texts',
-                            'client_slow_windows', 'client_stdio_before_lost'):       # 14.0.22: the last two
+                            'client_slow_windows', 'client_stdio_before_lost',        # 14.0.22: these and the next
+                            'client_stuck', 'client_stdio_in_slow_windows'):
                     if key in detail:
                         print('ARMPORT_FAILURE_HISTORY_V1 ' + json.dumps({key: detail.pop(key)}, separators=(',', ':')),
                               flush=True)

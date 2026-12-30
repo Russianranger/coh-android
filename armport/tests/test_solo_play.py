@@ -64,12 +64,13 @@ class ThePatch(unittest.TestCase):
         unlock_added = set(added((ROOT / producer.UNLOCK_PATCH).read_text()).splitlines())
         self.assertEqual([line for line in removed['MapServer/src/storyarc/pnpc.c'] if line not in unlock_added], [])
         # 14.0.22: the game client has the patch's lines of the two files it shares with the server
-        # (its own copy of a hero is given automatic powers by the same function), as its last patch,
+        # (its own copy of a hero is given automatic powers by the same function), as patch 0153,
         # byte for byte. No other client patch touches the patch's files or names a switch, and the
-        # client names none of the switches that only a zone server reads.
+        # client names none of the switches that only a zone server reads. (0154, the last one, is
+        # the client's own stuck-frame log: test_client_stuck_log.)
         series = (ROOT / 'armport/patches/series').read_text().split()
-        self.assertEqual(len(series), 153)
-        self.assertEqual(series[-1], Path(producer.SOLO_PLAY_CLIENT_PATCH).name)
+        self.assertEqual(len(series), 154)
+        self.assertEqual(series[152], Path(producer.SOLO_PLAY_CLIENT_PATCH).name)
         shared = (ROOT / producer.SOLO_PLAY_CLIENT_PATCH).read_text()
         self.assertEqual(sorted(sections(shared)), sorted(producer.SOLO_PLAY_CLIENT_SOURCES))
         self.assertEqual(shared, ''.join('diff --git ' + part if index else part for index, part in enumerate(
@@ -83,7 +84,7 @@ class ThePatch(unittest.TestCase):
             self.assertNotIn('ARMPORT_SOFT_DEVASSERT', client, name)
             self.assertNotIn('ARMPORT_ACCOLADES_SELFTEST', client, name)
             self.assertNotIn('ARMPORT_RESPAWN', client, name)
-            self.assertEqual('ARMPORT_ACCOLADE' in client, name == series[-1], name)
+            self.assertEqual('ARMPORT_ACCOLADE' in client, name == series[152], name)
             self.assertNotIn('+++ b/Common/auction/AuctionClient.c', client, name)
         # The unlock patch (0002, the same as the client's 0136) is as it was.
         self.assertEqual(producer.digest(producer.unlock_patch_bytes()), contract.UNLOCK_PATCH)
