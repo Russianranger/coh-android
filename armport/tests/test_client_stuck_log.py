@@ -49,6 +49,10 @@ static void fake_second(void);
 static void Sleep(DWORD ms) { assert(ms == 1000); sleeps++; fake_second(); }
 static HANDLE CreateThread(void *a, size_t b, DWORD (*f)(LPVOID), LPVOID p, DWORD c, DWORD *d) { threads++; return (HANDLE)1; }
 static int CloseHandle(HANDLE h) { return 1; }
+/* As the game's headers leave the two names for a file that has not included utils.h (stdtypes.h,
+ * wininclude.h) and in a debug build: the header must take the plain Win32 ones for its region. */
+#define CreateThread include_utils_h_for_threads
+#define Sleep(x) {static int *piStatic; timed_Sleep(x, "Sleep(" #x ")", &piStatic);}
 '''
 
 SCENES = r'''
@@ -212,6 +216,16 @@ class TheMarks(unittest.TestCase):
                      'static void armportStuckFrame(void)'):
             self.assertEqual(header.count('\n' + name + '\n'), 1, name)
         self.assertIn(' #pragma pop_macro("FILE")', self.parts[HEADER].split('+static void armportStuckFrame(void)')[1])
+        # The watchdog is a plain Win32 thread: the game's own words for CreateThread and Sleep are set
+        # aside for the header's region and put back after it (the fifth build's first try, run
+        # 52816966297, stopped at the build's check of this header: CreateThread was the game's word
+        # "include_utils_h_for_threads").
+        part = self.parts[HEADER]
+        self.assertIn('+#pragma push_macro("CreateThread")\n+#pragma push_macro("Sleep")\n #undef printf\n', part)
+        self.assertIn('+#undef CreateThread\n+#undef Sleep\n', part)
+        self.assertIn('+#pragma pop_macro("Sleep")\n+#pragma pop_macro("CreateThread")\n #pragma pop_macro("FILE")\n', part)
+        self.assertLess(part.index('+#undef Sleep\n'), part.index('+static DWORD WINAPI armportStuckWatch(LPVOID unused)'))
+        self.assertLess(part.index('thread = CreateThread(NULL, 0, armportStuckWatch, NULL, 0, NULL);'), part.index('+#pragma pop_macro("Sleep")'))
         # ARMPORT_STUCK_LOG is read once, exactly "1".
         self.assertEqual(header.count('getenv('), 1)
         self.assertIn('        const char *value = getenv("ARMPORT_STUCK_LOG");\n        checked = 1;\n'

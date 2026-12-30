@@ -81,10 +81,29 @@ index 48d2774..07db7b5 100644
  
          game_updateThreadPriority();
 diff --git a/Game/src/graphics/armport_frame_rate_log.h b/Game/src/graphics/armport_frame_rate_log.h
-index e9b2344..ced58ac 100644
+index e9b2344..0bf4725 100644
 --- a/Game/src/graphics/armport_frame_rate_log.h
 +++ b/Game/src/graphics/armport_frame_rate_log.h
-@@ -85,6 +85,141 @@ static void armportWorkerLogWrite(float seconds)
+@@ -14,11 +14,18 @@ extern long armport_wt_sleeps, armport_wt_spin_hits;
+ #pragma push_macro("fflush")
+ #pragma push_macro("fputs")
+ #pragma push_macro("FILE")
++#pragma push_macro("CreateThread")
++#pragma push_macro("Sleep")
+ #undef printf
+ #undef snprintf
+ #undef fflush
+ #undef fputs
+ #undef FILE
++/* Patch 0154: the watchdog below is a plain Win32 thread that only sleeps and writes. The game
++ * names CreateThread a wrapper of its own (utils.h, or a word that does not compile without it)
++ * and times Sleep in a debug build (wininclude.h). */
++#undef CreateThread
++#undef Sleep
+ #include <stdio.h>
+ #include <stdlib.h>
+ 
+@@ -85,6 +92,143 @@ static void armportWorkerLogWrite(float seconds)
      armport_worker_since = now;
  }
  
@@ -223,6 +242,8 @@ index e9b2344..ced58ac 100644
 +    armport_phase_frames++;
 +}
 +
++#pragma pop_macro("Sleep")
++#pragma pop_macro("CreateThread")
  #pragma pop_macro("FILE")
  #pragma pop_macro("fputs")
  #pragma pop_macro("fflush")
