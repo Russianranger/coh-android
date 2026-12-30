@@ -714,6 +714,35 @@ class Wiring(unittest.TestCase):
         self.assertEqual(unlocked.count('OverrideAuthBit '), len(game.UNLOCK_AUTH_BITS))
         self.assertNotIn('TrialAccount', unlocked)
         self.assertIn('OverrideAuthBit Kheldian\n', unlocked)
+        # 14.0.22 (owner, 2026-12-29: "I do not want the costume powers, only the costume parts ... split
+        # that from the unlock all option and put it in the experimental option like the others"): the
+        # seventeen flags whose only use is a promotional costume power are granted with the
+        # experimental option, and only together with the unlock.
+        self.assertEqual((len(game.UNLOCK_AUTH_BITS), len(game.PROMOTIONAL_POWER_AUTH_BITS)), (48, 17))
+        self.assertEqual(len(set(game.UNLOCK_AUTH_BITS + game.PROMOTIONAL_POWER_AUTH_BITS)), 65)
+        self.assertEqual(sorted(set(game.PROMOTIONAL_POWER_AUTH_BITS) - accepted), [])
+        for name in game.PROMOTIONAL_POWER_AUTH_BITS:
+            self.assertNotIn('OverrideAuthBit ' + name + '\n', unlocked)
+        both = game.game_config(original, 'db', connection, unlock=True, promotional=True)
+        self.assertEqual(both.count('OverrideAuthBit '), 65)
+        self.assertTrue(both.startswith(unlocked[:unlocked.index('OverrideAuthBit ')]))
+        self.assertIn('OverrideAuthBit GhoulCostume\n', both)
+        self.assertNotIn('OverrideAuthBit', game.game_config(original, 'db', connection, promotional=True))
+        # Without the unlock the function names nothing else of its module (a qualification tool runs it alone).
+        self.assertIn("for name in unlock_auth_bits(unlock, promotional)] if unlock else []\n", (ROOT / 'android/guest/game_diagnostic.py').read_text())
+        self.assertEqual((game.unlock_auth_bits(False), game.unlock_auth_bits(False, True), len(game.unlock_auth_bits(True)),
+                          len(game.unlock_auth_bits(True, True))), ((), (), 48, 65))
+        from unittest.mock import patch
+        with patch.dict(os.environ, {'COH_ACCOLADE_POWERS': '1'}):
+            self.assertTrue(game.promotional_powers_requested())
+        for value in ('', '0', 'yes', '11'):
+            with patch.dict(os.environ, {'COH_ACCOLADE_POWERS': value}):
+                self.assertFalse(game.promotional_powers_requested(), value)
+        login = (ROOT / 'android/guest/local_login_server.py').read_text()
+        self.assertIn('        promotional = unlock and game.promotional_powers_requested()\n', login)
+        self.assertIn("game.game_config(config.read_text(), DATABASE, connection, unlock=unlock,\n"
+                      "                                                    promotional=promotional))", login)
+        self.assertIn("'auth_bits_granted': len(game.unlock_auth_bits(unlock, promotional)),", login)
 
 
 if __name__ == '__main__':

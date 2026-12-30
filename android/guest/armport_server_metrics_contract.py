@@ -89,15 +89,31 @@ WAYPOINT_PREFIX = 'ARMPORT_WAYPOINT_V1'
 # takes a tenth of a defeat (TeamReward.c); ARMPORT_ACCOLADE_POWERS=1 owns the store's accolade
 # products again (AccountData.c, after the unlock patch) and without it a hero's store accolades
 # are removed at login; the local market's refusal of an untraded item is told to the player.
-SOLO_PLAY_PATCH = '65cb281dbaa8e132fa6b9d78a50319c900326a400082e5ec29d198f6ba8f389c'
+# 14.0.22, the same patch (owner, 2026-12-29): ARMPORT_RESPAWN_WAIT=<seconds> keeps a defeated group
+# from coming back before that long (encounter.c and its header); a power the game gives by itself
+# whose condition asks the account is not given without ARMPORT_ACCOLADE_POWERS and is taken from a
+# hero at login (the game client carries the same lines of the two shared files, patch 0153); every
+# hero's VIP Vendor powers are removed once more.
+SOLO_PLAY_PATCH = '6f0ccd5be498f47ee9701cbac02cb0786948c9656fcea0b39b230f9d17b88311'
 SOLO_PLAY_SOURCES = ('MapServer/src/storyarc/contactDialog.c', 'MapServer/src/taskforce.c',
                      'Common/auction/AuctionClient.c', 'libs/UtilitiesLib/src/utils/SuperAssert.c',
-                     'MapServer/src/TeamReward.c')
+                     'MapServer/src/TeamReward.c', 'MapServer/src/generator/encounter.c',
+                     'MapServer/src/generator/encounterPrivate.h')
 SOLO_TASK_FORCES_ENV, TEAMMATES_ENV, SOFT_DEVASSERT_ENV = 'ARMPORT_SOLO_TASK_FORCES', 'ARMPORT_TEAMMATES', 'ARMPORT_SOFT_DEVASSERT'
 TEAMMATES_SELFTEST_ENV = 'ARMPORT_TEAMMATES_SELFTEST'
 ACCOLADE_POWERS_ENV, ACCOLADES_SELFTEST_ENV = 'ARMPORT_ACCOLADE_POWERS', 'ARMPORT_ACCOLADES_SELFTEST'
 ACCOLADES_PREFIX = 'ARMPORT_ACCOLADES_V1'
 STORE_ACCOLADES = 18
+# 14.0.22. The respawn wait's value is a number of seconds (1 to 86400), not '1'.
+RESPAWN_WAIT_ENV, RESPAWN_SELFTEST_ENV = 'ARMPORT_RESPAWN_WAIT', 'ARMPORT_RESPAWN_SELFTEST'
+RESPAWN_PREFIX, UNEARNED_PREFIX = 'ARMPORT_RESPAWN_V1', 'ARMPORT_UNEARNED_V1'
+ACCOUNT_OPERANDS = ('auth>', 'ProductOwned?', 'LoyaltyOwned?', 'LoyaltyTierOwned?', 'LoyaltyLevelOwned?',
+                    'LoyaltyNodesBought>', 'LoyaltyPointsEarned>', 'isVIP?')
+# The evaluator's other words about an account, which no automatic power of the game data uses (a desk test reads the data).
+OTHER_ACCOUNT_WORDS = ('CertsPurchased>', 'VouchersPurchased>', 'VouchersUnclaimed>', 'ProductAvailable?',
+                       'isAccountServerAvailable?', 'isAccountInventoryLoaded?', 'IsReactivationActive?')
+VENDOR_POWERS = 110
+SOLO_PLAY_CLIENT_PATCH = 'armport/patches/0153-armport-no-unearned-powers.patch'
 TEAMMATE_PREFIX = 'ARMPORT_TEAMMATE_V1'
 TEAMMATE_ROLES = ('Tank', 'Melee', 'Ranged', 'Support')
 AUCTION_REQUEST_PREFIX = 'ARMPORT_AUCTION_REQUEST_V1'
@@ -542,6 +558,8 @@ def solo_play_changed(build):
     share = team.get('share_of_a_defeat') if isinstance(team, dict) else None
     accolades = entry.get('store_accolades') if isinstance(entry, dict) else None
     untraded = auction.get('untraded_abort') if isinstance(auction, dict) else None
+    respawn = entry.get('respawn_wait') if isinstance(entry, dict) else None
+    unearned = entry.get('unearned_powers') if isinstance(entry, dict) else None
     require(not changed or (all(name in patched for name in SOLO_PLAY_SOURCES)
             and source.get('solo_play_patch') == {
                 'path': 'patches/mapserver-single-player/0005-solo-play-and-auction-request.patch',
@@ -549,7 +567,23 @@ def solo_play_changed(build):
             and isinstance(size, dict) and isinstance(scaling, dict) and isinstance(upkeep, dict)
             and isinstance(soft, dict) and isinstance(auction, dict)
             and isinstance(share, dict) and isinstance(accolades, dict) and isinstance(untraded, dict)
-            and entry.get('environment_variables') == [SOLO_TASK_FORCES_ENV, TEAMMATES_ENV, SOFT_DEVASSERT_ENV, ACCOLADE_POWERS_ENV]
+            and entry.get('environment_variables') == [SOLO_TASK_FORCES_ENV, TEAMMATES_ENV, SOFT_DEVASSERT_ENV, ACCOLADE_POWERS_ENV,
+                                                       RESPAWN_WAIT_ENV]
+            and respawn == {'variable': RESPAWN_WAIT_ENV, 'value': 'seconds_1_to_86400', 'counted_from': 'EncounterComplete_with_success',
+                            'held_in': ['EncounterCheckCleanup', 'EncounterStartAuto', 'the_spawn_definitions_own_timer'],
+                            'not_touched': ['groups_left_alive', 'groups_that_only_failed', 'groups_that_rolled_empty', 'mission_maps',
+                                            'groups_run_by_scripts'],
+                            'record_prefix': RESPAWN_PREFIX, 'selftest_variable': RESPAWN_SELFTEST_ENV}
+            and unearned == {'rule': 'an_auto_issue_power_whose_condition_asks_the_account_and_that_the_vip_vendor_does_not_hold',
+                             'operands': list(ACCOUNT_OPERANDS),
+                             'not_given_by': ['character_GrantAutoIssuePowers', 'character_AddRewardPower'],
+                             'only_with': 'ARMPORT_POWER_VENDOR',
+                             'taken': 'at_every_login_where_the_vip_vendor_is_on', 'lifted_by': ACCOLADE_POWERS_ENV,
+                             'record_prefix': UNEARNED_PREFIX, 'selftest_variable': ACCOLADES_SELFTEST_ENV}
+            and entry.get('vendor_second_removal') == {'mark': 'bit_12_of_the_vendor_tokens_value',
+                                                       'record': 'ARMPORT_VIP_VENDOR_V1 swept', 'catalogue_powers': VENDOR_POWERS}
+            and entry.get('client_patch') == {'path': SOLO_PLAY_CLIENT_PATCH,
+                                              'same_lines_of': ['Common/account/AccountData.c', 'Common/entity/character_base.c']}
             and share == {'function': 'rewardTeamMember', 'source': 'REWARDSOURCE_DROP', 'percent_each': 10, 'most_percent': 50,
                           'of': ['experience', 'influence', 'prestige']}
             and accolades.get('switch') == ACCOLADE_POWERS_ENV and accolades.get('badges') == STORE_ACCOLADES
@@ -564,7 +598,7 @@ def solo_play_changed(build):
             and auction.get('record_prefix') == AUCTION_REQUEST_PREFIX
             and auction.get('accepted_requests_changed') is False
             and entry.get('enabled_value') == '1' and entry.get('disabled_by_default') is True
-            and entry.get('client_changed') is False
+            and entry.get('client_changed') is True
             and size.get('function') == 'PlayerCantFormTaskForce' and size.get('check_left_out') == 'CANTTF_TEAMTOOSMALL'
             and size.get('other_requirements_changed') is False
             and scaling.get('function') == 'TaskForceIsScalable' and scaling.get('true_for') == 'every_task_force'

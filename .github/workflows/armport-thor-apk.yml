@@ -1,7 +1,7 @@
 name: ArmPort Thor APK (M5 candidate)
 
 # User-authorized M5 development: build and sign COH Atlas
-# Gameplay 14.0.21, the 0.13.36 app plus the ARM64 client option, for the M5
+# Gameplay 14.0.22, the 0.13.36 app plus the ARM64 client option, for the M5
 # Thor play test. Uploads a workflow artifact; publish_release=true (only for a
 # user-approved candidate) also publishes it as a GitHub pre-release.
 on:
@@ -249,7 +249,7 @@ jobs:
               'target', 'status', 'source_commit', 'ndk_version', 'compiler', 'files', 'patches',
               'ioctl_command_filter_patch', 'corresponding_sources')}))
           EOF
-      - name: Build and sign COH Atlas Gameplay 14.0.21
+      - name: Build and sign COH Atlas Gameplay 14.0.22
         env: {COH_INTERACTIVE_KEYSTORE_PASSWORD: android}
         run: |
           mkdir -p out/thor
@@ -276,7 +276,7 @@ jobs:
             --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
             --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --keystore "$RUNNER_TEMP/coh-retained-signing/coh-client-interactive.jks" \
-            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-14.0.21.apk "${server_args[@]}"
+            --repository-commit "$GITHUB_SHA" --output out/thor/COH-Atlas-Gameplay-14.0.22.apk "${server_args[@]}"
       - name: Remove retained signing material
         if: always()
         run: rm -rf "$RUNNER_TEMP/coh-retained-signing"
@@ -304,7 +304,7 @@ jobs:
           EOF
       - uses: actions/upload-artifact@v4
         with:
-          name: coh-atlas-gameplay-14.0.21-apk
+          name: coh-atlas-gameplay-14.0.22-apk
           path: out/thor/
           retention-days: 30
           if-no-files-found: error
@@ -319,47 +319,44 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: coh-atlas-gameplay-14.0.21-apk
+          name: coh-atlas-gameplay-14.0.22-apk
           path: apk
-      - name: Publish the 14.0.21 release
+      - name: Publish the 14.0.22 release
         env: {GH_TOKEN: '${{ github.token }}'}
         run: |
           set -euo pipefail
           cd apk
-          test -f COH-Atlas-Gameplay-14.0.21.apk
-          sha256sum COH-Atlas-Gameplay-14.0.21.apk > COH-Atlas-Gameplay-14.0.21.apk.sha256
+          test -f COH-Atlas-Gameplay-14.0.22.apk
+          sha256sum COH-Atlas-Gameplay-14.0.22.apk > COH-Atlas-Gameplay-14.0.22.apk.sha256
           # The pack this APK pins (its build report's record names the pack's release).
           pack=$(python3 -c "import json, sys; r = json.load(open('thor-apk-build-report.json')).get('navigation_map_pack'); print('https://github.com/' + sys.argv[1] + '/releases/tag/' + r['release_tag'] if r else 'its release (see the test sheet)')" "$GITHUB_REPOSITORY")
           cat > notes.md <<EOF
-          COH Atlas Gameplay 14.0.21 for the AYN Thor: single-player City of Heroes, client and servers on the device.
+          COH Atlas Gameplay 14.0.22 for the AYN Thor: single-player City of Heroes, client and servers on the device.
 
           Source ${GITHUB_SHA} on ${GITHUB_REF_NAME}; APK run ${GITHUB_RUN_ID}; qualified app runtime ${M4_RUN_ID}.
-          In-place update over 14.0.20 (Android version code 136); it keeps app data, saved heroes and imported assets.
+          In-place update over 14.0.21 (Android version code 137); it keeps app data, saved heroes and imported assets.
 
-          Changes in 14.0.21
-          - Keyboard box: two buttons, "Chat line" and "Into a field". A number is always typed into the
-            selected field without Enter, so it can no longer place an auction bid that has no price.
-          - Auction house: the NPC traders now deal in base salvage and in training, dual and single
-            origin enhancements. A bid or a listing for an item no trader deals in is refused with a
-            message and nothing is taken.
-          - VIP Vendor: powers and teammates are pictures to tap, twelve a page.
-          - Teammates take a share: each one at your side takes a tenth of the experience and influence
-            of a defeat, half at the most.
-          - "Unlock all content" is now "Unlock all power sets/costume options". A new experimental
-            option, "Accolade and veteran reward powers for every hero", is off by default. With it off,
-            the store accolades that older versions gave a hero are removed when the hero logs in;
-            accolades a hero earned stay.
-          - Merit vendor: the unseen box that opens the merit window answers in a quarter of the area it
-            had, and the VIP Vendor standing in it is picked first.
-          - Second screen, Powers: you choose up to 20 powers for each hero; they fill one screen and
-            nothing scrolls.
-          - Play tab: "Hero to get ready" picks the hero whose zone is prepared while the game starts.
-            The list fills in after one session.
-          - Reports: the auction house's slots file is recorded through the session, and the database
-            server's console has a line for each write of it.
+          Changes in 14.0.22
+          - Defeated enemies stay away for 10 minutes. New option, on by default, in every zone: a street
+            group you defeat is not made ready again before ten minutes have passed. Before, a cleared
+            group was ready about two minutes after you walked away, and some groups of Atlas Park and
+            Mercy Island came back after 10 to 30 seconds while you stood there. Those wait ten minutes
+            too, so a starter task that sends you after one kind of enemy may take longer.
+          - No more promotional costume powers. The seventeen costume-change powers (PPD Hardsuit,
+            Freakshow Boss, Carnival Harlequin, Rikti and the others) are no longer given, and a hero
+            that has them loses them at its next login. Costume pieces are not touched.
+          - Image of the Well Pet is no longer given to every hero. It is on the VIP Vendor, with the pets.
+          - VIP Vendor powers are cleared once. Every hero loses the vendor powers it holds at its first
+            login with this version. Take the ones you want at the vendor again; they then stay.
+          - Nothing gives a power for what the account owns. A power whose automatic grant asks for an
+            account flag, a store product, a loyalty reward or VIP status is given only by the VIP
+            Vendor or with the experimental option, which is now named "Accolade, veteran reward and
+            promotional costume powers for every hero" and is off by default.
 
+          Limits: the wait counts from the defeat and only for groups you defeat; a spawn point that was
+          empty can still fill. Leaving a zone and coming back starts that zone fresh, as before.
           Tested by CI on the real servers and client; none of it has been tried on a Thor yet.
-          Navigation map pack: ${pack} (unchanged). Test sheet: docs/thor-tests/THOR-TEST-14.0.21.md.
+          Navigation map pack: ${pack} (unchanged). Test sheet: docs/thor-tests/THOR-TEST-14.0.22.md.
           EOF
           if [ "$SERVER_OPTION" = true ]; then
             echo "Servers: the CI-built MapServer with trusted prepared data by default (device-run in 0.13.69); unticking Fast server runs the 0.13.36 MapServer." >> notes.md
@@ -368,7 +365,7 @@ jobs:
           else
             echo "Servers: shipping MapServer, so the prepared server caches still load. The Fast server option has no effect in this build." >> notes.md
           fi
-          gh release create "coh-atlas-gameplay-v14.0.21" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --latest --title "COH Atlas Gameplay 14.0.21" --notes-file notes.md \
-            COH-Atlas-Gameplay-14.0.21.apk COH-Atlas-Gameplay-14.0.21.apk.sha256
-          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v14.0.21"
+          gh release create "coh-atlas-gameplay-v14.0.22" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --latest --title "COH Atlas Gameplay 14.0.22" --notes-file notes.md \
+            COH-Atlas-Gameplay-14.0.22.apk COH-Atlas-Gameplay-14.0.22.apk.sha256
+          echo "::notice title=ArmPort Thor release::https://github.com/${GITHUB_REPOSITORY}/releases/tag/coh-atlas-gameplay-v14.0.22"

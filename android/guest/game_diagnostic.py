@@ -127,20 +127,42 @@ UNLOCK_AUTH_BITS = (
     'MagicPack', 'SupersciencePack', 'MartialArtsPack', 'CyborgPack', 'MacPack', 'WeddingPack',
     'MutantPack', 'RecreationPack', 'HolidayPack', 'AuraPack', 'VanguardPack', 'AnimalPack', 'SteamPunk',
     'Facepalm', 'PocketDVIP', 'JumpPack', 'JetPack', 'Valentine2006',
-    'GhoulCostume', 'PraetoriaPDCostume', 'RiktiCostume', 'VahzilokMeatDocCostume', 'CoralaxBossCostume',
-    'TargetPromo', 'PaxPromo', 'GenConPromo', 'ComiconPromo',
-    'Con2009Bit1', 'Con2009Bit2', 'Con2009Bit3', 'Con2009Bit4', 'Con2009Bit5',
-    'Promo2011A', 'Promo2011B', 'Promo2011C', 'Promo2011D', 'Promo2011E',
-    'Promo2012A', 'Promo2012B', 'Promo2012C', 'Promo2012D', 'Promo2012E',
+    'TargetPromo', 'Con2009Bit4', 'Con2009Bit5',
+    'Promo2012B', 'Promo2012C', 'Promo2012D', 'Promo2012E',
     'AceInHoleA', 'AceInHoleB', 'AceInHoleC', 'AceInHoleD', 'AceInHoleE')
+# 14.0.22 (owner, 2026-12-29: "I'm still getting some extra powers in the form of costume powers. I
+# do not want the costume powers, only the costume parts", then "split that from the unlock all
+# option and put it in the experimental option like the others"). Seventeen flags whose only use in
+# the game's data and source is a promotional costume power of the Inherent set ("<flag> auth>" is
+# that power's own condition, and the game gives an inherent power by itself); none of them opens
+# a costume piece (a test reads the data and the source). "Unlock all" granted them from 0.13.85
+# to 14.0.21, so every hero held the seventeen powers. They are granted with the experimental
+# option only (COH_ACCOLADE_POWERS=1, together with "Unlock all").
+PROMOTIONAL_POWER_AUTH_BITS = (
+    'GhoulCostume', 'PraetoriaPDCostume', 'RiktiCostume', 'VahzilokMeatDocCostume', 'CoralaxBossCostume',
+    'PaxPromo', 'GenConPromo', 'ComiconPromo', 'Con2009Bit1', 'Con2009Bit2', 'Con2009Bit3',
+    'Promo2011A', 'Promo2011B', 'Promo2011C', 'Promo2011D', 'Promo2011E', 'Promo2012A')
 UNLOCK_ENVIRONMENT = 'COH_UNLOCK_ALL'
+PROMOTIONAL_ENVIRONMENT = 'COH_ACCOLADE_POWERS'
 
 
 def unlock_all_requested():
     return os.environ.get(UNLOCK_ENVIRONMENT) == '1'
 
 
-def game_config(original, database, connection, *, unlock=False):
+def promotional_powers_requested():
+    """The app's experimental option: unearned powers for every hero (see the list above)."""
+    return os.environ.get(PROMOTIONAL_ENVIRONMENT) == '1'
+
+
+def unlock_auth_bits(unlock, promotional=False):
+    """The flags the DbServer grants: none, the unlock's, or the unlock's and the promotional powers'."""
+    if not unlock:
+        return ()
+    return UNLOCK_AUTH_BITS + (PROMOTIONAL_POWER_AUTH_BITS if promotional else ())
+
+
+def game_config(original, database, connection, *, unlock=False, promotional=False):
     settings = {
         'advertisedip': 'AdvertisedIp 127.0.0.1', 'usefakeauth': 'UseFakeAuth 1',
         'usequeueserver': 'UseQueueServer 0', 'defaultaccesslevel': 'DefaultAccessLevel 9',
@@ -153,7 +175,9 @@ def game_config(original, database, connection, *, unlock=False):
     kept = [line for line in original.splitlines()
             if not line.split() or line.split()[0].lower() not in settings
             and line.split()[0].lower() != 'overrideauthbit']
-    granted = ['OverrideAuthBit ' + name for name in UNLOCK_AUTH_BITS] if unlock else []
+    # Without the unlock nothing else of this module is named: a qualification tool runs this function alone
+    # (tools/android/interactive/qualify_minimal_db_runtime.py).
+    granted = ['OverrideAuthBit ' + name for name in unlock_auth_bits(unlock, promotional)] if unlock else []
     return dbserver.private_config('\n'.join(kept + list(settings.values()) + granted) + '\n', database, connection)
 
 

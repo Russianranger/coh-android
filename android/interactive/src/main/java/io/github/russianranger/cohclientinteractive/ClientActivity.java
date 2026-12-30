@@ -47,7 +47,7 @@ public final class ClientActivity extends Activity {
     private TextView recommendedStatus,optionsNotice;
     private CheckBox quickLogin,supergroupBases;private TextView basesServerNote;private TextView loginStatus;private EditText loginNameField,loginPasswordField;
     private CheckBox frameCap40,displayCompare,gpuCheckMemory,serverIdleRest,localMarket;private TextView marketUnlockNote;
-    private CheckBox soloTaskForces,teammates,softServerChecks,accoladePowers;private Button expectedHeroButton;
+    private CheckBox soloTaskForces,teammates,softServerChecks,accoladePowers,respawnWait;private Button expectedHeroButton;
     private CheckBox performanceGraphics,prootFastMode,prestartNextZone,trustedBins,gameplay60,idleResidentMaps,sharedServerData,clientSkipServerFolders,clientFolderIndex,clientAudio,sharedHeap,stockTravel,earlyZone,spareZone,glDirect,prootIoctlFilter,prootSocketFilter,prootCasefold,serverQuickStart,wineserverPathCache,physxCache,serverX87,deferZoneLoads,clientGroupBins,keepPreviousZone,missionMaps,unlockAll,primalist;
     private Spinner gpuProfile,clientArchitecture,clientScreen;
     private String screenShown; // 14.0.2: the saved game screen size the spinner shows; a session may change it (adoptGameScreen)
@@ -431,6 +431,12 @@ public final class ClientActivity extends Activity {
         softServerChecks.setChecked(ClientRuntime.softServerChecksEnabled(this));
         softServerChecks.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setSoftServerChecksEnabled(this,checked);recommendedChanged();});
         controls.addView(softServerChecks);
+        // 14.0.22 (owner, 2026-12-29: "respawn on all enemies seems very short ... ideally we set it at 10 minutes or more").
+        respawnWait=new CheckBox(this);respawnWait.setText("Defeated enemies stay away for 10 minutes (a street group you defeat does not come back before ten minutes have passed, in every zone; unticked, the game's own timing: about two minutes after you walk away, and seconds for some groups in Atlas Park and Mercy Island; needs Fast server)");
+        respawnWait.setTextColor(Color.rgb(221,234,245));respawnWait.setTextSize(13);
+        respawnWait.setChecked(ClientRuntime.respawnWaitEnabled(this));
+        respawnWait.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setRespawnWaitEnabled(this,checked);recommendedChanged();});
+        controls.addView(respawnWait);
         controls.addView(text("Performance graphics, ARM64 client: water effects, shadows, bloom and depth of field off; detail and resolution unchanged. x86 client: lower detail and a 600×450 world. Untick before launch to use the game's own graphics settings.",12,false));
         category(controls,"Optional","Works, at a cost. Your choice.");
         keepPreviousZone=new CheckBox(this);keepPreviousZone.setText("Keep the zone you just left loaded (about 1.2 GB more memory; needs the spare zone server)");
@@ -452,7 +458,7 @@ public final class ClientActivity extends Activity {
         controls.addView(missionMaps);
         // 14.0.21 (owner, 2026-12-23): the option's name says what it opens; the powers of accolades and
         // veteran rewards are an option of their own below (off: a hero earns its accolades).
-        unlockAll=new CheckBox(this);unlockAll.setText("Unlock all power sets/costume options (test; every power set, power pool and archetype of character creation and of levelling, and the store's, veteran and pack costume pieces; no accolade or veteran reward power; needs Fast server)");
+        unlockAll=new CheckBox(this);unlockAll.setText("Unlock all power sets/costume options (test; every power set, power pool and archetype of character creation and of levelling, and the store's, veteran and pack costume pieces; no accolade, veteran reward or promotional costume power; needs Fast server)");
         unlockAll.setTextColor(Color.rgb(221,234,245));unlockAll.setTextSize(13);
         unlockAll.setChecked(ClientRuntime.unlockAllEnabled(this));
         unlockAll.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setUnlockAllEnabled(this,checked);recommendedChanged();});
@@ -490,7 +496,7 @@ public final class ClientActivity extends Activity {
         controls.addView(displayCompare);
         category(controls,"Experimental","Leave unticked unless you want what one does. The first gives every hero powers it has not earned; the others were tried, showed no clear benefit on the Thor and are kept for comparison.");
         // 14.0.21 (owner, 2026-12-23: the powers of accolades and veteran rewards "should be in 'experimental'").
-        accoladePowers=new CheckBox(this);accoladePowers.setText("Accolade and veteran reward powers for every hero (experimental; the eighteen accolades the old store sold and the VIP Vendor's veteran reward powers, without earning them. Unticked: a hero keeps only what it earned or took at the vendor, and store accolades from older versions are removed when it logs in; needs Fast server)");
+        accoladePowers=new CheckBox(this);accoladePowers.setText("Accolade, veteran reward and promotional costume powers for every hero (experimental; the eighteen accolades the old store sold, the VIP Vendor's veteran reward powers and, with Unlock all power sets/costume options, the seventeen promotional costume powers, without earning them. Unticked: a hero keeps only what it earned or took at the vendor, and such powers from older versions are removed when it logs in; needs Fast server)");
         accoladePowers.setTextColor(Color.rgb(221,234,245));accoladePowers.setTextSize(13);
         accoladePowers.setChecked(ClientRuntime.accoladePowersEnabled(this));
         accoladePowers.setOnCheckedChangeListener((button,checked)->{ClientRuntime.setAccoladePowersEnabled(this,checked);recommendedChanged();});
@@ -670,7 +676,7 @@ public final class ClientActivity extends Activity {
         controlsPreferences.edit().putInt(CONTROLS_PREFIX+"tab",index).apply();
     }
     /** The options as a new install has them: ticked, then unticked (ClientRuntime's defaults). */
-    private CheckBox[] recommendedTicked(){return new CheckBox[]{performanceGraphics,prootFastMode,sharedServerData,clientSkipServerFolders,clientFolderIndex,clientAudio,stockTravel,earlyZone,trustedBins,gameplay60,prootIoctlFilter,prootSocketFilter,prootCasefold,serverQuickStart,wineserverPathCache,physxCache,spareZone,serverX87,deferZoneLoads,gpuCheckMemory,serverIdleRest,localMarket,softServerChecks};}
+    private CheckBox[] recommendedTicked(){return new CheckBox[]{performanceGraphics,prootFastMode,sharedServerData,clientSkipServerFolders,clientFolderIndex,clientAudio,stockTravel,earlyZone,trustedBins,gameplay60,prootIoctlFilter,prootSocketFilter,prootCasefold,serverQuickStart,wineserverPathCache,physxCache,spareZone,serverX87,deferZoneLoads,gpuCheckMemory,serverIdleRest,localMarket,softServerChecks,respawnWait};}
     private CheckBox[] recommendedUnticked(){return new CheckBox[]{prestartNextZone,idleResidentMaps,sharedHeap,glDirect,clientGroupBins,keepPreviousZone,frameCap40,missionMaps,unlockAll,primalist,supergroupBases,soloTaskForces,teammates,accoladePowers,displayCompare};}
     private static String optionName(CheckBox box){String name=String.valueOf(box.getText());int cut=name.indexOf(" (");return cut>0?name.substring(0,cut):name;}
     /** The Optional category (owner, 2026-11-24): the owner's choice either way, so never "off recommended" on the screen. */

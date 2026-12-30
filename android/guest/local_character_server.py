@@ -1100,6 +1100,20 @@ SOFT_SERVER_CHECKS_ENV = 'COH_SOFT_SERVER_CHECKS'
 # reward powers); without it a hero's store accolades are removed at login.
 ACCOLADE_POWERS_ENV = 'COH_ACCOLADE_POWERS'
 ACCOLADES_SELFTEST_ENV = 'COH_ACCOLADES_SELFTEST'          # CI only
+# 14.0.22 (owner, 2026-12-29: "respawn on all enemies seems very short ... ideally we set it at 10
+# minutes or more"): the seconds a defeated group stays away (the app's option gives 600; empty, 0
+# or anything else: the game's own timing). COH_RESPAWN_SELFTEST=1 (CI) lets a zone server try the
+# rule on one of its sleeping groups.
+RESPAWN_WAIT_ENV = 'COH_RESPAWN_WAIT'
+RESPAWN_SELFTEST_ENV = 'COH_RESPAWN_SELFTEST'              # CI only
+RESPAWN_WAIT_MOST = 86400
+
+
+def respawn_wait_choice():
+    """The seconds asked for (1 to 86400), or 0."""
+    value = os.environ.get(RESPAWN_WAIT_ENV, '')
+    seconds = int(value) if re.fullmatch(r'[1-9][0-9]{0,4}', value) else 0
+    return seconds if seconds <= RESPAWN_WAIT_MOST else 0
 # 14.0.21 (Thor, 2026-12-23: the zone prepared while the game started was another hero's in four
 # sessions of four): the ID of the hero the player picked on the app's Play tab; that hero is the
 # expected one instead of the hero played last. Empty, 0 or a hero that is not saved: as before.
@@ -1123,6 +1137,8 @@ def solo_play_environment(environment, map_package, *, vendor):
     14.0.21, COH_ACCOLADE_POWERS=1: the store's accolades and the veteran reward powers for every
     hero (only with the vendor, whose login pass gives and removes them). COH_ACCOLADES_SELFTEST=1
     (CI) lets a server without that switch try its removal on a hero.
+    14.0.22, COH_RESPAWN_WAIT=<seconds>: a defeated group stays away that long (the one switch whose
+    value is a number). COH_RESPAWN_SELFTEST=1 (CI) with it: the server tries the rule on one group.
     """
     record = {'format': 1, 'scope': 'zone_servers', 'supported_by_the_server': False, 'applied': [], 'reason': None,
               'solo_task_forces_requested': os.environ.get(SOLO_TASK_FORCES_ENV) == '1',
@@ -1130,7 +1146,9 @@ def solo_play_environment(environment, map_package, *, vendor):
               'soft_checks_requested': os.environ.get(SOFT_SERVER_CHECKS_ENV) == '1',
               'teammates_selftest_requested': os.environ.get(TEAMMATES_SELFTEST_ENV) == '1',
               'accolade_powers_requested': os.environ.get(ACCOLADE_POWERS_ENV) == '1',
-              'accolades_selftest_requested': os.environ.get(ACCOLADES_SELFTEST_ENV) == '1'}
+              'accolades_selftest_requested': os.environ.get(ACCOLADES_SELFTEST_ENV) == '1',
+              'respawn_wait_seconds_requested': respawn_wait_choice(),
+              'respawn_selftest_requested': os.environ.get(RESPAWN_SELFTEST_ENV) == '1'}
     try:
         import armport_server_metrics_contract as contract
         if not isinstance(map_package, dict) or 'armport_server_metrics' not in map_package:
@@ -1155,13 +1173,18 @@ def solo_play_environment(environment, map_package, *, vendor):
                 record['accolade_powers_reason'] = 'the_vip_vendor_is_not_on'
             elif record['accolades_selftest_requested'] and vendor:
                 environment[contract.ACCOLADES_SELFTEST_ENV] = '1'; record['applied'].append(contract.ACCOLADES_SELFTEST_ENV)
+            if record['respawn_wait_seconds_requested']:
+                environment[contract.RESPAWN_WAIT_ENV] = str(record['respawn_wait_seconds_requested'])
+                record['applied'].append(contract.RESPAWN_WAIT_ENV)
+                if record['respawn_selftest_requested']:
+                    environment[contract.RESPAWN_SELFTEST_ENV] = '1'; record['applied'].append(contract.RESPAWN_SELFTEST_ENV)
             if not record['applied']:
                 record['reason'] = 'not_requested'
     except (OSError, ValueError, KeyError, TypeError, AttributeError, base.DiagnosticError) as error:
         if isinstance(error, base.Cancelled):
             raise
         for name in ('ARMPORT_SOLO_TASK_FORCES', 'ARMPORT_TEAMMATES', 'ARMPORT_TEAMMATES_SELFTEST', 'ARMPORT_SOFT_DEVASSERT',
-                     'ARMPORT_ACCOLADE_POWERS', 'ARMPORT_ACCOLADES_SELFTEST'):
+                     'ARMPORT_ACCOLADE_POWERS', 'ARMPORT_ACCOLADES_SELFTEST', 'ARMPORT_RESPAWN_WAIT', 'ARMPORT_RESPAWN_SELFTEST'):
             environment.pop(name, None)
         record.update(applied=[], reason='error', error_type=type(error).__name__)
     return record
@@ -4400,7 +4423,7 @@ class LocalCharacterServer(login.LocalLoginServer):
         environment.pop(DEFER_ZONE_LOADS_VARIABLE, None)
         for name in ('ARMPORT_UNLOCK_ALL', 'ARMPORT_PRIMALIST', 'ARMPORT_CREATION_SETS', 'ARMPORT_POWER_VENDOR', 'ARMPORT_VENDOR_SELFTEST', 'ARMPORT_LEVEL_COMMAND',
                      'ARMPORT_SOLO_TASK_FORCES', 'ARMPORT_TEAMMATES', 'ARMPORT_TEAMMATES_SELFTEST', 'ARMPORT_SOFT_DEVASSERT',
-                     'ARMPORT_ACCOLADE_POWERS', 'ARMPORT_ACCOLADES_SELFTEST'):
+                     'ARMPORT_ACCOLADE_POWERS', 'ARMPORT_ACCOLADES_SELFTEST', 'ARMPORT_RESPAWN_WAIT', 'ARMPORT_RESPAWN_SELFTEST'):
             environment.pop(name, None)
         unlock = {'format': 1, 'unlock_all_requested': os.environ.get('COH_UNLOCK_ALL') == '1',
                   'primalist_active': bool(getattr(self, 'primalist', False)),

@@ -1,0 +1,106 @@
+diff --git a/Common/account/AccountData.c b/Common/account/AccountData.c
+index c64e6a3..4dfd40c 100644
+--- a/Common/account/AccountData.c
++++ b/Common/account/AccountData.c
+@@ -63,6 +63,39 @@ int armport_creation_sets(void)
+     return armport_switch("ARMPORT_CREATION_SETS", &state);
+ }
+ 
++// ArmPort 14.0.21 (owner, 2026-12-23: the powers of accolades and veteran rewards "should be in
++// experimental"): ARMPORT_ACCOLADE_POWERS=1 owns the store's accolade products again, whatever the
++// other switches say (see armport_accolade_sku below and MapServer/src/storyarc/pnpc.c).
++int armport_accolade_powers(void)
++{
++    static int state = -1;
++    return armport_switch("ARMPORT_ACCOLADE_POWERS", &state);
++}
++
++// ArmPort 14.0.22 (owner, 2026-12-29: "I'm still getting some extra powers in the form of costume
++// powers. I do not want the costume powers, only the costume parts", then "Make sure there is nothing
++// that will grant them powers again OR split that from the unlock all option and put it in the
++// experimental option like the others"). The game gives some powers by itself (every power of the
++// Inherent category, and those marked AutoIssue) when the power's own condition holds, and for 102
++// of them that condition asks the account: a flag, a store product, a loyalty reward, VIP status.
++// The one local account has none of these of its own, so such a power is never earned. 85 are the
++// VIP Vendor's (below); the other 17, the promotional costume powers, each "<flag> auth>", came to
++// every hero because "Unlock all" granted their flags. 1 when a condition asks the account.
++// character_base.c (armport_unearned_power) uses it: with the VIP Vendor's switch and without the
++// experimental one above such a power is not given by itself or by a reward table, and pnpc.c
++// takes it from a hero that has it. The game client asks the same for its own copy of the hero;
++// its environment has the vendor's switch and never the experimental one.
++int armport_account_requires(const char **terms, int count)
++{
++    static const char *const operands[] = { "auth>", "ProductOwned?", "LoyaltyOwned?", "LoyaltyTierOwned?", "LoyaltyLevelOwned?", "LoyaltyNodesBought>", "LoyaltyPointsEarned>", "isVIP?" };
++    int i, j;
++    for (i = 0; terms && i < count; i++)
++        for (j = 0; terms[i] && j < (int)(sizeof(operands) / sizeof(operands[0])); j++)
++            if (stricmp(terms[i], operands[j]) == 0)
++                return 1;
++    return 0;
++}
++
+ // ArmPort 14.0.7 (owner, 2026-12-12: "work on removal of powers that are granted as veteran rewards
+ // and place them on vendors"): with ARMPORT_POWER_VENDOR=1 the store products that only open a
+ // power (the BuyRequires of 40 costume powers in temporary_powers_temporary_powers.powers and of 40
+@@ -151,6 +184,7 @@ static const char *const armport_vendor_power_names[] = {
+     "Inherent.Inherent.prestige_Cat_Pet",
+     "Inherent.Inherent.prestige_Lion_Pet",
+     "Inherent.Inherent.prestige_Lioness_Pet",
++    "Inherent.Inherent.prestige_Wellemental_Pet",    // 14.0.22: Image of the Well Pet, which the Promo2012C flag gave every hero
+     "Inherent.Inherent.prestige_Spider_Pet",
+     "Inherent.Inherent.prestige_Direwolf_Pet",
+     "Inherent.Inherent.prestige_NightstalkerJackal_Pet",
+@@ -798,6 +832,9 @@ bool AccountHasStoreProduct(AccountInventorySet* invSet, SkuId sku_id)
+         return armport_primalist() != 0;
+     if (armport_power_vendor() && armport_vendor_sku(sku_id.c))
+         return armport_vendor_granting != 0;
++    // 14.0.21: an accolade product is owned with its own switch and never by the unlock switch.
++    if (armport_accolade_sku(sku_id.c) && (armport_accolade_powers() || armport_unlock_all()))
++        return armport_accolade_powers() != 0;
+     if (armport_unlock_all())
+         return !armport_accolade_sku(sku_id.c);
+     // ArmPort 14.0.4 (owner, 2026-12-08: "Powersets at character creation should always be unlocked"):
+diff --git a/Common/entity/character_base.c b/Common/entity/character_base.c
+index 48e1f86..4444106 100644
+--- a/Common/entity/character_base.c
++++ b/Common/entity/character_base.c
+@@ -1961,6 +1961,21 @@ void character_GrantAutoIssueBuildSpecificPowerSets(Character *p)
+ // back, and powers the client showed that the server never gave). Both sides ask the same list.
+ extern int armport_vendor_power(const char *full_name);
+ extern int armport_vendor_granting;
++// ArmPort 14.0.22: a power the game would give by itself whose condition asks the account
++// (Common/account/AccountData.c, armport_account_requires) and that the VIP Vendor does not hold.
++// With the vendor's switch (which every session of the Fast server has, and the game client with
++// it) and without the experimental one, it is not given here or by a reward table, and
++// MapServer/src/storyarc/pnpc.c takes it from a hero that has it. Without the vendor's switch
++// this is 0 and every line below runs as the game wrote it.
++extern int armport_power_vendor(void);
++extern int armport_accolade_powers(void);
++extern int armport_account_requires(const char **terms, int count);
++int armport_unearned_power(const BasePower *ppowBase)
++{
++    return ppowBase && ppowBase->bAutoIssue && ppowBase->ppchBuyRequires && armport_power_vendor() && !armport_accolade_powers()
++        && !armport_vendor_power(ppowBase->pchFullName)
++        && armport_account_requires(ppowBase->ppchBuyRequires, eaSize(&ppowBase->ppchBuyRequires));
++}
+ void character_GrantAutoIssuePowers(Character *p)
+ {
+     int i;
+@@ -1985,6 +2000,7 @@ void character_GrantAutoIssuePowers(Character *p)
+                 if(ppowBase->bAutoIssue
+                     && character_OwnsPower(p, ppowBase)==NULL
+                     && !armport_vendor_power(ppowBase->pchFullName)
++                    && !armport_unearned_power(ppowBase)
+                     && character_IsAllowedToHavePower(p, ppowBase))
+                 {
+                     ppow = character_BuyPower(p, pset, ppowBase, 0);
+@@ -2204,6 +2220,9 @@ Power *character_AddRewardPower(Character *p, const BasePower *ppowBase)
+     // ArmPort 14.0.10: a power the VIP Vendor holds is given by the vendor only, not by a reward table.
+     if (armport_vendor_power(ppowBase->pchFullName) && !armport_vendor_granting)
+         return NULL;
++    // ArmPort 14.0.22: nor is a power that asks the account for something given by a reward table.
++    if (armport_unearned_power(ppowBase))
++        return NULL;
+ 
+     pset = character_BuyPowerSet(p, ppowBase->psetParent);
+     ppow = character_BuyPowerEx(p, pset, ppowBase, &bAdded, 0, 0, NULL); // checks for duplicates, etc.

@@ -378,9 +378,13 @@ class LocalLoginServer:
         preparation_seconds = round(preparation_done - preparation_at, 6)
         config = self.runtime / 'data/server/db/servers.cfg'
         unlock = game.unlock_all_requested()
-        base.private_write(config, game.game_config(config.read_text(), DATABASE, connection, unlock=unlock))
+        # 14.0.22: the seventeen flags that only give a promotional costume power go with the experimental option.
+        promotional = unlock and game.promotional_powers_requested()
+        base.private_write(config, game.game_config(config.read_text(), DATABASE, connection, unlock=unlock,
+                                                    promotional=promotional))
         self.ctx.report['unlock_all'] = {'format': 1, 'requested': unlock,
-                                         'auth_bits_granted': len(game.UNLOCK_AUTH_BITS) if unlock else 0}
+                                         'auth_bits_granted': len(game.unlock_auth_bits(unlock, promotional)),
+                                         'promotional_power_bits_granted': len(game.PROMOTIONAL_POWER_AUTH_BITS) if promotional else 0}
         self.config = config
         self.progress_path = self.runtime / 'coh-db-progress.bin'
         for port, protocol in ((6997, socket.SOCK_STREAM), (7000, socket.SOCK_DGRAM)):

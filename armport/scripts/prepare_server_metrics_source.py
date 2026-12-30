@@ -106,13 +106,26 @@ WAYPOINT_SOURCES = (BEACON,)
 # without it a hero's store accolades are removed at login; an untraded auction item is refused.
 # CONTACTDIALOG, TASKFORCE, AUCTIONCLIENT, SUPERASSERT and TEAMREWARD, and ACCOUNTDATA, PNPC and
 # DBCOMM after the unlock patch's changes to the same files.
+# 14.0.22, the same patch (owner, 2026-12-29): ARMPORT_RESPAWN_WAIT=<seconds> keeps a defeated
+# group from coming back before that long (ENCOUNTER and its header ENCOUNTER_PRIVATE, which many
+# server sources include, some through two other headers: the build is a whole build of the staged
+# tree, so every one of them is compiled with the new field);
+# a power the game gives by itself whose condition asks the account is not given without the
+# experimental switch and is taken from a hero at login (ACCOUNTDATA, CHARACTER_BASE and PNPC after
+# the unlock patch; the same lines of the two shared files are client patch 0153); Image of the
+# Well Pet is the VIP Vendor's; every hero's vendor powers are removed once more.
 SOLO_PLAY_PATCH = 'patches/mapserver-single-player/0005-solo-play-and-auction-request.patch'
 CONTACTDIALOG = 'MapServer/src/storyarc/contactDialog.c'
 TASKFORCE = 'MapServer/src/taskforce.c'
 AUCTIONCLIENT = 'Common/auction/AuctionClient.c'
 SUPERASSERT = 'libs/UtilitiesLib/src/utils/SuperAssert.c'
 TEAMREWARD = 'MapServer/src/TeamReward.c'
-SOLO_PLAY_SOURCES = (CONTACTDIALOG, TASKFORCE, AUCTIONCLIENT, SUPERASSERT, TEAMREWARD)
+ENCOUNTER = 'MapServer/src/generator/encounter.c'
+ENCOUNTER_PRIVATE = 'MapServer/src/generator/encounterPrivate.h'
+SOLO_PLAY_SOURCES = (CONTACTDIALOG, TASKFORCE, AUCTIONCLIENT, SUPERASSERT, TEAMREWARD, ENCOUNTER, ENCOUNTER_PRIVATE)
+# The lines of the solo play patch that the game client carries too (armport/patches, 14.0.22).
+SOLO_PLAY_CLIENT_PATCH = 'armport/patches/0153-armport-no-unearned-powers.patch'
+SOLO_PLAY_CLIENT_SOURCES = (ACCOUNTDATA, CHARACTER_BASE)
 FILES = METRIC_FILES + (TEXTPARSER, SPARE_HEADER, GROUPFILELIB, NWWRAPPER, PHYSX_HEADER, INITCOMMON, MESSAGESTORE,
                         LOAD_PROFILE_HEADER) + LOAD_PROFILE_SOURCES + (DEFERRED_HEADER,) + DEFERRED_SOURCES + SINGLE_PLAYER_SOURCES + UNLOCK_SOURCES + WAYPOINT_SOURCES + SOLO_PLAY_SOURCES
 ADDED_FILES = (HEADER, IMPL, SPARE_HEADER, PHYSX_HEADER, LOAD_PROFILE_HEADER, DEFERRED_HEADER)
@@ -236,8 +249,11 @@ CONTRACT = {
         'database_rows_written_by_the_patch': False,
     },
     'solo_play': {
-        'environment_variables': ['ARMPORT_SOLO_TASK_FORCES', 'ARMPORT_TEAMMATES', 'ARMPORT_SOFT_DEVASSERT', 'ARMPORT_ACCOLADE_POWERS'],
-        'enabled_value': '1', 'disabled_by_default': True, 'read': 'once_per_process', 'client_changed': False,
+        'environment_variables': ['ARMPORT_SOLO_TASK_FORCES', 'ARMPORT_TEAMMATES', 'ARMPORT_SOFT_DEVASSERT', 'ARMPORT_ACCOLADE_POWERS',
+                                  'ARMPORT_RESPAWN_WAIT'],
+        # 14.0.22: the game client carries the patch's lines of the two shared files (patch 0153).
+        'enabled_value': '1', 'disabled_by_default': True, 'read': 'once_per_process', 'client_changed': True,
+        'client_patch': {'path': SOLO_PLAY_CLIENT_PATCH, 'same_lines_of': list(SOLO_PLAY_CLIENT_SOURCES)},
         'solo_task_forces': {'team_size': {'function': 'PlayerCantFormTaskForce', 'check_left_out': 'CANTTF_TEAMTOOSMALL',
                                            'other_requirements_changed': False},
                              'scaling': {'function': 'TaskForceIsScalable', 'true_for': 'every_task_force',
@@ -259,6 +275,22 @@ CONTRACT = {
                             'earned_accolades_kept': True, 'with_the_switch': 'owned_and_veteran_reward_powers_given',
                             'record_prefix': 'ARMPORT_ACCOLADES_V1', 'selftest_variable': 'ARMPORT_ACCOLADES_SELFTEST'},
         'vendor_pages': {'form': 'pictures_in_the_dialog_text', 'columns': 4, 'powers_a_page': 12},
+        # 14.0.22 (owner, 2026-12-29): a defeated group stays away. The value is seconds, not '1'.
+        'respawn_wait': {'variable': 'ARMPORT_RESPAWN_WAIT', 'value': 'seconds_1_to_86400', 'counted_from': 'EncounterComplete_with_success',
+                         'held_in': ['EncounterCheckCleanup', 'EncounterStartAuto', 'the_spawn_definitions_own_timer'],
+                         'not_touched': ['groups_left_alive', 'groups_that_only_failed', 'groups_that_rolled_empty', 'mission_maps',
+                                         'groups_run_by_scripts'],
+                         'record_prefix': 'ARMPORT_RESPAWN_V1', 'selftest_variable': 'ARMPORT_RESPAWN_SELFTEST'},
+        # 14.0.22: nothing hands out a power that asks the account for something; the experimental switch lifts it.
+        'unearned_powers': {'rule': 'an_auto_issue_power_whose_condition_asks_the_account_and_that_the_vip_vendor_does_not_hold',
+                            'operands': ['auth>', 'ProductOwned?', 'LoyaltyOwned?', 'LoyaltyTierOwned?', 'LoyaltyLevelOwned?',
+                                         'LoyaltyNodesBought>', 'LoyaltyPointsEarned>', 'isVIP?'],
+                            'not_given_by': ['character_GrantAutoIssuePowers', 'character_AddRewardPower'],
+                            'only_with': 'ARMPORT_POWER_VENDOR',
+                            'taken': 'at_every_login_where_the_vip_vendor_is_on', 'lifted_by': 'ARMPORT_ACCOLADE_POWERS',
+                            'record_prefix': 'ARMPORT_UNEARNED_V1', 'selftest_variable': 'ARMPORT_ACCOLADES_SELFTEST'},
+        'vendor_second_removal': {'mark': 'bit_12_of_the_vendor_tokens_value', 'record': 'ARMPORT_VIP_VENDOR_V1 swept',
+                                  'catalogue_powers': 110},
         'soft_development_checks': {'function': 'assertIsDevelopmentMode', 'with_the_switch': 'a_failed_devassert_is_reported_and_survived',
                                     'other_assertions_changed': False},
         # Always on: the one change of this patch that needs no switch.
@@ -415,7 +447,8 @@ def waypoint_patch_bytes():
 def solo_play_patch_bytes():
     data = (ROOT / SOLO_PLAY_PATCH).read_bytes().replace(b'\r\n', b'\n')
     names = [line[6:] for line in data.decode().splitlines() if line.startswith('+++ b/')]
-    require(names == [ACCOUNTDATA, AUCTIONCLIENT, TEAMREWARD, DBCOMM, CONTACTDIALOG, PNPC, TASKFORCE, SUPERASSERT], 'Solo play patch file set differs')
+    require(names == [ACCOUNTDATA, AUCTIONCLIENT, CHARACTER_BASE, TEAMREWARD, DBCOMM, ENCOUNTER, ENCOUNTER_PRIVATE, CONTACTDIALOG, PNPC,
+                      TASKFORCE, SUPERASSERT], 'Solo play patch file set differs')
     return data
 
 

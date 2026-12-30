@@ -116,7 +116,7 @@ class TheClickBox(unittest.TestCase):
     def test_one_client_file_nothing_removed_and_only_the_merit_worktable(self):
         self.assertEqual([line[6:] for line in self.text.splitlines() if line.startswith('+++ b/')], ['Game/src/gameComm/itemselect.c'])
         self.assertEqual([line for line in self.text.splitlines() if line.startswith('-') and not line.startswith('---')], [])
-        self.assertEqual((ROOT / 'armport/patches/series').read_text().split()[-1], PATCH.name)
+        self.assertEqual((ROOT / 'armport/patches/series').read_text().split()[151], PATCH.name)   # the 152nd patch; later ones follow it
         self.assertIn('return workshop && stricmp(workshop, "Worktable_Merit") == 0;', self.added)
         self.assertEqual(self.added.count('"Workshop"'), 1)
         self.assertNotIn('getenv', self.added)

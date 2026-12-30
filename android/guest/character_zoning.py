@@ -641,6 +641,17 @@ ACCOLADES_GIVEN = re.compile(rb'^ARMPORT_ACCOLADES_V1 given db_id=([1-9][0-9]{0,
 # 14.0.21, CI's self-test of the vendor's picture pages: every page built for a hero on the real server, none sent.
 VENDOR_PAGES = re.compile(rb'^ARMPORT_VIP_VENDOR_V1 pages built=([0-9]{1,3}) longest=([0-9]{1,6}) room=([0-9]{1,6}) powers=([0-9]{1,3})'
                           rb' without_icon=([0-9]{1,3}) responses_most=([0-9]{1,2})\r?$', re.M)
+# 14.0.22 (server patch 0005): powers that came with the account taken at login (armportUnearnedLogin), the
+# vendor's second removal for a hero of an earlier version, and the wait before a defeated group comes back.
+UNEARNED_SELFTEST = re.compile(rb'^ARMPORT_UNEARNED_V1 selftest db_id=([1-9][0-9]{0,9}) power=([A-Za-z0-9_.:-]{1,80}) known=([01])'
+                               rb' owned=([01]) unearned=([01])\r?$', re.M)
+UNEARNED_REMOVED = re.compile(rb'^ARMPORT_UNEARNED_V1 removed db_id=([1-9][0-9]{0,9}) powers=([0-9]{1,2})'
+                              rb' first=([A-Za-z0-9_.:-]{1,80})\r?$', re.M)
+UNEARNED_AFTER = re.compile(rb'^ARMPORT_UNEARNED_V1 after db_id=([1-9][0-9]{0,9}) owned=([01])\r?$', re.M)
+VENDOR_SWEPT = re.compile(rb'^ARMPORT_VIP_VENDOR_V1 swept db_id=([1-9][0-9]{0,9}) removed=([0-9]{1,3})\r?$', re.M)
+RESPAWN_WAIT = re.compile(rb'^ARMPORT_RESPAWN_V1 wait=([0-9]{1,5}) groups=([0-9]{1,6}) city=([01])\r?$', re.M)
+RESPAWN_HELD = re.compile(rb'^ARMPORT_RESPAWN_V1 held=([0-9]{1,6}) wait=([0-9]{1,5})\r?$', re.M)
+RESPAWN_SELFTEST = re.compile(rb'^ARMPORT_RESPAWN_V1 selftest wait=([0-9]{1,5}) group=(-?[0-9]{1,6}) held=([01]) released=([01])\r?$', re.M)
 SOLO_PLAY_ROWS = 8
 
 
@@ -654,6 +665,13 @@ def solo_play_lines(output):
     after = [match.groups() for match in ACCOLADES_AFTER.finditer(output)]
     given = [match.groups() for match in ACCOLADES_GIVEN.finditer(output)]
     pages = [match.groups() for match in VENDOR_PAGES.finditer(output)]
+    unearned_tried = [match.groups() for match in UNEARNED_SELFTEST.finditer(output)]
+    unearned = [match.groups() for match in UNEARNED_REMOVED.finditer(output)]
+    unearned_after = [match.groups() for match in UNEARNED_AFTER.finditer(output)]
+    swept = [match.groups() for match in VENDOR_SWEPT.finditer(output)]
+    waits = [match.groups() for match in RESPAWN_WAIT.finditer(output)]
+    held = [int(match.group(1)) for match in RESPAWN_HELD.finditer(output)]
+    respawn_tests = [match.groups() for match in RESPAWN_SELFTEST.finditer(output)]
     roles = {}
     for groups in made:
         roles[groups[1].decode()] = roles.get(groups[1].decode(), 0) + 1
@@ -677,7 +695,25 @@ def solo_play_lines(output):
                                          for g in after[:SOLO_PLAY_ROWS]],
             'veteran_powers_given': sum(int(g[1]) for g in given),
             'vendor_pages': [{'built': int(g[0]), 'longest': int(g[1]), 'room': int(g[2]), 'powers': int(g[3]), 'without_icon': int(g[4]),
-                              'responses_most': int(g[5])} for g in pages[:SOLO_PLAY_ROWS]]}
+                              'responses_most': int(g[5])} for g in pages[:SOLO_PLAY_ROWS]],
+            # 14.0.22: powers that came with the account, taken at login; CI's self-test of that.
+            'unearned_removals': len(unearned), 'unearned_powers_removed': sum(int(g[1]) for g in unearned),
+            'unearned_removals_last': [{'db_id': int(g[0]), 'powers': int(g[1]), 'first': g[2].decode()}
+                                       for g in unearned[-SOLO_PLAY_ROWS:]],
+            'unearned_selftests': [{'db_id': int(g[0]), 'power': g[1].decode(), 'known': g[2] == b'1', 'owned': g[3] == b'1',
+                                    'unearned': g[4] == b'1'} for g in unearned_tried[:SOLO_PLAY_ROWS]],
+            'unearned_selftests_after': [{'db_id': int(g[0]), 'owned': g[1] == b'1'} for g in unearned_after[:SOLO_PLAY_ROWS]],
+            # 14.0.22: the VIP Vendor's powers removed once more from a hero of an earlier version.
+            'vendor_sweeps': len(swept), 'vendor_powers_swept': sum(int(g[1]) for g in swept),
+            'vendor_sweeps_last': [{'db_id': int(g[0]), 'removed': int(g[1])} for g in swept[-SOLO_PLAY_ROWS:]],
+            # 14.0.22: the wait before a defeated group comes back: what the server runs with, how many
+            # groups it held at its last and at its highest count, and CI's self-test.
+            'respawn_wait_seconds': int(waits[0][0]) if waits else None,
+            'respawn_groups': int(waits[0][1]) if waits else None,
+            'respawn_city_rules': (waits[0][2] == b'1') if waits else None,
+            'respawn_held_last': held[-1] if held else None, 'respawn_held_most': max(held) if held else None,
+            'respawn_selftests': [{'wait': int(g[0]), 'group': int(g[1]), 'held': g[2] == b'1', 'released': g[3] == b'1'}
+                                  for g in respawn_tests[:SOLO_PLAY_ROWS]]}
 
 
 CONSOLE_READY_PREFIX = b'ARMPORT_CLIENT_READY_V1 utc_ms='

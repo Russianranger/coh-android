@@ -36,7 +36,9 @@ GETTERS = {
     'localMarket': 'localMarketEnabled',
     # 14.0.20: the zone server's patch 0005: two test options, and zone servers that survive their own checks.
     'soloTaskForces': 'soloTaskForcesEnabled', 'teammates': 'teammatesEnabled', 'accoladePowers': 'accoladePowersEnabled',
-    'softServerChecks': 'softServerChecksEnabled'}
+    'softServerChecks': 'softServerChecksEnabled',
+    # 14.0.22: defeated enemies stay away for ten minutes.
+    'respawnWait': 'respawnWaitEnabled'}
 
 
 class RecommendedOptions(unittest.TestCase):
@@ -69,24 +71,31 @@ class RecommendedOptions(unittest.TestCase):
         boxes = re.findall(r'(\w+)\.setOnCheckedChangeListener\(\(button,checked\)->\{ClientRuntime\.set\w+Enabled\(this,checked\);'
                            r'recommendedChanged\(\);\}\);', self.activity)
         ticked, unticked = self.screen_lists()
-        self.assertEqual(len(boxes), 38)
+        self.assertEqual(len(boxes), 39)
         self.assertEqual(sorted(boxes), sorted(ticked + unticked))
         self.assertEqual(sorted(boxes), sorted(GETTERS))
-        self.assertEqual(len(set(ticked + unticked)), 38)
+        self.assertEqual(len(set(ticked + unticked)), 39)
         # No option box changes without the line being read again.
         self.assertNotRegex(self.activity, r'->ClientRuntime\.set\w+Enabled\(this,checked\)\);')
 
     def test_the_lists_are_the_stored_defaults(self):
         stored, table = self.stored_defaults(), self.report_table()
         ticked, unticked = self.screen_lists()
-        self.assertEqual(len(table), 38)
+        self.assertEqual(len(table), 39)
         for box, getter in GETTERS.items():
             with self.subTest(box):
                 self.assertIn(getter, stored)
                 self.assertEqual(table[getter], stored[getter])
                 self.assertEqual(box in ticked, stored[getter][1])
                 self.assertEqual(box in unticked, not stored[getter][1])
-        self.assertEqual((len(ticked), len(unticked)), (23, 15))
+        self.assertEqual((len(ticked), len(unticked)), (24, 15))
+        # 14.0.22 (owner, 2026-12-29: "respawn on all enemies seems very short ... ideally we set it at
+        # 10 minutes or more"): on in a new install, and the guest is told the seconds (0 when unticked).
+        self.assertEqual(stored['respawnWaitEnabled'], ('respawn-wait', True))
+        self.assertIn('respawnWait.setText("Defeated enemies stay away for 10 minutes (', self.activity)
+        for line in ('public static final int RESPAWN_WAIT_SECONDS=600;', '"COH_RESPAWN_WAIT="+(respawnWaitRequested?RESPAWN_WAIT_SECONDS:0),',
+                     'respawnWaitRequested=respawnWaitEnabled(context);', '.put("respawn_wait_requested", respawnWaitRequested)'):
+            self.assertIn(line, self.runtime)
         # 14.0.19: the auction house, and the guest is told. 14.0.20: on in a new install (the owner
         # went to the auction house on the Thor with the option still off and found it empty).
         self.assertEqual(stored['localMarketEnabled'], ('local-market', True))
@@ -100,7 +109,9 @@ class RecommendedOptions(unittest.TestCase):
         self.assertEqual(stored['accoladePowersEnabled'], ('accolade-powers', False))
         self.assertEqual(stored['unlockAllEnabled'], ('unlock-all', False))
         self.assertIn('unlockAll.setText("Unlock all power sets/costume options (test; ', self.activity)
-        self.assertIn('accoladePowers.setText("Accolade and veteran reward powers for every hero (experimental; ', self.activity)
+        # 14.0.22: the promotional costume powers are the experimental option's as well, and the unlock's line says so.
+        self.assertIn('accoladePowers.setText("Accolade, veteran reward and promotional costume powers for every hero (experimental; ', self.activity)
+        self.assertIn('no accolade, veteran reward or promotional costume power; needs Fast server)");', self.activity)
         self.assertNotIn('Unlock all content', self.activity)
         for line in ('"COH_ACCOLADE_POWERS="+(accoladePowersRequested?"1":"0")', '"COH_EXPECTED_HERO="+expectedHeroRequested',
                      'accoladePowersRequested=accoladePowersEnabled(context);expectedHeroRequested=expectedHero(context);'):
@@ -192,7 +203,7 @@ class OptionCategories(unittest.TestCase):
                          'clientFolderIndex', 'clientAudio', 'stockTravel', 'earlyZone', 'spareZone', 'trustedBins',
                          'gameplay60', 'gpuCheckMemory', 'serverIdleRest', 'prootIoctlFilter', 'prootSocketFilter',
                          'prootCasefold', 'serverQuickStart', 'wineserverPathCache', 'physxCache', 'serverX87',
-                         'deferZoneLoads', 'localMarket', 'softServerChecks']),
+                         'deferZoneLoads', 'localMarket', 'softServerChecks', 'respawnWait']),
         ('Optional', ['keepPreviousZone', 'frameCap40']),
         ('Test', ['missionMaps', 'unlockAll', 'primalist', 'supergroupBases', 'soloTaskForces', 'teammates', 'displayCompare']),
         ('Experimental', ['accoladePowers', 'prestartNextZone', 'idleResidentMaps', 'sharedHeap', 'glDirect', 'clientGroupBins']))
@@ -232,7 +243,7 @@ class OptionCategories(unittest.TestCase):
         # 14.0.20: the auction house is recommended now (its line stays under it); solo task forces and
         # teammates are the new ones under test.
         self.assertEqual(groups['Test'], ['missionMaps', 'unlockAll', 'primalist', 'supergroupBases', 'soloTaskForces', 'teammates', 'displayCompare'])
-        self.assertEqual(groups['Recommended'][-2:], ['localMarket', 'softServerChecks'])
+        self.assertEqual(groups['Recommended'][-3:], ['localMarket', 'softServerChecks', 'respawnWait'])     # 14.0.22: the respawn wait
         self.assertIn('marketUnlockNote.setVisibility(localMarket!=null&&localMarket.isChecked()', self.activity)
         self.assertIn('&&unlockAll!=null&&!unlockAll.isChecked()?View.VISIBLE:View.GONE);', self.activity)
         self.assertNotIn('Nothing is under test in this version.', self.page)

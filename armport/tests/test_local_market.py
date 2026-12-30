@@ -402,7 +402,7 @@ class AppAndCi(unittest.TestCase):
         self.assertEqual(stage_app_assets.local_market_table(), {'market-prices.txt': prices.committed_table()})
         self.assertIn('market-prices.txt', build_thor_apk.ADDED_RUNTIME)
         self.assertEqual((build_thor_apk.VERSION_NAME, build_thor_apk.VERSION_CODE, build_thor_apk.APK_NAME),
-                         ('14.0.21', 136, 'COH-Atlas-Gameplay-14.0.21.apk'))
+                         ('14.0.22', 137, 'COH-Atlas-Gameplay-14.0.22.apk'))
         stage = (ROOT / 'armport/app/stage_app_assets.py').read_text()
         self.assertIn('generated.update(market_payload)\n    zone_payloads = zone_payloads + tuple(market_payload)', stage)
         activity = (JAVA / 'ClientActivity.java').read_text()

@@ -272,6 +272,8 @@ public final class ClientRuntime {
     private boolean soloTaskForcesRequested=false, teammatesRequested=false, softServerChecksRequested=false;
     /** 14.0.21: the experimental option (store accolades and veteran reward powers for every hero), and the hero the player wants ready. */
     private boolean accoladePowersRequested=false;
+    /** 14.0.22: defeated enemies stay away for ten minutes (on). */
+    private boolean respawnWaitRequested=false;
     private int expectedHeroRequested=0;
     private boolean idleResidentMapsRequested=false;
     private boolean sharedServerDataRequested=false;
@@ -345,7 +347,7 @@ public final class ClientRuntime {
             {"proot-casefold",prootCasefoldEnabled(context),true},{"server-quick-start",serverQuickStartEnabled(context),true},
             {"wineserver-path-cache",wineserverPathCacheEnabled(context),true},{"physx-cooked-cache",physxCacheEnabled(context),true},
             {"spare-zone-server",spareZoneEnabled(context),true},{"server-x87-64bit",serverX87Enabled(context),true},
-            {"zone-load-after-ready",deferZoneLoadsEnabled(context),true},{"keep-previous-zone",keepPreviousZoneEnabled(context),false},{"mission-maps",missionMapsEnabled(context),false},{"unlock-all",unlockAllEnabled(context),false},{"primalist",primalistEnabled(context),false},{"supergroup-bases",supergroupBasesEnabled(context),false},{"local-market",localMarketEnabled(context),true},{"solo-task-forces",soloTaskForcesEnabled(context),false},{"teammates",teammatesEnabled(context),false},{"soft-server-checks",softServerChecksEnabled(context),true},{"accolade-powers",accoladePowersEnabled(context),false},
+            {"zone-load-after-ready",deferZoneLoadsEnabled(context),true},{"keep-previous-zone",keepPreviousZoneEnabled(context),false},{"mission-maps",missionMapsEnabled(context),false},{"unlock-all",unlockAllEnabled(context),false},{"primalist",primalistEnabled(context),false},{"supergroup-bases",supergroupBasesEnabled(context),false},{"local-market",localMarketEnabled(context),true},{"solo-task-forces",soloTaskForcesEnabled(context),false},{"teammates",teammatesEnabled(context),false},{"soft-server-checks",softServerChecksEnabled(context),true},{"accolade-powers",accoladePowersEnabled(context),false},{"respawn-wait",respawnWaitEnabled(context),true},
             {"prestart-next-zone",prestartNextZoneEnabled(context),false},{"idle-resident-maps",idleResidentMapsEnabled(context),false},
             {"shared-server-memory",sharedHeapEnabled(context),false},
             {"client-group-bins",clientGroupBinsEnabled(context),false},
@@ -767,6 +769,24 @@ public final class ClientRuntime {
         if(operationInProgress())return;
         context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
                 .edit().putBoolean("accolade-powers", enabled).apply();
+    }
+    /**
+     * 14.0.22 (owner, 2026-12-29: "respawn on all enemies seems very short ... ideally we set it
+     * at 10 minutes or more"). On (COH_RESPAWN_WAIT=600): a street group the player defeats is not
+     * made ready again before ten minutes have passed, in every zone. The game itself has no such
+     * time: a cleared group is ready again about two minutes after the player walked away, and
+     * some groups of Atlas Park and Mercy Island come back by a timer of 10 to 30 seconds.
+     * Unticked (COH_RESPAWN_WAIT=0): the game's own timing.
+     */
+    public static final int RESPAWN_WAIT_SECONDS=600;
+    public static boolean respawnWaitEnabled(Context context) {
+        return context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
+                .getBoolean("respawn-wait", true);
+    }
+    public static synchronized void setRespawnWaitEnabled(Context context, boolean enabled) {
+        if(operationInProgress())return;
+        context.getSharedPreferences("client-launch-options", Context.MODE_PRIVATE)
+                .edit().putBoolean("respawn-wait", enabled).apply();
     }
     /**
      * 14.0.21 (Thor, 2026-12-23: the zone prepared while the game started was another hero's in
@@ -1618,6 +1638,7 @@ public final class ClientRuntime {
         localMarketRequested=localMarketEnabled(context);
         soloTaskForcesRequested=soloTaskForcesEnabled(context);teammatesRequested=teammatesEnabled(context);softServerChecksRequested=softServerChecksEnabled(context);
         accoladePowersRequested=accoladePowersEnabled(context);expectedHeroRequested=expectedHero(context);
+        respawnWaitRequested=respawnWaitEnabled(context);
         supergroupBasesRequested=supergroupBasesEnabled(context);quickLoginRequested=quickLoginEnabled(context);loginNameRequested=loginName(context);loginEnvironmentRequested=loginEnvironment(context);
         prootCasefoldRequested=prootCasefoldEnabled(context);prootCasefoldUsed=false;
         optionsOffRecommended=optionsOffRecommended(context);
@@ -1732,6 +1753,8 @@ public final class ClientRuntime {
                     "COH_SOFT_SERVER_CHECKS="+(softServerChecksRequested?"1":"0"),
                     // 14.0.21: the experimental accolade option, and the hero whose zone is prepared first (0: the one played last).
                     "COH_ACCOLADE_POWERS="+(accoladePowersRequested?"1":"0"),
+                    // 14.0.22: the seconds a defeated group stays away (0: the game's own timing).
+                    "COH_RESPAWN_WAIT="+(respawnWaitRequested?RESPAWN_WAIT_SECONDS:0),
                     "COH_EXPECTED_HERO="+expectedHeroRequested,
                     "COH_CLIENT_GL_DIRECT="+(glDirectRequested?"1":"0"),
                     "COH_IDLE_RESIDENT_MAPS="+(idleResidentMapsRequested?"1":"0"),
@@ -3877,7 +3900,7 @@ public final class ClientRuntime {
                     .put("gameplay_60fps_requested", gameplay60Requested).put("frame_cap_40_requested", frameCap40Requested).put("display_compare_requested", displayCompareRequested).put("gpu_check_memory_requested", gpuCheckMemoryRequested).put("server_idle_rest_requested", serverIdleRestRequested).put("shared_server_data_requested", sharedServerDataRequested).put("client_skip_server_folders_requested", clientSkipServerFoldersRequested).put("client_folder_index_requested", clientFolderIndexRequested)
                     .put("client_audio_requested", clientAudioRequested).put("client_audio_bridge", clientAudioReport == null ? JSONObject.NULL : clientAudioReport)
                     .put("navigation_map_pack", navigationMapReport == null ? JSONObject.NULL : navigationMapReport)
-                    .put("shared_heap_requested", sharedHeapRequested).put("stock_travel_requested", stockTravelRequested).put("early_zone_requested", earlyZoneRequested).put("client_gl_direct_requested", glDirectRequested).put("proot_ioctl_filter_requested", prootIoctlFilterRequested).put("proot_ioctl_filter_used", prootIoctlFilterUsed).put("proot_socket_filter_requested", prootSocketFilterRequested).put("proot_socket_filter_used", prootSocketFilterUsed).put("proot_casefold_requested", prootCasefoldRequested).put("proot_casefold_used", prootCasefoldUsed).put("server_quick_start_requested", serverQuickStartRequested).put("wineserver_path_cache_requested", wineserverPathCacheRequested).put("physx_cache_requested", physxCacheRequested).put("server_x87_requested", serverX87Requested).put("defer_zone_loads_requested", deferZoneLoadsRequested).put("keep_previous_zone_requested", keepPreviousZoneRequested).put("mission_maps_requested", missionMapsRequested).put("unlock_all_requested", unlockAllRequested).put("primalist_requested", primalistRequested).put("supergroup_bases_requested", supergroupBasesRequested).put("local_market_requested", localMarketRequested).put("solo_task_forces_requested", soloTaskForcesRequested).put("teammates_requested", teammatesRequested).put("soft_server_checks_requested", softServerChecksRequested).put("accolade_powers_requested", accoladePowersRequested).put("expected_hero_requested", expectedHeroRequested).put("quick_login_requested", quickLoginRequested).put("launcher_login_set", !loginNameRequested.isEmpty()).put("client_group_bins_requested", clientGroupBinsRequested).put("options_off_recommended", optionsOffRecommended).put("proot_stop_counts", prootStopCountsText()).put("spare_zone_requested", spareZoneRequested)
+                    .put("shared_heap_requested", sharedHeapRequested).put("stock_travel_requested", stockTravelRequested).put("early_zone_requested", earlyZoneRequested).put("client_gl_direct_requested", glDirectRequested).put("proot_ioctl_filter_requested", prootIoctlFilterRequested).put("proot_ioctl_filter_used", prootIoctlFilterUsed).put("proot_socket_filter_requested", prootSocketFilterRequested).put("proot_socket_filter_used", prootSocketFilterUsed).put("proot_casefold_requested", prootCasefoldRequested).put("proot_casefold_used", prootCasefoldUsed).put("server_quick_start_requested", serverQuickStartRequested).put("wineserver_path_cache_requested", wineserverPathCacheRequested).put("physx_cache_requested", physxCacheRequested).put("server_x87_requested", serverX87Requested).put("defer_zone_loads_requested", deferZoneLoadsRequested).put("keep_previous_zone_requested", keepPreviousZoneRequested).put("mission_maps_requested", missionMapsRequested).put("unlock_all_requested", unlockAllRequested).put("primalist_requested", primalistRequested).put("supergroup_bases_requested", supergroupBasesRequested).put("local_market_requested", localMarketRequested).put("solo_task_forces_requested", soloTaskForcesRequested).put("teammates_requested", teammatesRequested).put("soft_server_checks_requested", softServerChecksRequested).put("accolade_powers_requested", accoladePowersRequested).put("respawn_wait_requested", respawnWaitRequested).put("expected_hero_requested", expectedHeroRequested).put("quick_login_requested", quickLoginRequested).put("launcher_login_set", !loginNameRequested.isEmpty()).put("client_group_bins_requested", clientGroupBinsRequested).put("options_off_recommended", optionsOffRecommended).put("proot_stop_counts", prootStopCountsText()).put("spare_zone_requested", spareZoneRequested)
                     .put("character_relocated_observed_uptime_ms", relocatedObservedUptime)
                     .put("character_relocated_frame_watermark", relocatedFrameWatermark)
                     .put("save_logout_requested", saveLogoutRequested)

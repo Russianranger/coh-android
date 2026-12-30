@@ -2051,8 +2051,14 @@ def local_market_requested():
             or mission_probe_requested())
 
 
-SOLO_PLAY_OPTIONS = ('COH_SOLO_TASK_FORCES=1', 'COH_TEAMMATES=1', 'COH_TEAMMATES_SELFTEST=1', 'COH_ACCOLADES_SELFTEST=1')
-SOLO_PLAY_SWITCHES = ('ARMPORT_SOLO_TASK_FORCES', 'ARMPORT_TEAMMATES', 'ARMPORT_TEAMMATES_SELFTEST', 'ARMPORT_ACCOLADES_SELFTEST')
+# 14.0.22: the wait before a defeated group comes back, as the app's option gives it (600 seconds, on by default).
+RESPAWN_WAIT_SECONDS = 600
+RESPAWN_WAIT_OPTION, RESPAWN_WAIT_SWITCH = 'COH_RESPAWN_WAIT=%d' % RESPAWN_WAIT_SECONDS, 'ARMPORT_RESPAWN_WAIT'
+VENDOR_POWERS = 110          # 14.0.22: the VIP Vendor's catalogue, with Image of the Well Pet
+SOLO_PLAY_OPTIONS = ('COH_SOLO_TASK_FORCES=1', 'COH_TEAMMATES=1', 'COH_TEAMMATES_SELFTEST=1', 'COH_ACCOLADES_SELFTEST=1',
+                     RESPAWN_WAIT_OPTION, 'COH_RESPAWN_SELFTEST=1')
+SOLO_PLAY_SWITCHES = ('ARMPORT_SOLO_TASK_FORCES', 'ARMPORT_TEAMMATES', 'ARMPORT_TEAMMATES_SELFTEST', 'ARMPORT_ACCOLADES_SELFTEST',
+                      RESPAWN_WAIT_SWITCH, 'ARMPORT_RESPAWN_SELFTEST')
 SOFT_CHECKS_OPTION, SOFT_CHECKS_SWITCH = 'COH_SOFT_SERVER_CHECKS=1', 'ARMPORT_SOFT_DEVASSERT'
 TEAMMATE_ROLES = ('Tank', 'Melee', 'Ranged', 'Support')
 
@@ -2061,7 +2067,10 @@ def solo_play_requested():
     """14.0.20: the sessions CI runs with the app's two test options of server patch 0005 (solo task
     forces, teammates) and the teammates' self-test: the single-player probe's, whose hero logs in
     with the VIP Vendor on. The other stages run as a new install does: without the two, and with
-    the zone servers surviving their own checks (SOFT_CHECKS_OPTION, on by default in the app)."""
+    the zone servers surviving their own checks (SOFT_CHECKS_OPTION, on by default in the app).
+    14.0.22: the probe's zone servers also try the respawn wait on one of their groups and the
+    removal of a power that came with the account; the other stages run with the wait alone
+    (RESPAWN_WAIT_OPTION, on by default in the app)."""
     return single_player_probe_requested()
 
 
@@ -2084,7 +2093,10 @@ def solo_play_lines(report):
         return None
     total = {'zone_servers': 0, 'teammates_made': 0, 'by_role': {}, 'selftests': [], 'auction_requests_refused': 0, 'last': [],
              'accolade_removals': 0, 'accolade_selftests': [], 'accolade_selftests_after': [], 'accolade_removals_last': [],
-             'vendor_pages': []}
+             'vendor_pages': [],
+             # 14.0.22 (a 14.0.21 report has none of these keys)
+             'unearned_removals': 0, 'unearned_selftests': [], 'unearned_selftests_after': [], 'unearned_removals_last': [],
+             'vendor_sweeps': 0, 'respawn_waits': [], 'respawn_selftests': [], 'respawn_held_most': 0}
     for row in rows:
         lines = row.get('solo_play') if isinstance(row, dict) else None
         if not isinstance(lines, dict) or type(lines.get('teammates_made')) is not int:
@@ -2098,8 +2110,16 @@ def solo_play_lines(report):
         total['last'] = (lines.get('teammates_last') or [])[-4:] or total['last']
         # 14.0.21: the store's accolades (a 14.0.20 report has none of these keys).
         total['accolade_removals'] += lines.get('accolade_removals') or 0
-        for key in ('accolade_selftests', 'accolade_selftests_after', 'accolade_removals_last', 'vendor_pages'):
+        for key in ('accolade_selftests', 'accolade_selftests_after', 'accolade_removals_last', 'vendor_pages',
+                    'unearned_selftests', 'unearned_selftests_after', 'unearned_removals_last', 'respawn_selftests'):
             total[key] = (total[key] + [row for row in (lines.get(key) or []) if isinstance(row, dict)][:2])[:4]
+        # 14.0.22: powers that came with the account, the vendor's second removal, the respawn wait.
+        total['unearned_removals'] += lines.get('unearned_removals') or 0
+        total['vendor_sweeps'] += lines.get('vendor_sweeps') or 0
+        if type(lines.get('respawn_wait_seconds')) is int and lines['respawn_wait_seconds'] not in total['respawn_waits']:
+            total['respawn_waits'] = (total['respawn_waits'] + [lines['respawn_wait_seconds']])[:4]
+        if type(lines.get('respawn_held_most')) is int:
+            total['respawn_held_most'] = max(total['respawn_held_most'], lines['respawn_held_most'])
     total['selftests'] = total['selftests'][:8]
     return total
 
@@ -2110,7 +2130,8 @@ def solo_play_summary(report):
     if not isinstance(record, dict):
         return None
     result = {key: record.get(key) for key in ('supported_by_the_server', 'applied', 'reason', 'solo_task_forces_requested',
-                                               'teammates_requested', 'soft_checks_requested', 'teammates_reason', 'error_type')
+                                               'teammates_requested', 'soft_checks_requested', 'teammates_reason', 'error_type',
+                                               'respawn_wait_seconds_requested')
               if record.get(key) is not None}
     lines = solo_play_lines(report)
     if lines is not None:
@@ -2128,6 +2149,15 @@ def require_solo_play(report, wanted=False, lines_required=False):
         # Every session of the zoning flow asks for it, as the app does by default.
         require(SOFT_CHECKS_SWITCH in (record.get('applied') or []),
                 'A zone server that knows ARMPORT_SOFT_DEVASSERT was not given it: ' + json.dumps(record)[:300])
+    if isinstance(record, dict) and record.get('respawn_wait_seconds_requested') and record.get('supported_by_the_server'):
+        # 14.0.22: every session of the zoning flow asks for the wait, as the app does by default; and
+        # no zone server that said what it runs with may have said another number.
+        require(RESPAWN_WAIT_SWITCH in (record.get('applied') or []),
+                'A zone server that knows ARMPORT_RESPAWN_WAIT was not given it: ' + json.dumps(record)[:300])
+        said = solo_play_lines(report)
+        require(said is None or set(said.get('respawn_waits') or []) <= {record['respawn_wait_seconds_requested']},
+                'A zone server ran with another respawn wait than asked for: '
+                + json.dumps([record['respawn_wait_seconds_requested'], (said or {}).get('respawn_waits')]))
     if not wanted:
         return record
     require(isinstance(record, dict) and record.get('supported_by_the_server') is True
@@ -2155,8 +2185,25 @@ def require_solo_play(report, wanted=False, lines_required=False):
         # powers: the home page, the teammates' and each list's (at least five lists), each inside the
         # dialog's text and its eleven lines. How many powers have no icon of their own is reported, not required.
         require(any(row.get('built', 0) >= 7 and 0 < row.get('longest', 0) < row.get('room', 0) <= 20000
-                    and row.get('powers', 0) >= 100 and 0 < row.get('responses_most', 0) <= 11 for row in lines['vendor_pages']),
+                    and row.get('powers', 0) >= VENDOR_POWERS and 0 < row.get('responses_most', 0) <= 11
+                    for row in lines['vendor_pages']),
                 "No zone server built the VIP Vendor's pages (ARMPORT_VIP_VENDOR_V1 pages): " + json.dumps(lines['vendor_pages'])[:400])
+        # 14.0.22: a hero was given a power that came with the account as 14.0.21 gave it (an inherent
+        # costume power whose condition asks for an account flag this account does not have), the
+        # server knew it for one, and the login pass took it away again, on the real server.
+        require(any(test.get('known') and test.get('owned') and test.get('unearned') for test in lines['unearned_selftests'])
+                and any(row.get('powers', 0) >= 1 for row in lines['unearned_removals_last'])
+                and lines['unearned_selftests_after'] and not any(row.get('owned') for row in lines['unearned_selftests_after']),
+                'No zone server took a power that came with the account from a hero (ARMPORT_UNEARNED_V1): ' + json.dumps(
+                    {key: lines[key] for key in ('unearned_removals', 'unearned_selftests', 'unearned_selftests_after',
+                                                 'unearned_removals_last')})[:500])
+        # 14.0.22: a zone server ran with the wait asked for, and the game's own check left a group
+        # that was defeated just now alone and made the same group ready once its wait was over.
+        require(lines['respawn_waits'] == [RESPAWN_WAIT_SECONDS]
+                and any(test.get('wait') == RESPAWN_WAIT_SECONDS and test.get('group', -1) >= 0 and test.get('held')
+                        and test.get('released') for test in lines['respawn_selftests']),
+                'No zone server held a defeated group for the respawn wait (ARMPORT_RESPAWN_V1): ' + json.dumps(
+                    {key: lines[key] for key in ('respawn_waits', 'respawn_selftests', 'respawn_held_most')})[:400])
     return record
 
 
@@ -2899,6 +2946,10 @@ def main():
             # 14.0.20: as the app by default: a zone server reports a failed development check and goes
             # on (only a server whose build names the switch is given it; require_solo_play).
             command.insert(command.index('/usr/bin/python3'), SOFT_CHECKS_OPTION)
+            # 14.0.22: as the app by default: a defeated group stays away ten minutes (the probe of
+            # SOLO_PLAY_OPTIONS brings the option itself, with the zone servers' self-test).
+            if not solo_play_requested():
+                command.insert(command.index('/usr/bin/python3'), RESPAWN_WAIT_OPTION)
             # 14.0.18: the client's frame cap file with the real client. CI's client runs at 10 FPS
             # (software), below which the app's holds (40, 10, 10) never are; so CI asks for 9 as the
             # player's cap and 8 while a zone loads: written, applied by the client, taken away,
