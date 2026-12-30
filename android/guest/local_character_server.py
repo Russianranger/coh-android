@@ -160,6 +160,7 @@ WEEKLY_TF_CONFIG = 'WeeklyTF\n{\n\tEpochStartTime "2012-01-03" "00:00:00"\n}\n'
 MANUAL_ATLAS_ACK = ('COH_WINE_DB_MANUAL_ATLAS=1 active: unused Launcher connection wait skipped; '
                     'manual Atlas launch; ordinary DbServer readiness required')
 POWER_DELTA_LIMIT = 128
+SAVED_POWER_CHANGES_LISTED = 24     # names in one list of saved_power_changes
 BOOST_FIELDS = ('containerid', 'subid', 'powerid', 'idx', 'categoryname',
     'powersetname', 'boostname', 'level', 'numcombines', 'var0', 'var1', 'var2', 'var3',
     'slottedpowerupsmask', *(field for index in range(10)
@@ -379,6 +380,40 @@ def stock_power_delta(previous, current, attributes):
                 'native_DayJob_grant_and_current_owner_lifecycle'],
             reason='Exact stock-compatible Commuter addition; no native grant or spatial witness, so strict save verification remains required')
     return result
+
+
+def saved_power_changes(previous, current, attributes):
+    """14.0.22: which powers a session's save no longer has and which are new, against the rows
+    read before the login.
+
+    For the host's check of a session whose server was to take powers from a saved hero (CI's
+    power that came with the account), and for an exported report after the costume powers of an
+    earlier version were taken. A power here is one whole selected row without its two packing
+    indexes (subid, powerid: the server numbers its rows anew at every save), so a row whose
+    level, build or unique ID changed counts as one power gone and one new. The two hashes are
+    those of the baseline's and the save's own power rows (table_sha256). This describes the
+    difference; it accepts nothing.
+    """
+    names = {row.get('id'): row.get('name') for row in attributes if isinstance(row, dict)}
+    kept = sorted(set(evidence.SELECTED['powers']) - {'subid', 'powerid'})
+
+    def powers(rows):
+        found = {}
+        for row in rows:
+            key = json.dumps([row.get(field) for field in kept], separators=(',', ':'))
+            found.setdefault(key, []).append('.'.join(str(names.get(row.get(field), row.get(field)))
+                                                      for field in ('categoryname', 'powersetname', 'powername')))
+        return found
+
+    before, after = powers(previous), powers(current)
+    removed = sorted(name for key, held in before.items() for name in held[len(after.get(key, ())):])
+    added = sorted(name for key, held in after.items() for name in held[len(before.get(key, ())):])
+    return {'format': 1, 'rows_before': len(previous), 'rows_after': len(current),
+            'before_sha256': digest_json(previous), 'after_sha256': digest_json(current),
+            'removed_count': len(removed), 'removed': removed[:SAVED_POWER_CHANGES_LISTED],
+            'added_count': len(added), 'added': added[:SAVED_POWER_CHANGES_LISTED],
+            'a_power_is': 'one_selected_row_without_its_packing_indexes_subid_and_powerid',
+            'sql_game_mutations_performed': False}
 
 
 def enhancement_semantics(boosts, powers, attributes):
@@ -5893,6 +5928,12 @@ class LocalCharacterReopenServer(LocalCharacterServer):
                     client_pid=self.creation_report.get('client_pid'), now_utc_ms=now_ms)
         if not evidence._same(before['rows']['powers'], after['rows']['powers']):
             self.native_stock_power_preservation = self.stock_power_preservation_evidence(before, after)
+            # 14.0.22: which powers this save no longer has and which are new (recorded for every
+            # policy below; the host judges it where a session was to take powers from the hero).
+            self.creation_report['saved_power_changes'] = saved_power_changes(before['rows']['powers'],
+                after['rows']['powers'], self.schema['expected_attributes']['attributes'])
+        else:
+            self.creation_report.pop('saved_power_changes', None)
         progress = False
         for table in evidence.SELECTED:
             previous = before['rows'][table]

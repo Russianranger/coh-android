@@ -765,8 +765,20 @@ class GuestAndCi(unittest.TestCase):
         self.assertIn("        require_solo_play(created, solo_play_requested(), first_login=True, left_out=left_out['creation'])", source)
         self.assertIn("        next_command = reopen.reopen_command(command, first, second)\n        if solo_play_requested():\n"
                       "            next_command = without_options(next_command, left_out['reopen'])\n", source)
+        self.assertIn("        saved_with_gift = solo_play_requested() and not ({'COH_UNEARNED_GIFT', 'COH_ACCOLADES_SELFTEST'} & left_out['creation'])\n"
+                      "        reopened = run_session(next_command, args.work, args.evidence / 'reopen', args.proot,\n"
+                      "                               second, runtime_manifest, client_manifest, deadline, reopening=True,\n"
+                      "                               powers_taken=(UNEARNED_GIFT_POWER,) if saved_with_gift else ())\n", source)
         self.assertIn("        require_solo_play(reopened, solo_play_requested(), lines_required=stock_travel_requested(), left_out=left_out['reopen'],\n"
-                      "                          saved_with_gift=not ({'COH_UNEARNED_GIFT', 'COH_ACCOLADES_SELFTEST'} & left_out['creation']))", source)
+                      "                          saved_with_gift=saved_with_gift)", source)
+        # The reopen's saved powers are judged with what that session was to take (and no other session's are).
+        self.assertIn("                reopen.validate_report(projected, session, checked_manifest, finish_request=finish_request,\n"
+                      "                                       heroes=heroes, powers_taken=powers_taken)\n", source)
+        self.assertEqual(source.count('powers_taken='), 3)
+        # The power is the one the server gives and tries (server patch 0005).
+        self.assertEqual(host.UNEARNED_GIFT_POWER, 'Inherent.Inherent.Event_Ghoul')
+        self.assertIn('+#define ARMPORT_UNEARNED_SELFTEST_POWER "%s"\n' % host.UNEARNED_GIFT_POWER,
+                      (ROOT / 'patches/mapserver-single-player/0005-solo-play-and-auction-request.patch').read_text())
         self.assertIn(".replace('interactive result', 'solo play ' + name, 1))", source)
         import copy
         roles = {role: 1 for role in host.TEAMMATE_ROLES}
@@ -979,6 +991,72 @@ class GuestAndCi(unittest.TestCase):
         source = (ROOT / 'armport/app/interactive_host.py').read_text()
         self.assertIn("        else:\n            require(not any(left_out.values()), PROBE_VARIANT_ENV + ' needs the single-player probe')\n", source)
         self.assertIn("            if any(left_out.values()):\n                result['probe_left_out'] = {session: sorted(names) for session, names in left_out.items()}\n", source)
+
+    def test_the_guest_names_the_powers_a_save_no_longer_has(self):
+        # 14.0.22 (run 52762746331): the session after the one that made the hero took CI's power, and
+        # the host's old check of the saved rows (same hash, same count) stopped the run. The guest now
+        # says which powers the save no longer has and which are new; the host judges that.
+        columns = ('subid', 'powerid', 'categoryname', 'powersetname', 'powername', 'powerlevelbought',
+                   'powernumboostsbought', 'powersetlevelbought', 'buildnum', 'uniqueid')
+        names = {10: 'Inherent', 11: 'Brawl', 12: 'Sprint', 13: 'Event_Ghoul', 14: 'Primal_Energy_Meter', 20: 'Primalist_Melee',
+                 21: 'Feral_Might', 22: 'Savage_Strike', 30: 'Temporary_Powers', 31: 'Jump_Pack'}
+        attributes = [{'id': key, 'name': value} for key, value in names.items()]
+
+        def rows(entries):
+            return [dict(zip(columns, entry), containerid=1) for entry in entries]
+
+        saved = rows([(0, 1, 10, 10, 11, None, None, None, None, 501), (1, 2, 10, 10, 12, None, None, None, None, 502),
+                      (2, 3, 10, 10, 13, None, None, None, None, 977), (3, 4, 10, 10, 14, None, None, None, None, 503),
+                      (4, 5, 20, 21, 22, None, None, None, None, 504), (5, 6, 10, 10, 11, None, None, None, 1, 601)])
+        # The pass took the third row; the server numbered the rows after it anew.
+        taken = rows([(0, 1, 10, 10, 11, None, None, None, None, 501), (1, 2, 10, 10, 12, None, None, None, None, 502),
+                      (2, 3, 10, 10, 14, None, None, None, None, 503), (3, 4, 20, 21, 22, None, None, None, None, 504),
+                      (4, 5, 10, 10, 11, None, None, None, 1, 601)])
+        changes = guest_server.saved_power_changes(saved, taken, attributes)
+        self.assertEqual(changes, {'format': 1, 'rows_before': 6, 'rows_after': 5,
+                                   'before_sha256': guest_server.digest_json(saved), 'after_sha256': guest_server.digest_json(taken),
+                                   'removed_count': 1, 'removed': ['Inherent.Inherent.Event_Ghoul'], 'added_count': 0, 'added': [],
+                                   'a_power_is': 'one_selected_row_without_its_packing_indexes_subid_and_powerid',
+                                   'sql_game_mutations_performed': False})
+        # The other build's Brawl is its own power: without it the same name is counted once more.
+        self.assertEqual(guest_server.saved_power_changes(saved, taken[:-1], attributes)['removed'],
+                         ['Inherent.Inherent.Brawl', 'Inherent.Inherent.Event_Ghoul'])
+        # Rows that were only numbered anew are no change at all.
+        moved = [dict(row, subid=row['subid'] + 3, powerid=row['powerid'] + 3) for row in saved]
+        self.assertEqual([guest_server.saved_power_changes(saved, moved, attributes)[key] for key in ('removed_count', 'added_count')], [0, 0])
+        # A power whose unique ID, level or build changed is one gone and one new: the host accepts neither.
+        for field, value in (('uniqueid', 9999), ('powerlevelbought', 3), ('powersetlevelbought', 1), ('buildnum', 2)):
+            other = [dict(row, **({field: value} if row['uniqueid'] == 504 else {})) for row in taken]
+            changes = guest_server.saved_power_changes(saved, other, attributes)
+            self.assertEqual((changes['removed'], changes['added']),
+                             (['Inherent.Inherent.Event_Ghoul', 'Primalist_Melee.Feral_Might.Savage_Strike'],
+                              ['Primalist_Melee.Feral_Might.Savage_Strike']), field)
+        # A new power is named, and one the mapping does not know by its number.
+        more = taken + rows([(5, 6, 30, 30, 31, 1, None, None, None, 700), (6, 7, 30, 30, 99, 1, None, None, None, 701)])
+        changes = guest_server.saved_power_changes(saved, more, attributes)
+        self.assertEqual((changes['added_count'], changes['added']), (2, ['Temporary_Powers.Temporary_Powers.99', 'Temporary_Powers.Temporary_Powers.Jump_Pack']))
+        # Each list holds twenty-four names at the most; the counts are whole.
+        many = saved + rows([(6 + index, 7 + index, 30, 30, 31, None, None, None, None, 800 + index) for index in range(30)])
+        changes = guest_server.saved_power_changes(many, taken, attributes)
+        self.assertEqual((changes['removed_count'], len(changes['removed']), changes['rows_before']), (31, 24, 36))
+        self.assertEqual(guest_server.SAVED_POWER_CHANGES_LISTED, 24)
+        # The record is written where a reopened hero's save is read, before any policy decides on the
+        # difference, and taken away again when a later read finds the powers as they were.
+        source = (ROOT / 'android/guest/local_character_server.py').read_text()
+        block = ("        if not evidence._same(before['rows']['powers'], after['rows']['powers']):\n"
+                 "            self.native_stock_power_preservation = self.stock_power_preservation_evidence(before, after)\n")
+        self.assertEqual(source.count(block), 1)
+        rest = source[source.index(block) + len(block):]
+        self.assertTrue(rest.lstrip().startswith('# 14.0.22: which powers this save no longer has and which are new'))
+        self.assertIn("            self.creation_report['saved_power_changes'] = saved_power_changes(before['rows']['powers'],\n"
+                      "                after['rows']['powers'], self.schema['expected_attributes']['attributes'])\n"
+                      "        else:\n            self.creation_report.pop('saved_power_changes', None)\n        progress = False\n", rest[:700])
+        # Those are the very rows whose hashes and counts the report gives for the baseline and for the save.
+        self.assertIn("            snapshot = validate_character_rows(rows, self.baseline, self.baseline,", source)
+        self.assertIn("            entry = {'identity': identity, 'rows': rows, 'snapshot': snapshot, 'login_count': count,", source)
+        self.assertIn("    return {'identity': new_identity, 'login_count': expected_login_count, 'rows': rows}\n", source)
+        self.assertIn("        rows = self.character_rows(identifier)\n        snapshot = self.validate_saved_rows(rows, inventory)\n", source)
+        self.assertEqual(source.count("table_sha256={name: digest_json(value) for name, value in rows.items()},"), 1)
 
 
 HARNESS = r'''

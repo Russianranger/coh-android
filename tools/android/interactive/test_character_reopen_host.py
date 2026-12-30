@@ -142,6 +142,70 @@ class CharacterReopenHostTests(unittest.TestCase):
             invalid = copy.deepcopy(report); invalid['character_reopen']['login_count'] = 1
             with self.assertRaisesRegex(ValueError,'increment'): reopen.validate_report(invalid,SESSION,{})
 
+    def test_a_session_that_was_to_take_powers_saved_exactly_those_fewer_and_every_other_power_as_it_was(self):
+        # 14.0.22 (run 52762746331): CI's hero is saved holding one power that came with the account
+        # and the next session's login pass takes it. That session's saved power rows then differ from
+        # the baseline; the check accepts exactly that difference, bound to the two saves, and nothing else.
+        flags = ('reopen_verified','existing_character_verified','preserved_existing_identity','native_client_ready_observed',
+            'powers_preserved','costume_preserved','selected_rows_preserved','ordinary_stuck_observed',
+            'on_atlas_safe_position','stable_ground_verified','committed_safe_position_verified')
+        ghoul = 'Inherent.Inherent.Event_Ghoul'
+        baseline = {'character_id':1,'auth_id':7,'snapshot_sha256':'a'*64,'identity_sha256':'b'*64,
+            'login_count':1,'table_sha256':{'powers':'c'*64,'costumeparts':'d'*64},'row_counts':{'powers':7,'costumeparts':14}}
+        proof = dict.fromkeys(flags,True)
+        proof.update(character_id=1,before_character_id=1,baseline_character_id=1,baseline_character_count=1,
+            auth_id=7,baseline=baseline,before_login_count=1,login_count=2,
+            table_sha256={'powers':'e'*64,'costumeparts':'d'*64},row_counts={'powers':6,'costumeparts':14},
+            saved_power_changes={'format':1,'rows_before':7,'rows_after':6,'before_sha256':'c'*64,'after_sha256':'e'*64,
+                'removed_count':1,'removed':['inherent.inherent.event_ghoul'],'added_count':0,'added':[],
+                'a_power_is':'one_selected_row_without_its_packing_indexes_subid_and_powerid','sql_game_mutations_performed':False})
+        report = {'scope':'actual_character_reopen_guest','diagnostic_mode':'actual_character_reopen',
+            'local_login':{'profile_reused':True,'character_count':1},'character_reopen':proof}
+        taken = 'Saved powers differ from the pre-reopen baseline by more or less than the powers this session was to take'
+        with mock.patch.object(character,'validate_report'), mock.patch.object(reopen,'validate_world_supplement'):
+            reopen.validate_report(report,SESSION,{},powers_taken=(ghoul,))
+            # A session that was to take nothing keeps the old rule: the same rows.
+            with self.assertRaisesRegex(ValueError,'Saved powers differ from the pre-reopen baseline$'):
+                reopen.validate_report(report,SESSION,{})
+            def changed(**fields):
+                invalid = copy.deepcopy(report); invalid['character_reopen']['saved_power_changes'].update(fields); return invalid
+            def section(**fields):
+                invalid = copy.deepcopy(report); invalid['character_reopen'].update(fields); return invalid
+            for label, invalid in (
+                    ('nothing said', section(saved_power_changes=None)),
+                    ('another format', changed(format=2)),
+                    ('another power', changed(removed=['Inherent.Inherent.Brawl'])),
+                    ('two powers', changed(removed=[ghoul,'Inherent.Inherent.Brawl'],removed_count=2)),
+                    ('more than listed', changed(removed_count=2)),
+                    ('none', changed(removed=[],removed_count=0)),
+                    ('a new power', changed(added=['Temporary_Powers.Temporary_Powers.Jump_Pack'],added_count=1)),
+                    ('a changed power', changed(removed=[ghoul,'Inherent.Inherent.Brawl'],removed_count=2,
+                                                 added=['Inherent.Inherent.Brawl'],added_count=1)),
+                    ('a new power counted only', changed(added_count=1)),
+                    ('not the baseline', changed(before_sha256='f'*64)),
+                    ('not this save', changed(after_sha256='c'*64)),
+                    ('other row counts', changed(rows_before=8,rows_after=7)),
+                    ('the save kept every row', section(row_counts={'powers':7,'costumeparts':14})),
+                    ('the save lost two rows', section(row_counts={'powers':5,'costumeparts':14})),
+                    ('no count', section(row_counts={'costumeparts':14})),
+                    ('no hash', section(table_sha256={'costumeparts':'d'*64}))):
+                with self.subTest(label=label), self.assertRaisesRegex(ValueError,taken):
+                    reopen.validate_report(invalid,SESSION,{},powers_taken=(ghoul,))
+            # Nothing was taken although the session was to take the power: the same rows are refused too.
+            same = section(table_sha256=baseline['table_sha256'],row_counts=baseline['row_counts'],saved_power_changes=None)
+            reopen.validate_report(same,SESSION,{})
+            with self.assertRaisesRegex(ValueError,taken): reopen.validate_report(same,SESSION,{},powers_taken=(ghoul,))
+            # The costume is judged as before, with or without powers to take.
+            costume = section(table_sha256={'powers':'e'*64,'costumeparts':'f'*64})
+            with self.assertRaisesRegex(ValueError,'Saved costumeparts differ from the pre-reopen baseline'):
+                reopen.validate_report(costume,SESSION,{},powers_taken=(ghoul,))
+            # The refusal says what the guest found.
+            with self.assertRaises(ValueError) as refused:
+                reopen.validate_report(changed(removed=['Inherent.Inherent.Brawl']),SESSION,{},powers_taken=(ghoul,))
+            self.assertIn('"to_take": ["inherent.inherent.event_ghoul"]',str(refused.exception))
+            self.assertIn('"removed": ["Inherent.Inherent.Brawl"]',str(refused.exception))
+            self.assertIn('"row_counts": [7, 6]',str(refused.exception))
+
     def test_reopen_event_requires_same_existing_character_and_native_recovery_before_save(self):
         initial = events()
         invalid = [([], initial[3]), (initial[:2], initial[3]), (initial[:3], initial[4]),

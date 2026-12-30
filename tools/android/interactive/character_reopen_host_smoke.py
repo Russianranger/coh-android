@@ -938,8 +938,36 @@ def validate_world_supplement(report, manifest):
             'World private-cache refresh receipt is incomplete or unbounded')
 
 
-def validate_report(report, session, manifest, *, finish_request=None, heroes=1):
+def require_powers_taken(proof, baseline, powers_taken):
+    """14.0.22: the save of a session whose server was to take these powers from the saved hero.
+
+    CI's hero is made holding one power that came with the account; the next session's login pass
+    takes it, so that save's power rows differ from the baseline. The save must have exactly these
+    powers fewer and every other power as it was: the guest's saved_power_changes (a power is one
+    whole selected row without its packing indexes), bound to the baseline's and the save's own
+    rows by their hashes and counts."""
+    wanted = sorted(name.casefold() for name in powers_taken)
+    changes = proof.get('saved_power_changes')
+    hashes = [section.get('table_sha256', {}).get('powers') for section in (baseline, proof)]
+    counts = [section.get('row_counts', {}).get('powers') for section in (baseline, proof)]
+    require(isinstance(changes, dict) and changes.get('format') == 1
+            and all(isinstance(value, str) and re.fullmatch('[0-9a-f]{64}', value) for value in hashes)
+            and hashes[0] != hashes[1]
+            and [changes.get('before_sha256'), changes.get('after_sha256')] == hashes
+            and all(type(value) is int for value in counts) and counts[1] == counts[0] - len(wanted) > 0
+            and [changes.get('rows_before'), changes.get('rows_after')] == counts
+            and type(changes.get('removed_count')) is int and changes['removed_count'] == len(wanted)
+            and type(changes.get('added_count')) is int and changes['added_count'] == 0 and changes.get('added') == []
+            and isinstance(changes.get('removed'), list)
+            and sorted(str(name).casefold() for name in changes['removed']) == wanted,
+            'Saved powers differ from the pre-reopen baseline by more or less than the powers this session was to take: '
+            + json.dumps({'to_take': wanted, 'row_counts': counts, 'changes': changes}, sort_keys=True)[:700])
+
+
+def validate_report(report, session, manifest, *, finish_request=None, heroes=1, powers_taken=()):
     # heroes (0.13.87): how many heroes the account held at the start; the session follows one of them.
+    # powers_taken (14.0.22): the full names of the powers this session's server was to take from
+    # the saved hero; its saved power rows then differ by exactly these (require_powers_taken).
     require(type(heroes) is int and 1 <= heroes <= 36, 'Invalid expected hero count')
     require(report.get('scope') == 'actual_character_reopen_guest'
             and report.get('diagnostic_mode') == 'actual_character_reopen', 'Wrong reopen report scope')
@@ -976,6 +1004,9 @@ def validate_report(report, session, manifest, *, finish_request=None, heroes=1)
         require(isinstance(baseline.get(name), str) and re.fullmatch('[0-9a-f]{64}', baseline[name]),
                 'Missing saved baseline identity: '+name)
     for table in ('powers', 'costumeparts'):
+        if table == 'powers' and powers_taken:
+            require_powers_taken(proof, baseline, powers_taken)
+            continue
         require(proof.get('table_sha256', {}).get(table) == baseline.get('table_sha256', {}).get(table)
                 and proof.get('row_counts', {}).get(table) == baseline.get('row_counts', {}).get(table),
                 'Saved '+table+' differ from the pre-reopen baseline')

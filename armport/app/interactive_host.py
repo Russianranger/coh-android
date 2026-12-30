@@ -2087,6 +2087,9 @@ SOFT_CHECKS_OPTION, SOFT_CHECKS_SWITCH = 'COH_SOFT_SERVER_CHECKS=1', 'ARMPORT_SO
 # saved with it, and the next session's login pass, without this, takes it from a saved hero, as an
 # update takes the seventeen from a hero of 14.0.21.
 UNEARNED_GIFT_OPTION, UNEARNED_GIFT_SWITCH = 'COH_UNEARNED_GIFT=1', 'ARMPORT_UNEARNED_GIFT'
+# The power that session gives (ARMPORT_UNEARNED_SELFTEST_POWER of server patch 0005): the next
+# session's login pass takes it, and that session's saved powers differ by exactly this one.
+UNEARNED_GIFT_POWER = 'Inherent.Inherent.Event_Ghoul'
 FIRST_SESSION_OPTIONS = ('COH_RESPAWN_SELFTEST=1', UNEARNED_GIFT_OPTION)
 FIRST_SESSION_SWITCHES = ('ARMPORT_RESPAWN_SELFTEST', UNEARNED_GIFT_SWITCH)
 # An option the guest gives its zone servers only with another one.
@@ -2790,7 +2793,7 @@ def ci_notice(result):
 
 
 def run_session(command, work, evidence, proot, session, runtime_manifest, client_manifest,
-                deadline, reopening=False, second_hero=False, heroes=1, custom=None):
+                deadline, reopening=False, second_hero=False, heroes=1, custom=None, powers_taken=()):
     evidence.mkdir(parents=True)
     isolated, environment, expected_network = runtime_host.runtime.isolate_command(
         command, evidence=evidence, proot=proot, work=work)
@@ -2849,8 +2852,9 @@ def run_session(command, work, evidence, proot, session, runtime_manifest, clien
             if reopening:
                 finish_request = observer.get('interaction_script', {}).get('finish_request')
                 require(finish_request is not None, 'Missing host explicit-finish request')
+                # powers_taken (14.0.22): what this session's server was to take from the saved hero.
                 reopen.validate_report(projected, session, checked_manifest, finish_request=finish_request,
-                                       heroes=heroes)
+                                       heroes=heroes, powers_taken=powers_taken)
             else:
                 character.validate_report(projected, session, checked_manifest)
             if not reopening:
@@ -3176,12 +3180,17 @@ def main():
         if stock_travel_requested():
             # The device's reopen: the zoning flow with the supervisor's start policy.
             next_command.insert(next_command.index('/opt/coh/character_reopen_diagnostic.py') + 1, '--zoning')
+        # 14.0.22: the probe's hero was saved holding one power that came with the account (unless a
+        # diagnosis run left the gift out), and this session's login pass takes it: its saved powers
+        # are the baseline's without that one (reopen.require_powers_taken).
+        saved_with_gift = solo_play_requested() and not ({'COH_UNEARNED_GIFT', 'COH_ACCOLADES_SELFTEST'} & left_out['creation'])
         reopened = run_session(next_command, args.work, args.evidence / 'reopen', args.proot,
-                               second, runtime_manifest, client_manifest, deadline, reopening=True)
+                               second, runtime_manifest, client_manifest, deadline, reopening=True,
+                               powers_taken=(UNEARNED_GIFT_POWER,) if saved_with_gift else ())
         idle_wait['reopen'] = require_idle_wait_acknowledged(reopened)
         require_local_market(reopened, local_market_requested())
         require_solo_play(reopened, solo_play_requested(), lines_required=stock_travel_requested(), left_out=left_out['reopen'],
-                          saved_with_gift=not ({'COH_UNEARNED_GIFT', 'COH_ACCOLADES_SELFTEST'} & left_out['creation']))
+                          saved_with_gift=saved_with_gift)
         database['reopen'] = require_few_database_processes(reopened)
         if any(row.get('samples') for row in database.values()):
             result['database_processes'] = database
