@@ -235,7 +235,9 @@ class InteractiveEvidence(unittest.TestCase):
             self.assertEqual((wait['client_stuck']['lines'], wait['client_stuck']['first'][0]),
                              (23, 'ARMPORT_STUCK_V1 seconds=10 depth=5 skipped=0 phases=' + waiting))
             drawing = wait['client_stuck']['drawing_in_longest']
-            self.assertEqual(sorted(drawing), ['main_stack', 'registers', 'render', 'render_stack', 'seconds'])
+            self.assertEqual(sorted(drawing), ['main_scan', 'main_stack', 'other_scan', 'other_stack', 'registers', 'render', 'render_scan',
+                                               'render_stack', 'seconds', 'threads'])
+            self.assertEqual([drawing[key] for key in ('render_scan', 'main_scan', 'threads', 'other_stack', 'other_scan')], [[]] * 5)   # that client wrote none
             self.assertEqual((drawing['seconds'], [row.split(' ')[0] for row in drawing['render']]),
                              (220, ['seconds=10', 'seconds=20', 'seconds=30', 'seconds=40', 'seconds=210', 'seconds=220']))
             self.assertEqual(drawing['render'][0], 'seconds=10 command=32 for_ms=10000 done=4711 cpu_ms=10100 main_ms=900 render_ms=10000 '

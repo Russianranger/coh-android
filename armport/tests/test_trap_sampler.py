@@ -104,6 +104,47 @@ class TrapSamplerTest(unittest.TestCase):
             self.assertEqual((record['distinct_paths'], len(record['paths'])), (5, 5))
             self.assertLess(len(json.dumps(record)), 4000)
 
+    def test_each_thread_of_the_client_is_counted_by_its_own_name(self):
+        # Run 52873362039: the client used a whole processor for 220 s while the two threads it can
+        # itself account for waited. The GL library's threads have names of their own.
+        def stat(tid, comm, state, user, system):
+            return '%d (%s) %s 101 0 0 0 0 0 0 0 0 0 %d %d 0 0 20 0 9 0 100 0 0\n' % (tid, comm, state, user, system)
+        with tempfile.TemporaryDirectory() as directory:
+            proc = Path(directory)
+            self.tree(proc)
+            lines = []
+            sampler = trap_sampler.TrapSampler(100, 'reopen', proc=proc, rounds=2, gap=0, emit=lines.append)
+            window = sampler.empty()
+            sampler.burst(window)                          # the tree's short stat lines have no times: no row
+            self.assertEqual(window['cpu'], {'CityOfHeroes.exe': {}})
+            self.assertEqual(trap_sampler.stat_ticks('7 (a (b) c) t 3 0 0'), None)
+            self.assertEqual(trap_sampler.stat_ticks(stat(7, 'a (b) c', 'R', 40, 2)), 42)
+            task(proc, 102, 106, 'llvmpipe-2', 'R', 101)
+            for tid, comm, state, user, system in ((102, 'CityOfHeroes.ex', 'S', 500, 30), (103, 'CityOfHe:gl0', 'S', 20, 0),
+                                                   (106, 'llvmpipe-2', 'R', 1000, 4)):
+                (proc / '102/task' / str(tid) / 'stat').write_text(stat(tid, comm, state, user, system))
+            (proc / '150/task/150/stat').write_text(stat(150, 'MapServer.exe', 'R', 9000, 0))      # not a program that is counted
+            sampler.burst(window)
+            for tid, comm, state, user, system in ((102, 'CityOfHeroes.ex', 'S', 500, 31), (103, 'CityOfHe:gl0', 'S', 20, 0),
+                                                   (106, 'llvmpipe-2', 'R', 6990, 14)):
+                (proc / '102/task' / str(tid) / 'stat').write_text(stat(tid, comm, state, user, system))
+            sampler.burst(window)
+            self.assertEqual(sorted(window['cpu']), ['CityOfHeroes.exe'])
+            record = trap_sampler.summary(window, 0.0, 60.0)
+            hz = os.sysconf('SC_CLK_TCK')
+            # The busiest first: its name, its task, its milliseconds in the window, the samples that found it running.
+            self.assertEqual(record['cpu'], {'CityOfHeroes.exe': [['llvmpipe-2', 106, 6000 * 1000 // hz, 4],
+                                                                  ['CityOfHeroes.ex', 102, 1 * 1000 // hz, 0]]})
+            self.assertEqual(record['cpu_threads'], {'CityOfHeroes.exe': [3, 6001 * 1000 // hz]})
+            json.dumps(record)
+            # A window without such a program has neither key; a thread list is bounded.
+            self.assertNotIn('cpu', trap_sampler.summary(sampler.empty(), 0.0, 60.0))
+            window = sampler.empty()
+            window['cpu'] = {'CityOfHeroes.exe': {(102, str(tid)): ['t"%d\\' % tid, 0, tid, 1] for tid in range(1, 40)}}
+            record = trap_sampler.summary(window, 0.0, 60.0)
+            self.assertEqual((len(record['cpu']['CityOfHeroes.exe']), record['cpu']['CityOfHeroes.exe'][0][:2]), (trap_sampler.CPU_TOP, ['t?39?', 39]))
+            self.assertEqual(record['cpu_threads']['CityOfHeroes.exe'][0], 39)
+
     def test_path_summary_is_bounded(self):
         window = trap_sampler.TrapSampler.empty()
         window['rounds'] = 1

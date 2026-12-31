@@ -1193,16 +1193,24 @@ STUCK_ENDED = re.compile(r'^ARMPORT_STUCK_V1 ended seconds=([0-9]{1,6})\s*$')
 # commands took, where it is, and its registers.
 STUCK_RENDER = re.compile(r'^ARMPORT_STUCK_RT_V1 seconds=([0-9]{1,6}) (command=[0-9]{1,6} for_ms=[0-9]{1,12} done=[0-9]{1,12} cpu_ms=[0-9]{1,12} '
                           r'main_ms=[0-9]{1,12} render_ms=[0-9]{1,12} busy=[0-9:,]{1,120} depth=[0-9]{1,6} skipped=[0-9]{1,2} phases=\S{1,760})\s*$')
-STUCK_PLACES = re.compile(r'^ARMPORT_STUCK_PC_V1 seconds=([0-9]{1,6}) thread=(render|main) places=([0-9]{1,2}) stack=([A-Za-z0-9_.+,-]{1,900})\s*$')
-STUCK_REGISTERS = re.compile(r'^ARMPORT_STUCK_REG_V1 seconds=([0-9]{1,6}) thread=render (sp=[0-9a-f]{1,16} x=[0-9a-f,]{1,560})\s*$')
+STUCK_PLACES = re.compile(r'^ARMPORT_STUCK_PC_V1 seconds=([0-9]{1,6}) thread=(render|main|other) places=([0-9]{1,2}) stack=([A-Za-z0-9_.+,-]{1,900})\s*$')
+STUCK_REGISTERS = re.compile(r'^ARMPORT_STUCK_REG_V1 seconds=([0-9]{1,6}) (thread=(?:render|other) sp=[0-9a-f]{1,16} x=[0-9a-f,]{1,560})\s*$')
+# What on a thread's stack points into the client's own code (the client keeps no frame records).
+STUCK_SCAN = re.compile(r'^ARMPORT_STUCK_SCAN_V1 seconds=([0-9]{1,6}) thread=(render|main|other) words=([0-9]{1,4}) stack=([a-z0-9+,-]{1,400})\s*$')
+# Every thread Windows knows of the client, by processor time (run 52873362039: neither the main
+# thread nor the drawing thread used the processor the client used).
+STUCK_THREADS = re.compile(r'^ARMPORT_STUCK_THREADS_V1 seconds=([0-9]{1,6}) (threads=[0-9]{1,3} all_ms=[0-9]{1,12} main=[0-9]{1,10} render=[0-9]{1,10} '
+                           r'busy=[0-9:,]{1,120})\s*$')
 
 
 def stuck_drawing(lines, shown=(4, 2)):
     """The drawing thread's lines of the longest time without a frame: {} when the client wrote none.
 
     `render`: what it was at and what its commands took, `render_stack` and `main_stack`: where the
-    two threads were (module and offset, innermost first), `registers`: the drawing thread's, the
-    first three times. Of each the first four and the last two, as the client wrote them."""
+    two threads were (module and offset, innermost first), `render_scan` and `main_scan`: what on
+    their stacks pointed into the client's code, `registers`: the drawing thread's, the first three
+    times, `threads`: the client's threads by processor time, `other_stack` and `other_scan`: a third
+    thread that used a processor. Of each the first four and the last two, as the client wrote them."""
     episodes, current = [], None
     for line in lines:
         if not line.startswith('ARMPORT_STUCK_') or line.startswith('ARMPORT_STUCK_V1 on='):
@@ -1212,7 +1220,8 @@ def stuck_drawing(lines, shown=(4, 2)):
             continue
         match = STUCK_LINE.match(line)
         if match and current is None:
-            current = {'seconds': 0, 'render': [], 'render_stack': [], 'main_stack': [], 'registers': []}
+            current = {'seconds': 0, 'render': [], 'render_stack': [], 'main_stack': [], 'registers': [], 'render_scan': [], 'main_scan': [],
+                       'threads': [], 'other_stack': [], 'other_scan': []}
             episodes.append(current)
         if current is None:
             continue
@@ -1222,9 +1231,14 @@ def stuck_drawing(lines, shown=(4, 2)):
             current['render'].append(line[len('ARMPORT_STUCK_RT_V1 '):].strip())
         elif STUCK_PLACES.match(line):
             match = STUCK_PLACES.match(line)
-            current['render_stack' if match.group(2) == 'render' else 'main_stack'].append('seconds=%s %s' % (match.group(1), match.group(4)))
+            current[match.group(2) + '_stack'].append('seconds=%s %s' % (match.group(1), match.group(4)))
         elif STUCK_REGISTERS.match(line):
             current['registers'].append(line[len('ARMPORT_STUCK_REG_V1 '):].strip())
+        elif STUCK_SCAN.match(line):
+            match = STUCK_SCAN.match(line)
+            current[match.group(2) + '_scan'].append('seconds=%s %s' % (match.group(1), match.group(4)))
+        elif STUCK_THREADS.match(line):
+            current['threads'].append(line[len('ARMPORT_STUCK_THREADS_V1 '):].strip())
     told = [row for row in episodes if row['render'] or row['render_stack'] or row['main_stack'] or row['registers']]
     if not told:
         return {}
@@ -1235,7 +1249,10 @@ def stuck_drawing(lines, shown=(4, 2)):
         return [row[:width] for row in rows[:first]] + [row[:width] for row in rows[first:][-last:]]
     return {'drawing_in_longest': {'seconds': longest['seconds'], 'render': cut(longest['render'], 1000),
                                    'render_stack': cut(longest['render_stack'], 800), 'main_stack': cut(longest['main_stack'], 800),
-                                   'registers': [row[:700] for row in longest['registers'][:3]]}}
+                                   'render_scan': cut(longest['render_scan'], 420), 'main_scan': cut(longest['main_scan'], 420),
+                                   'threads': cut(longest['threads'], 260), 'other_stack': cut(longest['other_stack'], 800),
+                                   'other_scan': cut(longest['other_scan'], 420),
+                                   'registers': [row[:700] for row in longest['registers'][:6]]}}
 
 
 def client_stuck(text, episode_limit=4):
@@ -1273,10 +1290,14 @@ def client_stuck(text, episode_limit=4):
         if match:
             current['render_last' if 'render' in current else 'render'] = 'seconds=%s %s' % (match.group(1), match.group(2)[:600])
             continue
-        match = STUCK_PLACES.match(line)
+        match = STUCK_PLACES.match(line) or STUCK_SCAN.match(line)
         if match:
-            key = match.group(2) + '_stack'
+            key = match.group(2) + ('_scan' if line.startswith('ARMPORT_STUCK_SCAN_V1') else '_stack')
             current[key + '_last' if key in current else key] = 'seconds=%s %s' % (match.group(1), match.group(4)[:600])
+            continue
+        match = STUCK_THREADS.match(line)
+        if match:
+            current['threads_last' if 'threads' in current else 'threads'] = 'seconds=%s %s' % (match.group(1), match.group(2))
     return {'format': 1, 'asked': asked, 'episodes': len(episodes),
             'longest_seconds': max((row['seconds'] for row in episodes), default=0), 'first': episodes[:episode_limit]}
 

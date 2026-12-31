@@ -34,6 +34,14 @@ PATH_KEYS = 4096
 PATH_TOP = 24
 PATH_BYTES = 512
 AT_FDCWD = (0xffffff9c, 0xffffffffffffff9c)
+# 14.0.22 (run 52873362039): a client used a whole processor for 220 s while its main thread and
+# its drawing thread both waited, and the client itself can only count the threads Windows knows.
+# For these programs each thread's processor time in the window is kept, by the thread's own name:
+# the GL library names its threads (llvmpipe-0, ...:gl0, ...:disk$0); a Windows thread has its
+# program's. A row: [name, task id, milliseconds, samples in which it was running].
+CPU_PROGRAMS = ('CityOfHeroes.exe',)
+CPU_KEYS = 512
+CPU_TOP = 8
 ENOENT, EINVAL = 2 ** 64 - 2, 2 ** 64 - 22
 
 
@@ -49,6 +57,15 @@ def stat_fields(text):
     left, right = text.index('('), text.rindex(')')
     rest = text[right + 2:].split()
     return text[left + 1:right], rest[0], int(rest[1])
+
+
+def stat_ticks(text):
+    """The processor time (user and system, in clock ticks) of a stat line; None when it has none."""
+    rest = text[text.rindex(')') + 2:].split()
+    try:
+        return int(rest[11]) + int(rest[12])
+    except (IndexError, ValueError):
+        return None
 
 
 def program(proc, pid, comm):
@@ -148,13 +165,24 @@ def sample(proc, pids, programs, window):
         for task in tasks[:TASK_LIMIT]:
             base = proc / str(pid) / 'task' / task
             try:
-                _, state, _ = stat_fields((base / 'stat').read_text(errors='replace'))
+                text = (base / 'stat').read_text(errors='replace')
+                comm, state, _ = stat_fields(text)
             except (OSError, ValueError):
                 window['unreadable'] += 1
                 continue
             name = programs[pid]
             states = window['states'].setdefault(name, {})
             states[state] = states.get(state, 0) + 1
+            if name in CPU_PROGRAMS:
+                ticks = stat_ticks(text)
+                threads = window['cpu'].setdefault(name, {})
+                row = threads.get((pid, task))
+                if row is None and ticks is not None and len(threads) < CPU_KEYS:
+                    row = threads[(pid, task)] = [comm[:24], ticks, ticks, 0]
+                if row is not None:
+                    if ticks is not None:
+                        row[2] = ticks
+                    row[3] += state == 'R'
             if state != 't':
                 continue
             try:
@@ -192,6 +220,16 @@ def summary(window, started, now):
               'stopped_tasks': sum(window['stops'].values()), 'stops': stops[:TOP],
               'other_stops': sum(count for _, count in stops[TOP:]),
               'states': states, 'unreadable': window['unreadable']}
+    if window.get('cpu'):
+        hz = os.sysconf('SC_CLK_TCK') or 100
+        record['cpu'], record['cpu_threads'] = {}, {}
+        for name, threads in sorted(window['cpu'].items()):
+            rows = sorted(([''.join(c if ' ' <= c <= '~' and c not in '"\\' else '?' for c in comm), int(task),
+                            max(0, last - first) * 1000 // hz, running]
+                           for (_, task), (comm, first, last, running) in threads.items()),
+                          key=lambda row: (-row[2], -row[3], row[1]))
+            record['cpu'][name] = [row for row in rows[:CPU_TOP] if row[2] or row[3]]
+            record['cpu_threads'][name] = [len(rows), sum(row[2] for row in rows)]
     if window.get('path_stages'):
         paths = sorted(window['paths'].items(), key=lambda item: (-item[1], item[0]))
         record['path_stages'] = window['path_stages']
@@ -217,7 +255,7 @@ class TrapSampler(threading.Thread):
     @staticmethod
     def empty():
         return {'rounds': 0, 'processes': 0, 'states': {}, 'stops': {}, 'unreadable': 0,
-                'path_stages': {}, 'path_depths': {}, 'paths': {}}
+                'path_stages': {}, 'path_depths': {}, 'paths': {}, 'cpu': {}}
 
     def burst(self, window):
         pids = descendants(self.proc, self.root_pid)

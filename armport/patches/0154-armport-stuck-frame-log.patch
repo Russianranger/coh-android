@@ -81,10 +81,10 @@ index 48d2774..07db7b5 100644
  
          game_updateThreadPriority();
 diff --git a/Game/src/graphics/armport_frame_rate_log.h b/Game/src/graphics/armport_frame_rate_log.h
-index e9b2344..8b6e280 100644
+index e9b2344..a63dce3 100644
 --- a/Game/src/graphics/armport_frame_rate_log.h
 +++ b/Game/src/graphics/armport_frame_rate_log.h
-@@ -14,11 +14,18 @@ extern long armport_wt_sleeps, armport_wt_spin_hits;
+@@ -14,13 +14,21 @@ extern long armport_wt_sleeps, armport_wt_spin_hits;
  #pragma push_macro("fflush")
  #pragma push_macro("fputs")
  #pragma push_macro("FILE")
@@ -102,8 +102,11 @@ index e9b2344..8b6e280 100644
 +#undef Sleep
  #include <stdio.h>
  #include <stdlib.h>
++#include <tlhelp32.h>
  
-@@ -85,6 +92,427 @@ static void armportWorkerLogWrite(float seconds)
+ static int armportFrameRateLogEnabled(void)
+ {
+@@ -85,6 +93,567 @@ static void armportWorkerLogWrite(float seconds)
      armport_worker_since = now;
  }
  
@@ -131,12 +134,27 @@ index e9b2344..8b6e280 100644
 + *     the thread's program counter, its link register and the return addresses of its frame
 + *     records, innermost first, each as its module's file name and the offset in it;
 + *   ARMPORT_STUCK_REG_V1 seconds=N thread=render sp=H x=H,H,...   (the first three times)
-+ *     the drawing thread's x0 to x30, for reading the loop it is in. */
++ *     the drawing thread's x0 to x30, for reading the loop it is in;
++ *   ARMPORT_STUCK_SCAN_V1 seconds=N thread=render|main words=K stack=exe+0x1234,...
++ *     what in the first 384 words of the thread's stack points into the client's own code: the
++ *     client's functions keep no frame records (run 52864192576: two places a thread), so its
++ *     callers are found this way, with some older calls among them.
++ *   Run 52873362039 had the drawing thread wait too (220 s inside its swap command, no processor
++ *   time of its own) while the client used a whole processor, so each time also counts every
++ *   thread Windows knows of the client:
++ *   ARMPORT_STUCK_THREADS_V1 seconds=N threads=K all_ms=T main=I render=I busy=id:ms,id:ms,id:ms
++ *     how many there are, their processor time together (the client's own, cpu_ms above, less
++ *     this is what threads Windows does not know used: the GL library's), and the three that
++ *     used the most since the last such line; the busiest that is neither of the two above is
++ *     then said like them (thread=other) when it used five seconds or more. */
 +#define ARMPORT_PHASE_DEPTH 32
 +#define ARMPORT_PHASE_SHOWN 16
 +#define ARMPORT_PHASE_NAME 40
 +#define ARMPORT_PHASE_THREADS 2
 +#define ARMPORT_PLACES 14
++#define ARMPORT_SCAN_WORDS 384
++#define ARMPORT_SCAN_SHOWN 16
++#define ARMPORT_THREADS_SEEN 64
 +#define ARMPORT_RENDER_COMMANDS 256
 +#define ARMPORT_RENDER_BUSY 3
 +#if !defined(ARMPORT_STUCK_PLACES) && (defined(_M_ARM64) || defined(__aarch64__))
@@ -358,12 +376,16 @@ index e9b2344..8b6e280 100644
 +
 +/* Where a thread is: its program counter, its link register and the return addresses of its frame
 + * records (AArch64 code keeps one for each function that calls another), innermost first; with
-+ * `registers`, also x0 to x30 and the stack pointer (32 values). The thread is held only while
-+ * its registers and those sixteen-byte records are read, and nothing is written or allocated
-+ * meanwhile. Returns how many places it wrote. */
-+static int armportStuckPlaces(HANDLE thread, unsigned long long *places, int limit, unsigned long long *registers)
++ * `registers`, also x0 to x30 and the stack pointer (32 values); with `words`, also the first
++ * ARMPORT_SCAN_WORDS words of its stack (`word_count` says how many there were). The thread is
++ * held only while its registers, those sixteen-byte records and those words are read, and nothing
++ * is written or allocated meanwhile. Returns how many places it wrote. */
++static int armportStuckPlaces(HANDLE thread, unsigned long long *places, int limit, unsigned long long *registers,
++                              unsigned long long *words, int *word_count)
 +{
 +    int n = 0;
++    if (word_count)
++        *word_count = 0;
 +#if defined(ARMPORT_STUCK_PLACES)
 +    CONTEXT context = {0};
 +    if (!thread || limit < 2 || SuspendThread(thread) == (DWORD)-1)
@@ -392,6 +414,19 @@ index e9b2344..8b6e280 100644
 +                break;
 +            frame = next;
 +        }
++        if (words && word_count && stack && !(stack & 7)) {
++            MEMORY_BASIC_INFORMATION memory;
++            if (VirtualQuery((const void *)(size_t)stack, &memory, sizeof(memory)) && memory.State == MEM_COMMIT
++                    && !(memory.Protect & (PAGE_NOACCESS | PAGE_GUARD))) {
++                unsigned long long end = (unsigned long long)(size_t)memory.BaseAddress + memory.RegionSize;
++                int count = 0;
++                while (count < ARMPORT_SCAN_WORDS && stack + 8 * (unsigned long long)(count + 1) <= end) {
++                    words[count] = ((const unsigned long long *)(size_t)stack)[count];
++                    count++;
++                }
++                *word_count = count;
++            }
++        }
 +    }
 +    ResumeThread(thread);
 +#else
@@ -399,6 +434,7 @@ index e9b2344..8b6e280 100644
 +    (void)places;
 +    (void)limit;
 +    (void)registers;
++    (void)words;
 +#endif
 +    return n;
 +}
@@ -430,11 +466,14 @@ index e9b2344..8b6e280 100644
 +    return snprintf(text, size, "%s+0x%llx", name, place - (unsigned long long)(size_t)memory.AllocationBase);
 +}
 +
-+/* Writes where a thread is, and with `with_registers` its registers. */
-+static void armportStuckWhere(char *line, int size, int seconds, const char *who, HANDLE thread, int with_registers)
++/* Writes where a thread is; with `with_registers` its registers, with `with_scan` what on its stack
++ * points into the client's code. */
++static void armportStuckWhere(char *line, int size, int seconds, const char *who, HANDLE thread, int with_registers, int with_scan)
 +{
-+    unsigned long long places[ARMPORT_PLACES], registers[32];
-+    int count = armportStuckPlaces(thread, places, ARMPORT_PLACES, registers), i, n;
++    static unsigned long long words[ARMPORT_SCAN_WORDS];     /* the watchdog is one thread */
++    unsigned long long places[ARMPORT_PLACES], registers[32], shown[ARMPORT_SCAN_SHOWN];
++    int word_count = 0, found = 0;
++    int count = armportStuckPlaces(thread, places, ARMPORT_PLACES, registers, with_scan ? words : NULL, &word_count), i, n;
 +    n = snprintf(line, size, "ARMPORT_STUCK_PC_V1 seconds=%d thread=%s places=%d stack=", seconds, who, count);
 +    if (n < 0 || n + 3 > size)
 +        return;
@@ -449,17 +488,120 @@ index e9b2344..8b6e280 100644
 +    line[n] = 0;
 +    fputs(line, stdout);
 +    fflush(stdout);
-+    if (!with_registers || !count)
++    if (with_registers && count) {
++        n = snprintf(line, size, "ARMPORT_STUCK_REG_V1 seconds=%d thread=%s sp=%llx x=", seconds, who, registers[31]);
++        if (n < 0 || n + 3 > size)
++            return;
++        for (i = 0; i < 31 && n + 20 < size; i++)
++            n += snprintf(line + n, size - n, i ? ",%llx" : "%llx", registers[i]);
++        line[n++] = '\n';
++        line[n] = 0;
++        fputs(line, stdout);
++        fflush(stdout);
++    }
++    if (with_scan && count) {
++        /* A word that is an address of the client's own code (AArch64: a multiple of four in a
++         * page of its file that runs), once each, in the stack's order: innermost first. */
++        const unsigned long long exe = (unsigned long long)(size_t)GetModuleHandleA(NULL);
++        for (i = 0; i < word_count && found < ARMPORT_SCAN_SHOWN; i++) {
++            MEMORY_BASIC_INFORMATION memory;
++            unsigned long long word = words[i];
++            int k;
++            if (!exe || word < exe || word - exe >= ((unsigned long long)1 << 28) || (word & 3))
++                continue;
++            for (k = 0; k < found && shown[k] != word; k++)
++                ;
++            if (k < found || !VirtualQuery((const void *)(size_t)word, &memory, sizeof(memory)) || memory.Type != MEM_IMAGE
++                    || (unsigned long long)(size_t)memory.AllocationBase != exe
++                    || !(memory.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)))
++                continue;
++            shown[found++] = word;
++        }
++        n = snprintf(line, size, "ARMPORT_STUCK_SCAN_V1 seconds=%d thread=%s words=%d stack=", seconds, who, word_count);
++        if (n < 0 || n + 3 > size)
++            return;
++        for (i = 0; i < found && n + 32 < size; i++)
++            n += snprintf(line + n, size - n, i ? ",exe+0x%llx" : "exe+0x%llx", shown[i] - exe);
++        if (!found)
++            line[n++] = '-';
++        line[n++] = '\n';
++        line[n] = 0;
++        fputs(line, stdout);
++        fflush(stdout);
++    }
++}
++
++/* Every thread of the client that Windows knows, by its processor time. */
++static void armportStuckThreads(char *line, int size, int seconds)
++{
++    static unsigned long before_id[ARMPORT_THREADS_SEEN];
++    static unsigned long long before_ms[ARMPORT_THREADS_SEEN];
++    static int before_count;
++    unsigned long now_id[ARMPORT_THREADS_SEEN], busy_id[3] = {0, 0, 0}, other_id = 0;
++    unsigned long long now_ms[ARMPORT_THREADS_SEEN], busy_ms[3] = {0, 0, 0}, other_ms = 0, all = 0;
++    const unsigned long process = GetCurrentProcessId(), self = GetCurrentThreadId();
++    const unsigned long main_id = armport_phase_threads[0].id, render_id = armport_phase_threads[1].id;
++    int count = 0, i, j, k, n;
++    THREADENTRY32 entry;
++    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
++    if (snapshot == INVALID_HANDLE_VALUE)
 +        return;
-+    n = snprintf(line, size, "ARMPORT_STUCK_REG_V1 seconds=%d thread=%s sp=%llx x=", seconds, who, registers[31]);
-+    if (n < 0 || n + 3 > size)
-+        return;
-+    for (i = 0; i < 31 && n + 20 < size; i++)
-+        n += snprintf(line + n, size - n, i ? ",%llx" : "%llx", registers[i]);
-+    line[n++] = '\n';
-+    line[n] = 0;
-+    fputs(line, stdout);
-+    fflush(stdout);
++    entry.dwSize = sizeof(entry);
++    if (Thread32First(snapshot, &entry)) {
++        do {
++            if (entry.th32OwnerProcessID == process && count < ARMPORT_THREADS_SEEN) {
++                HANDLE thread = OpenThread(THREAD_QUERY_INFORMATION, FALSE, entry.th32ThreadID);
++                now_id[count] = entry.th32ThreadID;
++                now_ms[count] = armportStuckThreadMs(thread);
++                if (thread)
++                    CloseHandle(thread);
++                count++;
++            }
++            entry.dwSize = sizeof(entry);
++        } while (Thread32Next(snapshot, &entry));
++    }
++    CloseHandle(snapshot);
++    for (i = 0; i < count; i++) {
++        unsigned long long used = now_ms[i];
++        all += now_ms[i];
++        for (j = 0; j < before_count; j++)
++            if (before_id[j] == now_id[i]) {
++                used = now_ms[i] >= before_ms[j] ? now_ms[i] - before_ms[j] : 0;
++                break;
++            }
++        if (now_id[i] != main_id && now_id[i] != render_id && now_id[i] != self && used > other_ms) {
++            other_ms = used;
++            other_id = now_id[i];
++        }
++        for (k = 0; k < 3; k++)
++            if (used > busy_ms[k]) {
++                for (j = 2; j > k; j--) {
++                    busy_id[j] = busy_id[j - 1];
++                    busy_ms[j] = busy_ms[j - 1];
++                }
++                busy_id[k] = now_id[i];
++                busy_ms[k] = used;
++                break;
++            }
++    }
++    for (i = 0; i < count; i++) {
++        before_id[i] = now_id[i];
++        before_ms[i] = now_ms[i];
++    }
++    before_count = count;
++    n = snprintf(line, size, "ARMPORT_STUCK_THREADS_V1 seconds=%d threads=%d all_ms=%llu main=%lu render=%lu busy=%lu:%llu,%lu:%llu,%lu:%llu\n",
++                 seconds, count, all, main_id, render_id, busy_id[0], busy_ms[0], busy_id[1], busy_ms[1], busy_id[2], busy_ms[2]);
++    if (n > 0 && n < size) {
++        fputs(line, stdout);
++        fflush(stdout);
++    }
++    if (other_id && other_ms >= 5000) {
++        HANDLE thread = OpenThread(THREAD_QUERY_INFORMATION | THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, other_id);
++        if (thread) {
++            armportStuckWhere(line, size, seconds, "other", thread, 1, 1);
++            CloseHandle(thread);
++        }
++    }
 +}
 +
 +static DWORD WINAPI armportStuckWatch(LPVOID unused)
@@ -491,8 +633,9 @@ index e9b2344..8b6e280 100644
 +                fputs(line, stdout);
 +                fflush(stdout);
 +            }
-+            armportStuckWhere(line, (int)sizeof(line), still, "render", armport_phase_threads[1].handle, said < 3);
-+            armportStuckWhere(line, (int)sizeof(line), still, "main", armport_phase_threads[0].handle, 0);
++            armportStuckWhere(line, (int)sizeof(line), still, "render", armport_phase_threads[1].handle, said < 3, 1);
++            armportStuckWhere(line, (int)sizeof(line), still, "main", armport_phase_threads[0].handle, 0, said < 3);
++            armportStuckThreads(line, (int)sizeof(line), still);
 +            said++;
 +        }
 +    }

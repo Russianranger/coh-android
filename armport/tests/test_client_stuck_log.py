@@ -56,13 +56,23 @@ typedef struct { unsigned int ContextFlags, Cpsr; unsigned long long X[31], Sp, 
 #define MEM_IMAGE 0x1000000
 #define PAGE_NOACCESS 1
 #define PAGE_GUARD 0x100
+#define PAGE_EXECUTE 0x10
+#define PAGE_EXECUTE_READ 0x20
+#define PAGE_EXECUTE_READWRITE 0x40
+#define PAGE_EXECUTE_WRITECOPY 0x80
 #define DUPLICATE_SAME_ACCESS 2
+#define TH32CS_SNAPTHREAD 4
+#define INVALID_HANDLE_VALUE ((HANDLE)(size_t)-1)
+#define THREAD_QUERY_INFORMATION 0x40
+#define THREAD_SUSPEND_RESUME 2
+#define THREAD_GET_CONTEXT 8
+typedef struct { DWORD dwSize, cntUsage, th32ThreadID, th32OwnerProcessID; long tpBasePri, tpDeltaPri; DWORD dwFlags; } THREADENTRY32;
 #define ARMPORT_STUCK_PLACES 1      /* this machine need not be AArch64: the CONTEXT above is */
 static DWORD fake_thread = 7;
 static int sleeps, threads, held, holds;
 static long long fake_ticks;        /* the performance counter: 1000 a second */
-static unsigned long long fake_stack[48] __attribute__((aligned(16)));
-static char fake_exe[0x4000], fake_dll[0x4000];
+static unsigned long long fake_stack[48] __attribute__((aligned(16))), fake_main_stack[8] __attribute__((aligned(16)));
+static char fake_exe[0x4000] __attribute__((aligned(16))), fake_dll[0x4000] __attribute__((aligned(16)));
 #define EXE(offset) ((unsigned long long)(size_t)fake_exe + (offset))
 #define DLL(offset) ((unsigned long long)(size_t)fake_dll + (offset))
 #define THREAD(id) ((HANDLE)(size_t)(0x100 + (id)))
@@ -86,7 +96,32 @@ static int GetThreadTimes(HANDLE thread, FILETIME *c, FILETIME *e, FILETIME *ker
 {
     if (thread == THREAD(7)) { fake_ms(kernel, 20); fake_ms(user, 300); return 1; }                 /* the main thread waits */
     if (thread == THREAD(9)) { fake_ms(kernel, 0); fake_ms(user, 1000ull * sleeps); return 1; }     /* the drawing thread computes */
+    /* a loader thread: half a second so far, then a processor of its own after the thirtieth second */
+    if (thread == THREAD(12)) { fake_ms(kernel, 0); fake_ms(user, 500 + (sleeps > 30 ? 1000ull * (sleeps - 30) : 0)); return 1; }
     return 0;
+}
+/* Windows' list of threads: three of the client (process 77) and one of another program. */
+static const DWORD fake_listed[4][2] = {{7, 77}, {5, 66}, {9, 77}, {12, 77}};
+static int fake_cursor, snapshots, opened, closed;
+static DWORD GetCurrentProcessId(void) { return 77; }
+static HANDLE CreateToolhelp32Snapshot(DWORD what, DWORD process) { assert(what == TH32CS_SNAPTHREAD && !process && !held); snapshots++; return (HANDLE)(size_t)0x500; }
+static int fake_listing(THREADENTRY32 *entry)
+{
+    assert(entry->dwSize == sizeof(*entry));
+    if (fake_cursor >= 4) return 0;
+    entry->th32ThreadID = fake_listed[fake_cursor][0];
+    entry->th32OwnerProcessID = fake_listed[fake_cursor][1];
+    fake_cursor++;
+    return 1;
+}
+static int Thread32First(HANDLE snapshot, THREADENTRY32 *entry) { assert(snapshot == (HANDLE)(size_t)0x500); fake_cursor = 0; return fake_listing(entry); }
+static int Thread32Next(HANDLE snapshot, THREADENTRY32 *entry) { assert(snapshot == (HANDLE)(size_t)0x500); return fake_listing(entry); }
+static HANDLE OpenThread(DWORD access, int inherit, DWORD id)
+{
+    assert(!inherit && !held && (access == THREAD_QUERY_INFORMATION
+                                 || access == (THREAD_QUERY_INFORMATION | THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT)));
+    opened++;
+    return THREAD(id);
 }
 static int GetProcessTimes(HANDLE process, FILETIME *c, FILETIME *e, FILETIME *kernel, FILETIME *user)
 {
@@ -107,15 +142,30 @@ static int GetThreadContext(HANDLE thread, CONTEXT *context)
         fake_stack[8] = (unsigned long long)(size_t)&fake_stack[16]; fake_stack[9] = EXE(0x2222);
         fake_stack[16] = (unsigned long long)(size_t)&fake_stack[32]; fake_stack[17] = DLL(0x3333);
         fake_stack[32] = 0; fake_stack[33] = 0x7777;
+        /* and on its stack: a return into the client's code, a pointer to the client's data, the
+         * same return again (said once) and an older call's; the words of the records above that
+         * are no instruction's address (an instruction is at a multiple of four) or a library's */
+        fake_stack[1] = EXE(0x1114); fake_stack[2] = EXE(0x3100);
+        fake_stack[10] = EXE(0x1114); fake_stack[20] = EXE(0xabc);
         context->Sp = (unsigned long long)(size_t)&fake_stack[0];
         context->X[29] = (unsigned long long)(size_t)&fake_stack[8];
         context->X[30] = EXE(0x1111);
         context->Pc = EXE(0x1000);
         return 1;
     }
+    if (thread == THREAD(12)) {
+        /* the loader thread: in the client's code, called from the client's code */
+        fake_main_stack[6] = EXE(0x2a00);
+        context->Sp = (unsigned long long)(size_t)&fake_main_stack[5];
+        context->X[29] = 0;
+        context->X[30] = EXE(0x2804);
+        context->Pc = EXE(0x2800);
+        return 1;
+    }
     /* the main thread: in a library, with a frame pointer that is no frame record */
-    context->Sp = (unsigned long long)(size_t)&fake_stack[40];
-    context->X[29] = (unsigned long long)(size_t)&fake_stack[40] + 4;
+    fake_main_stack[4] = EXE(0x500);
+    context->Sp = (unsigned long long)(size_t)&fake_main_stack[0];
+    context->X[29] = (unsigned long long)(size_t)&fake_main_stack[0] + 4;
     context->X[30] = EXE(0x500);
     context->Pc = DLL(0x10);
     return 1;
@@ -127,11 +177,18 @@ static size_t VirtualQuery(const void *address, MEMORY_BASIC_INFORMATION *memory
     memset(memory, 0, sizeof(*memory));
     if ((at >= fake_exe && at < fake_exe + sizeof(fake_exe)) || (at >= fake_dll && at < fake_dll + sizeof(fake_dll))) {
         memory->AllocationBase = at < fake_exe + sizeof(fake_exe) && at >= fake_exe ? fake_exe : fake_dll;
-        memory->State = MEM_COMMIT; memory->Protect = 0x20; memory->Type = MEM_IMAGE;
+        memory->State = MEM_COMMIT; memory->Type = MEM_IMAGE;
+        /* the client's file: three pages of code, then one of data */
+        memory->Protect = memory->AllocationBase == fake_exe && at >= fake_exe + 0x3000 ? 4 : PAGE_EXECUTE_READ;
         return size;
     }
     if (at >= (const char *)fake_stack && at < (const char *)fake_stack + sizeof(fake_stack)) {
         memory->BaseAddress = memory->AllocationBase = fake_stack; memory->RegionSize = sizeof(fake_stack);
+        memory->State = MEM_COMMIT; memory->Protect = 4; memory->Type = 0x20000;
+        return size;
+    }
+    if (at >= (const char *)fake_main_stack && at < (const char *)fake_main_stack + sizeof(fake_main_stack)) {
+        memory->BaseAddress = memory->AllocationBase = fake_main_stack; memory->RegionSize = sizeof(fake_main_stack);
         memory->State = MEM_COMMIT; memory->Protect = 4; memory->Type = 0x20000;
         return size;
     }
@@ -148,7 +205,7 @@ static DWORD GetModuleFileNameA(HMODULE module, char *path, DWORD size)
 static void fake_second(void);
 static void Sleep(DWORD ms) { assert(ms == 1000); sleeps++; fake_second(); }
 static HANDLE CreateThread(void *a, size_t b, DWORD (*f)(LPVOID), LPVOID p, DWORD c, DWORD *d) { threads++; return (HANDLE)1; }
-static int CloseHandle(HANDLE h) { return 1; }
+static int CloseHandle(HANDLE h) { assert(h && !held); closed++; return 1; }
 /* Nothing is written while a thread is held. */
 static int fake_fputs(const char *text, FILE *stream) { assert(!held); return fputs(text, stream); }
 #define fputs fake_fputs
@@ -221,7 +278,7 @@ int main(int argc, char **argv)
     armportPhasePush("engine_update");
 
     /* The thread that draws: the first thread other than the main one to name a command. */
-    armportStuckWhere(line, sizeof(line), 10, "render", drawing->handle, 1);    /* nobody draws yet: no place, no registers */
+    armportStuckWhere(line, sizeof(line), 10, "render", drawing->handle, 1, 1); /* nobody draws yet: no place, no registers, no scan */
     assert(holds == 0);
     fake_thread = 9;
     fake_ticks = 5000;
@@ -259,7 +316,10 @@ int main(int argc, char **argv)
     assert(n == 6 && !strcmp(small, "0x7777"));
     sleeps = 0;
     fflush(stdout);
-    assert(armportStuckWatch(NULL) == 0 && sleeps == 40 && holds == 6 && !held);
+    opened = closed = 0;
+    assert(armportStuckWatch(NULL) == 0 && sleeps == 40 && holds == 7 && !held);
+    /* three looks at Windows' list; every handle that was opened for one is closed again */
+    assert(snapshots == 3 && opened == 3 * 3 + 1 && closed == snapshots + opened);
     puts("done");
     return 0;
 }
@@ -399,10 +459,12 @@ class TheWatchdog(unittest.TestCase):
         cls.folder = tempfile.TemporaryDirectory()
         source = Path(cls.folder.name) / 'stuck.c'
         source.write_text(STAND_INS + added(sections(PATCH.read_text())[HEADER]) + SCENES)
+        # The header asks Windows for its list of threads (tlhelp32.h); the stand-ins above have those words.
+        (Path(cls.folder.name) / 'tlhelp32.h').write_text('')
         cls.binary = Path(cls.folder.name) / 'stuck'
         cls.build = subprocess.run(['cc', '-std=gnu99', '-Wall', '-Wextra', '-Werror=implicit-function-declaration', '-Werror=return-type',
                                     '-Wno-unused-parameter', '-Wno-unused-function', '-g', '-fsanitize=address,undefined',
-                                    str(source), '-o', str(cls.binary)], capture_output=True, text=True)
+                                    '-I' + cls.folder.name, str(source), '-o', str(cls.binary)], capture_output=True, text=True)
 
     @classmethod
     def tearDownClass(cls):
@@ -427,13 +489,23 @@ class TheWatchdog(unittest.TestCase):
                'depth=1 skipped=0 phases=modelDrawDirect')
     PLACES = ('ARMPORT_STUCK_PC_V1 seconds=%d thread=render places=5 stack=exe+0x1000,exe+0x1111,exe+0x2222,open_gl32.dll+0x3333,0x7777',
               'ARMPORT_STUCK_PC_V1 seconds=%d thread=main places=2 stack=open_gl32.dll+0x10,exe+0x500')
-    REGISTERS = re.compile(r'^ARMPORT_STUCK_REG_V1 seconds=(\d+) thread=render sp=[0-9a-f]{6,16} x='
-                           + ','.join('%x' % (0x100 + i) for i in range(29)) + r',[0-9a-f]{6,16},[0-9a-f]{6,16}$')
+    # Of the stack's words, those that point into the client's code (not its data, not a library, not an odd word), once each.
+    SCANS = ('ARMPORT_STUCK_SCAN_V1 seconds=%d thread=render words=48 stack=exe+0x1114,exe+0xabc',
+             'ARMPORT_STUCK_SCAN_V1 seconds=%d thread=main words=8 stack=exe+0x500')
+    # Every thread Windows knows of the client (the fourth in its list is another program's): how many,
+    # their processor time together, and the three that used the most since the last such line.
+    THREADS = 'ARMPORT_STUCK_THREADS_V1 seconds=%d threads=3 all_ms=%d main=7 render=9 busy=%s'
+    # A third thread that used five seconds or more is said like the two: here the loader, in the client's code.
+    OTHER = ('ARMPORT_STUCK_PC_V1 seconds=10 thread=other places=2 stack=exe+0x2800,exe+0x2804', 'registers 10',
+             'ARMPORT_STUCK_SCAN_V1 seconds=10 thread=other words=3 stack=exe+0x2a00')
+    REGISTERS = re.compile(r'^ARMPORT_STUCK_REG_V1 seconds=(\d+) thread=(?:render|other) sp=[0-9a-f]{6,16} x='
+                           + ','.join('%x' % (0x100 + i) for i in range(29)) + r',[0-9a-f]{1,16},[0-9a-f]{6,16}$')
 
-    def a_time(self, seconds, since_the_command_began, busy):
+    def a_time(self, seconds, since_the_command_began, busy, all_ms, threads):
         return [self.MAIN % seconds,
                 self.DRAWING % (seconds, since_the_command_began * 1000, since_the_command_began * 1000 + 520, since_the_command_began * 1000, busy),
-                self.PLACES[0] % seconds, 'registers %d' % seconds, self.PLACES[1] % seconds]
+                self.PLACES[0] % seconds, 'registers %d' % seconds, self.SCANS[0] % seconds, self.PLACES[1] % seconds, self.SCANS[1] % seconds,
+                self.THREADS % (seconds, all_ms, threads)]
 
     def lines(self):
         lines = self.run_it('1')
@@ -446,12 +518,13 @@ class TheWatchdog(unittest.TestCase):
             'ARMPORT_STUCK_PC_V1 seconds=10 thread=render places=0 stack=-',       # asked before any thread drew
             # 25 seconds without a frame: at 10 and at 20 the main thread's marks, the drawing thread's
             # command (with what its commands took since the last time) and marks, where it is, its
-            # registers, and where the main thread is; then one line when a frame is counted again.
-            *self.a_time(10, 10, '31:40:2,12:10:2,40:0:1'),
-            *self.a_time(20, 20, '0:0:0,0:0:0,0:0:0'),
+            # registers, its stack's words that point into the client's code, and the same two of the
+            # main thread; then one line when a frame is counted again.
+            *self.a_time(10, 10, '31:40:2,12:10:2,40:0:1', 10820, '9:10000,12:500,7:320'),
+            *self.a_time(20, 20, '0:0:0,0:0:0,0:0:0', 20820, '9:10000,0:0,0:0'),
             'ARMPORT_STUCK_V1 ended seconds=25',
-            # 12 seconds without a frame.
-            *self.a_time(10, 36, '0:0:0,0:0:0,0:0:0'),
+            # 12 seconds without a frame, in which the loader thread used six.
+            *self.a_time(10, 36, '0:0:0,0:0:0,0:0:0', 42820, '9:16000,12:6000,0:0'), *self.OTHER,
             'ARMPORT_STUCK_V1 ended seconds=12',
             'done'])
 
@@ -459,18 +532,31 @@ class TheWatchdog(unittest.TestCase):
         told = '\n'.join(self.lines()[1])
         drawing = lambda seconds, since, busy: (self.DRAWING % (seconds, since * 1000, since * 1000 + 520, since * 1000, busy))[len('ARMPORT_STUCK_RT_V1 '):]
         places = [row.split(' stack=')[1] for row in self.PLACES]
+        scans = [row.split(' stack=')[1] for row in self.SCANS]
         self.assertEqual(host.client_stuck(told), {'format': 1, 'asked': True, 'episodes': 2, 'longest_seconds': 25, 'first': [
             {'seconds': 25, 'lines': 2, 'depth': 2, 'phases': 'engine_update/entClientProcess', 'ended': True,
              'render': drawing(10, 10, '31:40:2,12:10:2,40:0:1'), 'render_last': drawing(20, 20, '0:0:0,0:0:0,0:0:0'),
              'render_stack': 'seconds=10 ' + places[0], 'render_stack_last': 'seconds=20 ' + places[0],
-             'main_stack': 'seconds=10 ' + places[1], 'main_stack_last': 'seconds=20 ' + places[1]},
+             'render_scan': 'seconds=10 ' + scans[0], 'render_scan_last': 'seconds=20 ' + scans[0],
+             'main_stack': 'seconds=10 ' + places[1], 'main_stack_last': 'seconds=20 ' + places[1],
+             'main_scan': 'seconds=10 ' + scans[1], 'main_scan_last': 'seconds=20 ' + scans[1],
+             'threads': 'seconds=10 threads=3 all_ms=10820 main=7 render=9 busy=9:10000,12:500,7:320',
+             'threads_last': 'seconds=20 threads=3 all_ms=20820 main=7 render=9 busy=9:10000,0:0,0:0'},
             {'seconds': 12, 'lines': 1, 'depth': 2, 'phases': 'engine_update/entClientProcess', 'ended': True,
-             'render': drawing(10, 36, '0:0:0,0:0:0,0:0:0'), 'render_stack': 'seconds=10 ' + places[0], 'main_stack': 'seconds=10 ' + places[1]}]})
+             'render': drawing(10, 36, '0:0:0,0:0:0,0:0:0'), 'render_stack': 'seconds=10 ' + places[0], 'render_scan': 'seconds=10 ' + scans[0],
+             'main_stack': 'seconds=10 ' + places[1], 'main_scan': 'seconds=10 ' + scans[1],
+             'threads': 'seconds=10 threads=3 all_ms=42820 main=7 render=9 busy=9:16000,12:6000,0:0',
+             'other_stack': 'seconds=10 exe+0x2800,exe+0x2804', 'other_scan': 'seconds=10 exe+0x2a00'}]})
         # A failed session's details have the drawing thread's lines of the longest time.
         longest = host.stuck_drawing(told.splitlines())['drawing_in_longest']
         self.assertEqual((longest['seconds'], longest['render']), (20, [drawing(10, 10, '31:40:2,12:10:2,40:0:1'), drawing(20, 20, '0:0:0,0:0:0,0:0:0')]))
         self.assertEqual((longest['render_stack'], longest['main_stack']),
                          (['seconds=10 ' + places[0], 'seconds=20 ' + places[0]], ['seconds=10 ' + places[1], 'seconds=20 ' + places[1]]))
+        self.assertEqual((longest['render_scan'], longest['main_scan']),
+                         (['seconds=10 ' + scans[0], 'seconds=20 ' + scans[0]], ['seconds=10 ' + scans[1], 'seconds=20 ' + scans[1]]))
+        self.assertEqual((longest['threads'], longest['other_stack'], longest['other_scan']),
+                         (['seconds=10 threads=3 all_ms=10820 main=7 render=9 busy=9:10000,12:500,7:320',
+                           'seconds=20 threads=3 all_ms=20820 main=7 render=9 busy=9:10000,0:0,0:0'], [], []))
         self.assertEqual([row.split(' sp=')[0] for row in longest['registers']], ['seconds=10 thread=render', 'seconds=20 thread=render'])
         self.assertEqual(host.stuck_drawing(['ARMPORT_STUCK_V1 seconds=10 depth=0 skipped=0 phases=-', 'ARMPORT_STUCK_V1 ended seconds=12']), {})
 
