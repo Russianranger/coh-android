@@ -40,6 +40,10 @@ ten minutes.
 - Is any power left in a hero's list that the hero did not earn or take?
 - Do enemies you defeated come back before ten minutes anywhere?
 - Is ten minutes right, or would you like another number?
+- With teammates recruited: did the game ever stop for a minute or more just
+  after a hero came into a zone? CI's software renderer did that at times. The
+  GPU renderer your Thor uses does not run that code, so I do not expect it;
+  an export of such a session would settle it.
 
 ## Limits
 

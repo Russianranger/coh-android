@@ -623,6 +623,262 @@ The workspace has PostgreSQL 16 (`pg_ctlcluster 16 main start`, then the two
 `runuser -u postgres --`): `test_character_profile_eligibility` runs all its
 real-database cases locally with the build workflow's environment line.
 
+## 14.0.22 (137): defeated enemies stay away ten minutes, no promotional costume powers, vendor powers cleared once
+
+**State, 2026-12-31.** Published as `coh-atlas-gameplay-v14.0.22` (the latest release; APK 94,614,182 bytes, sha256
+`756146da2679e03976dc2252674f100fa920f6e00b1788e374aae824d0adb370`, downloaded and checked) from `078d4ac9c`, the
+eighth build of this version. Its chain: build 52881859788, probe 52894449420, mps 52898175785, rt 52906512348,
+apkdry 52910373907, switch 52910736591, apk 52916572514; `main` and the two x86 working branches are at that commit
+plus the records. Not tried on a Thor. One thing is open and is CI's so far: a saved hero's session with teammates
+at its side sometimes stops for one to three frames of about 220 s each right after the zone's load, and the zone
+server drops the client (6 of 8 such sessions up to the sixth build, 1 of 6 on the seventh and eighth, none without
+teammates). Both of the game's threads wait in the GL swap meanwhile and a third thread of the client computes;
+the last part of this section ("Reading") has what that most likely is (the software renderer's anisotropic
+filter on AArch64) and what would show it. The GPU renderer the Thor uses does not run that code; a guard for the
+software renderer is not written.
+
+**Owner, 2026-12-29** (after a session on 14.0.21, export 20261230-041733): "accolades seem taken care of - I'm still
+getting some extra powers in the form of costume powers. I do not want the costume powers, only the costume parts";
+"respawn on all enemies seems very short ... ideally we set it at 10 minutes or more"; then "Yes to all decisions,
+1, 2, 3 and 4. Make sure there is nothing that will grant them powers again OR split that from the unlock all option
+and put it in the experimental option like the others".
+
+- **What the game does (found).** No zone has a respawn time. A cleared street group is made ready again by
+  `EncounterCheckCleanup` (each group once in 3,000 ticks, 103 s on the Thor) when no hero is within 200 feet, and
+  spawns again when one comes within its spawn radius; 383 spawn definitions of Atlas Park and Mercy Island also come
+  back by their own timer of 10 to 30 s. The game gives every power of the Inherent category by itself when its
+  condition holds: 237 automatic powers, 102 of them with a condition that asks the account (`ProductOwned?` 80,
+  `auth>` 40); 85 are the VIP Vendor's, the other 17 are the promotional costume powers `Inherent.Inherent.Event_*`,
+  each "`<flag> auth>`". "Unlock all" granted those 17 flags, so every hero got the 17 powers at every login.
+- **Respawn wait** (server patch 0005: `encounter.c`, `encounterPrivate.h`). `ARMPORT_RESPAWN_WAIT=<seconds>` (1 to
+  86400; the app's new option, on by default, gives 600): a group the game completed with success is not made ready
+  again before that long, by `EncounterCheckCleanup`, by `EncounterStartAuto` or by the definition's own timer. City
+  zones only (`EM_RESPAWN`). Not touched: a group left alive, one that only failed, one that rolled empty, groups run
+  by scripts, copies of a group, mission maps. Console: `ARMPORT_RESPAWN_V1 wait= groups= city=`, `held= wait=`
+  (at most 64 lines), and CI's `selftest` (`ARMPORT_RESPAWN_SELFTEST=1`, a second after a player is on the map).
+- **Powers that came with the account** (`AccountData.c`, `character_base.c`, `pnpc.c`; client patch 0153 has the two
+  shared files' lines byte for byte). `armport_unearned_power`: an automatic power whose condition has one of the
+  account's eight words (`auth>`, `ProductOwned?`, five `Loyalty…`, `isVIP?`) and that the vendor does not hold. With
+  the vendor's switch (every Fast server session, and the client) and without the experimental one it is not given
+  by `character_GrantAutoIssuePowers` or `character_AddRewardPower`, and `armportUnearnedLogin` takes it from a hero
+  at every login (`ARMPORT_UNEARNED_V1 removed`). Without the vendor's switch the game's own lines run.
+- **Guest.** `game_diagnostic.PROMOTIONAL_POWER_AUTH_BITS` (17) are granted only with `COH_ACCOLADE_POWERS=1` together
+  with the unlock; `UNLOCK_AUTH_BITS` has 48. None of the 17 opens a costume piece (a test scans the data and the
+  source: six give a costume key that no piece asks for). `COH_RESPAWN_WAIT` reaches the zone servers.
+- **Vendor.** Image of the Well Pet (`prestige_Wellemental_Pet`, flag `Promo2012C`, which stays: it opens 28 costume
+  pieces) is the vendor's 110th power, under Pets. A hero whose token lacks bit 12 loses its vendor powers once more
+  (`ARMPORT_VIP_VENDOR_V1 swept`), then holds only what it takes at the vendor.
+- **App.** Option "Defeated enemies stay away for 10 minutes" (Recommended, on; `respawn-wait`); the experimental
+  option is "Accolade, veteran reward and promotional costume powers for every hero". 39 options, 24 ticked.
+- **Tests.** `test_solo_play.py`: the rule and the login pass compiled with stand-ins (a purchase follows the
+  engine's rule, so the self-test's raised access level is shown to be needed); the respawn functions compiled with
+  the game's own `EncounterCheckCleanup` and `EncounterStartAuto`; `TheGameData` re-derives the audit (237/102/85/17,
+  vendor list 110, 2,171 badges of which 20 account-opened ones give a power: 2 vendor powers and the 18 store
+  accolades).
+
+**CI of the first build (`2bf1059c7`, build 52691619608) and what it showed.** The probe stage lost its client three
+times, always the same way: in the saved hero's session the client loaded Atlas Park, sent "ready", drew no frame
+in the world, and the zone server dropped it after 400 unanswered reliable packets (`[Disconnect:TickCheck]` 104 s
+after `ResumeCharacter`); the client came back to the login screen 421 to 639 s after its entry ("Lost connection
+to server"). The session that makes the hero passed each time, with the same trials.
+
+| Run | What | Result |
+| --- | --- | --- |
+| 52705008836, 52712463827 | probe (Primalist, Unlock all, every trial) | failed as above |
+| 52719451936 | the game's own travel, no probe (respawn wait on, vendor on, real login passes) | passed, 2 arrivals, `held` 37 |
+| 52724224853 | probe with the Primalist only (no unlock: the vendor is on in every Fast server session, so every trial ran) | failed as above |
+| 52732258954 | probe with Unlock all only (stock archetype, every trial) | passed |
+
+So the stall needs the Primalist and one of the two trials new in this build: the first form of the unearned
+trial (it bought `Inherent.Inherent.Event_Ghoul` and removed it inside every login pass) or the respawn self-test.
+**What stops the client was not found.** Read and ruled out: the wire form of the trial (a "removed" entry for a
+slot the client does not have is skipped by `entity_ReceivePowerInfoUpdate`; every status list writes one 0 bit for
+a removed power), server errors forwarded to the client (`svrTickSendQueuedErrors`: type 3, which the client
+ignores), the respawn self-test (touches one sleeping group, no entity), the rule itself (no Primalist power has an
+account word). Facts found on the way, worth keeping:
+- Every hero of the local server has access level 9 (`DefaultAccessLevel 9`): a purchase is never refused by the
+  power's own condition, and the server sends such a client its queued data errors (ignored by the client).
+- The client asks for the account inventory each time it receives its own entity (`entrecv.c`, `make_player`), and
+  the login pass runs in the server's answer: twice per login in CI, the second time with the client in the world.
+- The game's own flaw (`character_SendPowers`: a full update drops the empty slots, so the client's indices differ
+  from the server's above a removed power until the hero's next zone) applies to every login-time removal, this
+  one too. A full redefine (`powerDefChange` -1) would fix the indices but is not sent here: untested at login.
+- `Inherent.Inherent` is per build (`g_numAutomaticSpecificPowersets`); the login pass takes from the current build.
+- A Primalist has two automatic Inherent powers of its own, the last two of the set: `Primal_Energy_Dampen` (every
+  6 s) and `Primal_Energy_Meter` (every tick, `kMeter` from `kRage`).
+- In 14.0.4's stall the client used 273 s of processor time in a 268 s window: it computes, it does not wait.
+
+**Second build (`76f58caf0`).** The trial no longer gives and takes inside a pass. `ARMPORT_UNEARNED_GIFT=1` (CI,
+first session only, with the self-test's switch): the hero is given the power once, the way
+`character_GrantAutoIssuePowers` gives one (the client is told through `powerDefChange`), and nothing is taken in
+that session; the next session's first pass takes it from the saved hero (`removed db_id= powers=1`), which is
+what an update does to a hero of 14.0.21. A hero's access level is only raised when it is 0. The respawn self-test
+runs in the first session only (`FIRST_SESSION_OPTIONS`). A group counts as defeated only when an enemy of it fell
+(`group->active->whokilledme`): the first build held 37 bystander groups of Atlas Park that the game completes by
+itself. Diagnosis variants of `single_player_probe` (`true-plain`, `true-team`, `true-trial`, `true-nogift`;
+`COH_PROBE_VARIANT`, `PROBE_VARIANTS`) leave options out of one session, so a failing session can be bisected on
+the same build; failure details have the client's slow frame windows with their processor time
+(`client_slow_windows`) and its words before a lost connection (`client_stdio_before_lost`).
+
+**Third build (`aec28db10`): the client builds its copy of the powers again after a login removal.** A login sends
+the hero's powers in full twice: while the client waits for the entities (`CLIENTSTATE_REQALLENTS`) and when it has
+loaded the map (`entSendUpdate(..., client->ready != CLIENTSTATE_IN_GAME, ...)`). The client asks for the account
+inventory when it receives its hero (`entrecv.c`, `make_player`), and the login passes run in the server's answer
+(`dbcomm.c`, `DBSERVER_ACCOUNTSERVER_INVENTORY`): between the two full updates, with nothing sent in between. The
+second full update is written without a set's empty slots (`character_SendPowers`: "we don't send the NULLs"), and
+the queued "removed" entries follow it in the same packet and name the server's slots: the client would delete
+whatever its shorter list has there. For a hero made with "Unlock all" on that is Rest, Walk and `Fitness_Fix`
+(given at level 2, above the seventeen costume powers), and for a Primalist its two meter powers, until the next
+zone. `armportPowersRedefine` pushes `(void *)-1` on `powerDefChange` (the game's own request: `cmdservercsr.c`
+after a command changed powers, `DayJob.c` at a login, `character_ReceiveCreate` for every new hero) after the
+unearned pass and after the vendor's removal at a login, each only when it took something. At a login no set
+without powers can come before one with powers (sets come from saved rows), which is the one case the redefine's
+reader cannot rebuild. Not added to the accolades' pass (its one removal happened with 14.0.21) nor to a give-back
+at the vendor in the world. The first vendor removal (14.0.7) and the accolades' (14.0.21) had this flaw.
+
+**Third build's probe stage (52762746331): the redesigned trial works; the run stopped at the host's rule for
+saved rows.** Creation: `gift ... owned=1 given=1`, then `given=0`; nothing removed; respawn self-test
+`held=1 released=1`. The saved Primalist's session: `selftest ... owned=1`, `removed db_id=1 powers=1
+first=Inherent.Inherent.Event_Ghoul`, `after owned=0`; `ResumeCharacter` 14:07:41, map 101 after 32.1 s, Atlas
+again after 8.8 s, ordinary logout, committed save; no `[Disconnect:TickCheck]`. Then
+`Saved powers differ from the pre-reopen baseline`: `character_reopen_host_smoke.validate_report` asks the saved
+`powers` rows to have the hash and count of the rows read before the login, and this session takes one power.
+(The guest had passed: `unlock_all_change_recorded` / `vip_vendor_change_recorded` record a changed powers table.)
+The solo-play requirements of both sessions pass when replayed on the run's notices
+(`/home/claude/scratch/work1230/replay_solo.py`).
+
+**Fourth build (`653de4869`): that session is judged by exactly the power it was to take.** Guest:
+`saved_power_changes(previous, current, attributes)` is written to the proof (`character_reopen.saved_power_changes`)
+whenever a reopened hero's saved power rows differ from the baseline's: `removed`/`added` names (24 listed, whole
+counts), `rows_before`/`rows_after`, `before_sha256`/`after_sha256` (the very rows of `baseline.table_sha256` and
+`table_sha256`). A power is one whole selected row without `subid` and `powerid` (the server numbers rows anew at
+every save: `packageEntPowers`, `iID = iCntPowers+1`), so a changed unique ID, level or build shows as one gone and
+one new. On a device this names the costume powers an update took, in the exported report. Host:
+`validate_report(..., powers_taken=())` and `require_powers_taken`: exactly those names gone (case-folded), nothing
+new, hashes differ, counts `before - n`, record bound to both saves. `interactive_host` passes
+`(UNEARNED_GIFT_POWER,)` for the session after the one that made the probe's hero (`saved_with_gift`), nothing for
+any other session. Why the rows should differ by exactly one: a load takes the rows first with their unique IDs
+(`unpackEntPowers`, `powerset_AddNewPower(pset, ppowBase, thisDbPower->iUniqueID, NULL)`), then
+`character_CreatePartTwo` gives what is missing; `Event_Ghoul` is `Available 0`, so the Inherent set's
+`PowerSetLevelBought` stays 0 (the level-2 normalization of `test_gameplay_progress` does not apply to a level-1 hero).
+
+**Fourth build's runs: the saved-rows rule works; the stall is back and goes with teammates.** All on build
+52772559608 (`653de4869`), probe option in brackets:
+
+| Run | Reopen session | Result |
+| --- | --- | --- |
+| 52787763885 [`true`] | all options | stall: one frame of 177 s (window 21, 193 s of processor time), TickCheck 139 s after resume |
+| 52797136039 [`true-plain`] | no task forces, teammates, accolade trial | passed; `removed ... powers=1`, `powers_taken` rule passed |
+| 52802618027 [`true-team`] | no accolade trial | stall right after the load: frames of 225.8, 224.0 and 221.2 s, TickCheck 100 s after resume |
+| 52811068055 [`true-trial`] | no task forces, teammates | passed |
+
+A frame-rate window closes at the first frame end after 5 s, so a window of 220 s is one frame. In the first build
+the frames were 2 or 3 times 212 s. Each run has its own length (the runner's speed) and the frames of one run
+differ by under 2 %: a fixed amount of work for each stuck frame. The server's console is the same in a run that
+passes. With teammates: 4 stalls in 6 sessions (first build 3 of 4, third 0 of 1, fourth 2 of 2); without: 0 of 4.
+14.0.20 and 14.0.21 passed this stage with teammates. The device's exports of 14.0.20 and 14.0.21 have no window
+over 12 s but the zone loads. Not found by reading: the pet window (`uiPet.c`), the controller HUD's poll, the
+status bars. One thought not followed: AArch64 saturates a float converted to an integer (`FCVTZS`: +INF gives
+`INT_MAX`, where x86 gives `INT_MIN`), so a loop count from a bad float runs 2^31 times here and not at all on x86
+(patch 0123 was the same family).
+
+**Fifth build (`a7a61430a`, then `1dbfdd66a`): the client says where its main thread is.** Client patch 0154
+(`armport/patches/0154-armport-stuck-frame-log.patch`): `timing.h` keeps the names of the timer marks the main
+thread is inside (`ARMPORT_PHASE_PUSH` in `PERFINFO_AUTO_START_STATIC`, `ARMPORT_PHASE_POP` in the two stops;
+`ARMPORT_PHASE_MARKS` on the Game target only; `ARMPORT_PHASE_TOP` at the top of `game_mainLoop`'s frame;
+`ARMPORT_PHASE_PUSH_UNPROFILED` where the game wraps a start in `PERFINFO_RUN` and not its stop: three in
+`uiWindows.c` with the window's name, `player.c` repredict, `sound_sys.c`; the server command in `clientcomm.c`,
+whose own mark exists only with the profiler). `armport_frame_rate_log.h` has the three functions and a watchdog
+thread (`armportStuckWatch`, started from `showFrameRate` with `ARMPORT_STUCK_LOG=1`): after ten seconds without a
+counted frame `ARMPORT_STUCK_V1 seconds= depth= skipped= phases=a/b/c` every ten seconds (16 innermost names of 32
+kept, 40 characters each, 30 lines an episode), then `ARMPORT_STUCK_V1 ended seconds=`. CI asks in both sessions
+(`COH_STUCK_LOG=1` in `BOTH_SESSION_OPTIONS`, `armport_interactive.py`); the app does not (a mark then costs a
+call). Host: `client_stuck()` and a "client stuck" notice for every session; a failure's details have
+`client_stuck`, `client_stdio_in_slow_windows` and the workers' sleeps and spin hits in `client_slow_windows`.
+Build 52816966297 stopped at `frame_rate_log_crt.py`: the game defines `CreateThread` as
+`include_utils_h_for_threads` (or its `x_beginthreadex` wrapper) and times `Sleep` in a debug build; the header
+now sets both aside. That check and 21 others of the build run here against `/home/claude/scratch/pw22/src`; the
+ones that need llvm-mingw run with `/home/claude/scratch/tools/crt-standin/cc-standin.sh` as `--cc` (host clang,
+stand-in Windows headers).
+
+**Set aside, not in the tree: leaving the powers out where the hero is read.** `unpackEntPowers` could skip the
+rows of unearned and (for a hero the vendor has not cleared) catalogue powers, so the client never sees them
+and no slot is left empty (`/home/claude/scratch/v22/lplus/`: `character_db.c.lplus`, `pnpc.c.lplus`,
+`full-with-lplus.diff`; `armportLoadBegin`, `armportLoadLeavesOut`). The runs above do not ask for it: the
+removal at the login pass passed twice without teammates.
+
+**Sixth build (`1dbfdd66a`, build 52820597589): the main thread waits; the thread that draws is the one that
+computes.** Probe 52835468230 stalled again (one frame of 225.13 s in window 14 of 164, 230.3 s of processor time,
+15 worker sleeps and 189 spin hits; every later window ordinary). The watchdog's 22 lines are all
+`depth=5 phases=engine_update/gfxUpdateFrame/gfxDrawFinishFrame/windowUpdate/while_frames_buffered_`, then
+`ended seconds=222`: `windowUpdate` (`Game/src/win/win_init.c`) sleeps there until the render thread has ended the
+frame before (`frames_buffered > allow_frames_buffered`). The window's own lines are the zone load's last ones
+(`geometry.wait`, `textures.wait`, the first frame's missing-texture warnings), so it is the first frame in the
+world; the screen at that time was still the load screen (run 52802618027's showed the world with the four
+teammates untextured). The creation session's notice has one "episode" of 292 s whose marks are the menus'
+(`engine_update/top/serve_menus/updateToolTips`): frames are not counted in the character creator, so a session's
+`episodes` is not a count of stalls. In ten or more creation sessions with the same four teammates no stall.
+
+**Seventh build (`0a2123a77`, build 52848449407): the drawing thread's marks, places and registers.** Patch 0154:
+`cmdDispatch` (`rt_queue.c`) says which command it starts and when it is done (`ARMPORT_PHASE_RENDER`); the header
+keeps a second mark stack for the first thread other than the main one that says so, counts and times the commands
+by kind (`DRAWCMD_*` numbers, `rt_queue.h`: `DRAWCMD_RDRSETUP` is 3), and the watchdog writes with each line
+`ARMPORT_STUCK_RT_V1` (command, `for_ms`, `done`, `cpu_ms`/`main_ms`/`render_ms`, `busy=kind:ms:count` ×3, the
+thread's marks), `ARMPORT_STUCK_PC_V1 thread=render|main` (program counter, link register, frame records'
+return addresses as `exe+0x..`/`name.dll+0x..`; `SuspendThread`, `GetThreadContext`, the CONTEXT read by its fixed
+AArch64 layout, `VirtualQuery` before each record) and three times `ARMPORT_STUCK_REG_V1` (x0..x30, sp). Host:
+`stuck_drawing()` → `client_stuck.drawing_in_longest` in a failure's details; `render`, `render_stack`,
+`main_stack` (and `_last`) in each episode of a session's notice. To name a place: the run's log has the client's
+`executable_sha256` (`armport_client`), and `armport-symbolize.yml` takes `run_id` (the build), `sha256` and
+`addresses` (0x140000000 + offset) and prints function and disassembly.
+
+**Seventh build's runs: both game threads wait; a third thread of the client computes.** Probe 52864192576 and the
+stage after it (52868451279) passed. A third session with teammates (52873362039, `true-team` by hand) stalled:
+windows 14, 15 and 16 of 79 took 227.2, 221.7 and 223.4 s (231.2, 223.6 and 226.3 s of processor time; 0 worker
+sleeps and spin hits in the last two). For all 220 s of the first: the drawing thread at `command=7`
+(`DRAWCMD_SWAPBUFFER`, `windowUpdateDirect`), program counter and link register at `OPENGL32.dll+0x86408` (the
+swap), `render_ms=9260` unchanged; `main_ms` 13590 → 14340; `cpu_ms` 139400 → 354200 (+214.8 s in 210 s). The zone
+server dropped the client after 100 s; the two later frames were queued before the client saw that (one frame may
+be buffered), so all three can be the same view. A thread gave two places only (the client's code keeps no frame
+records), hence the stack scan.
+
+**Eighth build (`078d4ac9c`, build 52881859788): stack scan, every Windows thread, the sampler by thread name.**
+Patch 0154 also writes `ARMPORT_STUCK_SCAN_V1` (words of a thread's stack that point into the client's code) and
+`ARMPORT_STUCK_THREADS_V1` (tlhelp32: every thread of the client, `all_ms`, the three busiest; the busiest other
+than main and render is sampled as `thread=other` at 5 s or more). `armport/app/trap_sampler.py` (the app runtime
+workflow's `trap_sampler` input) counts each thread of `CityOfHeroes.exe` by its own name per minute:
+`"cpu":{"CityOfHeroes.exe":[[name, task, ms, samples running],...]}`. Probe 52894449420, stage 52898175785 and a
+`true-team` session with the sampler (52902519356) all passed without a stall. What the sampler shows of an
+ordinary session: 18 threads; `llvmpipe-0` to `llvmpipe-3` (the software renderer's four) with equal shares, up to
+48 s each a minute in the world; seven Windows threads (`CityOfHeroes.ex`), the main one and the drawing one at 2
+to 9 s a minute; two `audio_client_ti`, one `wine_dsound_mix`. No `gl0`: Mesa's extra calling thread is off there.
+Sessions with teammates since the seventh build: 1 stall in 6 (before: 6 in 8).
+
+**Reading (not yet seen directly): the software renderer's anisotropic filter.** The drawing thread waits in the
+swap for the renderer's own threads; one thread then computes alone for a time that is the same in every run and
+comes in whole multiples (177 to 227 s; 421 and 423 s; 639 s). Mesa's llvmpipe has had anisotropic filtering
+since 21.3 (`lp_build_sample_aniso`, `gallivm/lp_bld_sample_soa.c`): it loops over the texels of the filter's box,
+`u0 = itrunc(floor(tex_u - box_u))` to `u1 = itrunc(ceil(tex_u + box_u))` (and v likewise), with no bound on the
+box; a degenerate pixel (derivatives that are not finite) gives an infinite box, which AArch64's saturating
+conversion turns into `INT_MIN` to `INT_MAX`: 2^32 turns of the loop (x86 gives both ends `INT_MIN`: one turn).
+2^32 turns in 222 s is 52 ns a turn. The client asks for anisotropy 4 by default on any renderer that offers it
+(`gfxGetRecommendedAdvancedSettings`, `rdr_caps.supports_anisotropy`). The GPU renderer (Turnip and Zink) does not
+run this code. To see it: a stalled session with the sampler should show one `llvmpipe-N` near 60 s a minute and
+the other three near none. To avoid it on the software renderer: start the client there with
+`MESA_EXTENSION_OVERRIDE=-GL_EXT_texture_filter_anisotropic` (the client then never asks), not done yet.
+
+**Published (eighth build).** Every stage passed on `078d4ac9c`: the probe gave the gift once at creation and took
+it at the reopen (`unearned_gifts_given` 1, `unearned_removals` 1, saved powers one row fewer), made four teammates
+in each session, built 13 vendor pages for 110 powers, and held and released the respawn self-test's group at 600 s;
+the switch stage's three saved sessions and a further session with teammates (52902519356) had no time without a
+frame. `gh api repos/Russianranger/coh-android/releases/latest`: `coh-atlas-gameplay-v14.0.22`, not a pre-release,
+target `078d4ac9c`, notes 28 lines; the APK names commit `078d4ac9c` and the client of run 52881859788
+(`executable_sha256` 39fda53b…c08d). Patch 0154's watchdog ships in that client and stays off (the app never sets
+`ARMPORT_STUCK_LOG`): a timer mark and a drawing command then cost one test each.
+Next, with the owner's word: the software renderer's guard (`MESA_EXTENSION_OVERRIDE` for the Software profile, in
+`armport_interactive.py`), and until then a stalled CI session is to be read with the sampler's line
+(`trap_sampler` input) before it is run again.
+
 ## Odin 3, 2026-12-26: research only, in its own handoff
 
 **Owner, 2026-12-25 22:49 EST:** "do research in getting this app setup for compatibility on the Odin 3 which has a
